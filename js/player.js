@@ -171,7 +171,10 @@ export class Player {
       this.camera.getWorldDirection(_dir);
       const hit = this.mobs.raycast(this.camera.position, _dir, REACH);
       if (hit) {
-        hit.mob.hurt(3, this.pos);
+        const held = this.inventory ? this.inventory.slots[this.slotIndex] : null;
+        const heldItem = held && ITEMS[held.id];
+        const dmg = heldItem && heldItem.tool === 'sword' ? (heldItem.damage || 4) : 3;
+        hit.mob.hurt(dmg, this.pos);
         this._lastPunch = now;
         punching = true;
       }
@@ -327,10 +330,18 @@ export class Player {
       if (this.onHpChange) this.onHpChange();
       return true;
     }
-    // 麦种：种在草/泥土顶面
-    if (item.id === ITEM.SEEDS) {
+    // 锄头：右键草方块/泥土顶面 → 耕地
+    if (food && food.tool === 'hoe') {
       if (!t || t.face[1] !== 1) return false;
       if (t.id !== BLOCK.GRASS && t.id !== BLOCK.DIRT) return false;
+      if (this.world.getBlock(t.x, t.y + 1, t.z) !== BLOCK.AIR) return false;
+      this.world.setBlock(t.x, t.y, t.z, BLOCK.FARMLAND);
+      return true;
+    }
+    // 麦种：种在耕地顶面
+    if (item.id === ITEM.SEEDS) {
+      if (!t || t.face[1] !== 1) return false;
+      if (t.id !== BLOCK.FARMLAND) return false;
       if (this.world.getBlock(t.x, t.y + 1, t.z) !== BLOCK.AIR) return false;
       this.world.setBlock(t.x, t.y + 1, t.z, BLOCK.CROP1);
       item.count--;

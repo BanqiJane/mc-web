@@ -3,6 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" href="data:,">
 <title>MineWeb — 网页版 Minecraft 雏形</title>
 <style>
   * { box-sizing: border-box; }
@@ -148,21 +149,26 @@
   }
   .invPanelTitle { font-size: 15px; font-weight: bold; color: #404040; text-shadow: 1px 1px 0 rgba(255,255,255,.45); }
   .invHeadBtns { display: flex; align-items: center; gap: 6px; }
-  .invBookBtn, .invCloseBtn {
+  .invBookBtn, .invLibBtn, .invCloseBtn {
     background: #8b8b8b; color: #fff; font-size: 11px; cursor: pointer;
     border: 2px solid; border-color: #d7d7d7 #4c4c4c #4c4c4c #d7d7d7;
     text-shadow: 1px 1px 0 rgba(0,0,0,.35);
   }
-  .invBookBtn {
+  .invBookBtn, .invLibBtn {
     display: flex; align-items: center; gap: 5px;
     padding: 2px 7px; height: 22px;
   }
-  .invBookBtn:hover { background: #9c9c9c; }
-  .invBookBtn.active { background: #5d8f4a; }
+  .invBookBtn:hover, .invLibBtn:hover { background: #9c9c9c; }
+  .invBookBtn.active, .invLibBtn.active { background: #5d8f4a; }
   .bookGlyph {
     width: 11px; height: 13px; display: inline-block;
     background: #4c8f3c; border: 1px solid #2c5a22;
     box-shadow: inset -3px 0 0 #6fbb57;
+  }
+  .libGlyph {
+    width: 4px; height: 4px; display: inline-block; margin: 0 2px;
+    background: #e8e8e8;
+    box-shadow: 6px 0 0 #e8e8e8, 0 6px 0 #e8e8e8, 6px 6px 0 #e8e8e8;
   }
   .invCloseBtn { width: 22px; height: 22px; padding: 0; line-height: 16px; font-size: 15px; font-weight: bold; }
   .invCloseBtn:hover { background: #a04b3f; }
@@ -307,11 +313,77 @@
   .rcTag.smelt { background: #b25a2a; }
   .rbStatus { min-height: 18px; margin-top: 6px; font-size: 11px; color: #4a6a3a; text-align: center; }
   .rbStatus.show { color: #2f5a1f; font-weight: bold; }
+  .rbFilter {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    margin-bottom: 5px; padding: 3px 5px; font-size: 11px; color: #4a4a4a;
+    background: #b8b8b8; border: 1px solid #8a8a8a;
+  }
+  .rbFilterClear {
+    padding: 1px 4px; font-size: 10px; color: #fff; cursor: pointer;
+    background: #8b8b8b; border: 1px solid; border-color: #d7d7d7 #4c4c4c #4c4c4c #d7d7d7;
+  }
+  .rbFilterClear:hover { background: #a04b3f; }
+
+  /* ---------- 物品库 ---------- */
+  .libCount { font-size: 10px; font-weight: normal; color: #666; margin-left: 4px; }
+  .libSearchRow {
+    display: flex; align-items: center; gap: 4px;
+    margin-bottom: 6px; padding: 2px 4px;
+    background: #8b8b8b;
+    border: 2px solid; border-color: #373737 #fff #fff #373737;
+  }
+  .libSearchGlyph {
+    width: 9px; height: 9px; flex: none; border: 2px solid #ddd; border-radius: 50%;
+    position: relative; margin-left: 2px;
+  }
+  .libSearchGlyph::after {
+    content: ''; position: absolute; width: 5px; height: 2px; background: #ddd;
+    right: -4px; bottom: -2px; transform: rotate(45deg);
+  }
+  .libSearchRow input {
+    flex: 1; min-width: 0; height: 21px; padding: 2px 4px;
+    background: #2b2b2b; color: #fff; outline: none;
+    border: 1px solid #555; font-size: 11px;
+  }
+  .libSearchRow input::placeholder { color: #9a9a9a; }
+  .libClear {
+    width: 18px; height: 18px; padding: 0; flex: none; line-height: 14px;
+    background: #8b8b8b; color: #fff; cursor: pointer; font-size: 13px;
+    border: 1px solid; border-color: #d7d7d7 #4c4c4c #4c4c4c #d7d7d7;
+  }
+  .libClear:hover { background: #a04b3f; }
+  .libGrid {
+    flex: 1; overflow-y: auto; align-content: flex-start;
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 3px;
+    padding: 2px; min-height: 180px; max-height: 360px;
+  }
+  .libCell {
+    display: flex; align-items: center; gap: 4px; min-width: 0;
+    height: 40px; padding: 3px 4px; cursor: pointer;
+    background: #8b8b8b;
+    border: 2px solid; border-color: #373737 #fff #fff #373737;
+  }
+  .libCell:hover { background: #a8a8a8; }
+  .libCell img { width: 28px; height: 28px; flex: none; image-rendering: pixelated; }
+  .libTex { min-width: 0; line-height: 1.25; }
+  .libName {
+    font-size: 11px; color: #fff; text-shadow: 1px 1px 0 rgba(0,0,0,.4);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .libMeta {
+    font-size: 9px; color: #e0e0e0; text-shadow: 1px 1px 0 rgba(0,0,0,.3);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .libEmpty {
+    grid-column: 1 / -1; padding: 24px 8px; text-align: center;
+    font-size: 11px; color: #666;
+  }
 
   @media (max-width: 720px) {
     .invWrap { flex-direction: column; align-items: center; max-height: 96vh; overflow-y: auto; }
     .recipeBook { width: 408px; max-height: 250px; }
     .rbGrid { grid-template-columns: repeat(9, 38px); max-height: 130px; min-height: 90px; }
+    .libGrid { grid-template-columns: repeat(4, minmax(0, 1fr)); max-height: 130px; min-height: 90px; }
   }
 
   /* ---------- 小地图 ---------- */
@@ -395,7 +467,7 @@
       <ul class="help">
         <li><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> 移动　<kbd>空格</kbd> 跳跃 / 上浮　<kbd>Shift</kbd> 飞行下降</li>
         <li><kbd>鼠标左键</kbd> 挖掘　<kbd>鼠标右键</kbd> 放置 / 使用方块（工作台）　<kbd>滚轮</kbd>/<kbd>1-9</kbd> 切换方块</li>
-        <li><kbd>F</kbd> 飞行　<kbd>N</kbd> 切换昼夜　<kbd>E</kbd> 物品栏 / 2×2 合成　<kbd>F3</kbd> 面板　<kbd>Esc</kbd> 暂停</li>
+        <li><kbd>F</kbd> 飞行　<kbd>N</kbd> 切换昼夜　<kbd>E</kbd> 物品栏 / 配方书 / 物品库　<kbd>F3</kbd> 面板　<kbd>Esc</kbd> 暂停</li>
       </ul>
       <p id="lockHint"></p>
     </div>

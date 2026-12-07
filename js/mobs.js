@@ -3,13 +3,13 @@
 // 盒体模型 + 走路动画 + 简易AI（游荡/逃跑/追击/攻击）
 // ============================================================
 import * as THREE from 'three';
-import { BLOCK, BLOCKS } from './blocks.js';
+import { BLOCK, BLOCKS, ITEM } from './blocks.js';
 
 // —— 生物类型配置 ——
 export const MOB_TYPES = {
   pig:    { name: '猪',   hp: 8,  speed: 1.7, w: 0.7, h: 0.9,  hostile: false, drops: [[100, 1, 2]],
              colors: { body: 0xf0a5a2, head: 0xf0a5a2, leg: 0xdb8f8c } },
-  sheep:  { name: '羊',   hp: 6,  speed: 1.6, w: 0.7, h: 1.2,  hostile: false, drops: [[BLOCK.WOOL, 1, 2]],
+  sheep:  { name: '羊',   hp: 6,  speed: 1.6, w: 0.7, h: 1.2,  hostile: false, drops: [[ITEM.MUTTON, 1, 2], [BLOCK.WOOL, 1, 2]],
              colors: { body: 0xe8e8e8, head: 0xd6cfc4, leg: 0xb0a89a } },
   cow:    { name: '牛',   hp: 10, speed: 1.5, w: 0.75, h: 1.25, hostile: false, drops: [[101, 1, 2]],
              colors: { body: 0x5b4436, head: 0x5b4436, leg: 0x4a352a } },

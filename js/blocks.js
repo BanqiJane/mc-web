@@ -9,7 +9,7 @@ export const BLOCK = {
   LOG: 6, LEAVES: 7, PLANKS: 8, GLASS: 9, WATER: 10, BEDROCK: 11,
   COAL_ORE: 12, IRON_ORE: 13, GOLD_ORE: 14, DIAMOND_ORE: 15, WOOL: 16,
   FURNACE: 17, LAMP_OFF: 18, LAMP_ON: 19, CROP1: 20, CROP2: 21, CROP3: 22,
-  SNOW: 23, CACTUS: 24, CRAFTING_TABLE: 25,
+  SNOW: 23, CACTUS: 24, CRAFTING_TABLE: 25, FARMLAND: 26,
 };
 
 /** 图集尺寸：8x8 个 16px 贴图 */
@@ -24,7 +24,7 @@ const T = {
   COAL_ORE: 13, IRON_ORE: 14, GOLD_ORE: 15, DIAMOND_ORE: 16, WOOL: 17,
   FURNACE_TOP: 18, FURNACE_SIDE: 19, LAMP_OFF: 20, LAMP_ON: 21,
   CROP1: 22, CROP2: 23, CROP3: 24, SNOW: 25, CACTUS: 26,
-  CRAFTING_TOP: 27, CRAFTING_SIDE: 28,
+  CRAFTING_TOP: 27, CRAFTING_SIDE: 28, FARMLAND: 29,
 };
 
 /** 可复现的小型随机数生成器 */
@@ -346,6 +346,22 @@ drawCrop(T.CROP3, 3);
     px(ox, oy, x, y, 190, 210, 150);
   }
 }
+// 耕地：深褐色泥土 + 湿润垄沟
+{
+  const [ox, oy] = tileOrigin(T.FARMLAND);
+  const rng = mulberry32(132);
+  for (let y = 0; y < TILE; y++)
+    for (let x = 0; x < TILE; x++) {
+      const n = (rng() - 0.5) * 18;
+      px(ox, oy, x, y, 103 + n, 69 + n, 42 + n);
+    }
+  for (const y of [3, 7, 11, 15]) {
+    for (let x = 0; x < TILE; x++) {
+      px(ox, oy, x, y, 74, 48, 30);
+      if (y < 15) px(ox, oy, x, y + 1, 126, 86, 52);
+    }
+  }
+}
 // 工作台顶面：木板底 + 深色边框 + 3x3 合成网格刻线
 {
   const [ox, oy] = tileOrigin(T.CRAFTING_TOP);
@@ -475,6 +491,7 @@ export const BLOCKS = [
   { name: '雪',       solid: true,  transparent: false, tiles: { top: T.SNOW, side: T.SNOW, bottom: T.SNOW }, hard: 0.5, mat: 'dirt' },
   { name: '仙人掌',   solid: true,  transparent: true,  tiles: { top: T.CACTUS, side: T.CACTUS, bottom: T.CACTUS }, hard: 0.4, cross: true },
   { name: '工作台',   solid: true,  transparent: false, tiles: { top: T.CRAFTING_TOP, side: T.CRAFTING_SIDE, bottom: T.PLANKS }, hard: 2.5, mat: 'wood' },
+  { name: '耕地',     solid: true,  transparent: false, tiles: { top: T.FARMLAND, side: T.DIRT, bottom: T.DIRT }, hard: 0.6, drop: BLOCK.DIRT, mat: 'dirt' },
 ];
 
 // ---------- 非方块物品（食物 / 材料 / 工具 / 麦种） ----------
@@ -488,6 +505,9 @@ export const ITEM = {
   SEEDS: 120, WHEAT: 121, BREAD: 122,
   DIAMOND_AXE: 123, DIAMOND_SHOVEL: 124,
   COOKED_PORK: 125, STEAK: 126,
+  MUTTON: 127, COOKED_MUTTON: 128,
+  WOOD_SWORD: 129, STONE_SWORD: 130, IRON_SWORD: 131, DIAMOND_SWORD: 132,
+  WOOD_HOE: 133, STONE_HOE: 134, IRON_HOE: 135, DIAMOND_HOE: 136,
 };
 
 export const ITEMS = {
@@ -516,6 +536,16 @@ export const ITEMS = {
   [ITEM.BREAD]: { name: '面包', food: 6 },
   [ITEM.COOKED_PORK]: { name: '熟猪排', food: 8 },
   [ITEM.STEAK]: { name: '牛排', food: 8 },
+  [ITEM.MUTTON]: { name: '生羊肉', food: 4 },
+  [ITEM.COOKED_MUTTON]: { name: '熟羊肉', food: 8 },
+  [ITEM.WOOD_SWORD]: { name: '木剑', tool: 'sword', tier: 1, damage: 4 },
+  [ITEM.STONE_SWORD]: { name: '石剑', tool: 'sword', tier: 2, damage: 5 },
+  [ITEM.IRON_SWORD]: { name: '铁剑', tool: 'sword', tier: 3, damage: 6 },
+  [ITEM.DIAMOND_SWORD]: { name: '钻石剑', tool: 'sword', tier: 4, damage: 7 },
+  [ITEM.WOOD_HOE]: { name: '木锄', tool: 'hoe', tier: 1 },
+  [ITEM.STONE_HOE]: { name: '石锄', tool: 'hoe', tier: 2 },
+  [ITEM.IRON_HOE]: { name: '铁锄', tool: 'hoe', tier: 3 },
+  [ITEM.DIAMOND_HOE]: { name: '钻石锄', tool: 'hoe', tier: 4 },
 };
 
 const _itemIcons = new Map();
@@ -537,6 +567,15 @@ export function getItemIcon(id) {
       for (const [hx, hy] of arc) F(hx, hy, 2, 2, tierCol);
     } else if (item.tool === 'axe') {
       F(8, 1, 5, 3, tierCol); F(7, 3, 3, 3, tierCol); F(8, 6, 2, 2, tierCol);
+    } else if (item.tool === 'sword') {
+      // 剑：短木柄 + 护手 + 斜向剑身
+      for (let i = 0; i < 3; i++) F(2 + i, 13 - i, 2, 2, '#6b4a2a');
+      F(4, 9, 4, 2, '#8a6a3f');
+      for (let i = 0; i < 6; i++) F(6 + i, 8 - i, 2, 2, tierCol);
+      F(8, 5, 1, 3, '#ffffff');
+    } else if (item.tool === 'hoe') {
+      // 锄：木柄 + 顶部横向锄刃
+      F(7, 1, 6, 2, tierCol); F(6, 2, 2, 2, tierCol); F(11, 3, 2, 3, tierCol);
     } else { // shovel
       F(9, 1, 4, 4, tierCol); F(10, 5, 2, 2, tierCol);
     }
@@ -571,6 +610,8 @@ export function getItemIcon(id) {
       [ITEM.ROTTEN_FLESH]: [[152, 112, 70], [106, 126, 62], [172, 148, 88]],
       [ITEM.COOKED_PORK]: [[206, 144, 92], [158, 98, 54], [236, 186, 132]],
       [ITEM.STEAK]: [[132, 78, 48], [92, 48, 28], [190, 124, 78]],
+      [ITEM.MUTTON]: [[222, 126, 112], [176, 82, 78], [246, 170, 152]],
+      [ITEM.COOKED_MUTTON]: [[174, 106, 62], [126, 66, 38], [214, 148, 94]],
     };
     const [c0, c1, c2] = palettes[id] || [[180, 180, 180], [120, 120, 120], [220, 220, 220]];
     const rng = mulberry32(id * 31 + 9);

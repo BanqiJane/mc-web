@@ -1,7 +1,7 @@
 // ============================================================
 // ui.js — 原版风格物品栏：2×2 合成 / 工作台 3×3 / 配方书
 // ============================================================
-import { BLOCKS, ITEMS, atlasCanvas, TILE, COLS, getItemIcon } from './blocks.js';
+import { BLOCK, BLOCKS, ITEM, ITEMS, atlasCanvas, TILE, COLS, getItemIcon } from './blocks.js';
 import {
   RECIPES, RECIPE_CATEGORIES, findMatchingRecipe,
   recipeFitsGrid, recipeIngredients,
@@ -9,6 +9,77 @@ import {
 
 const EMPTY_PNG = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
 const _thumbs = new Map();
+
+const TIER_NAMES = ['', '木', '石', '铁', '钻石'];
+const TOOL_NAMES = { pickaxe: '镐', axe: '斧', shovel: '铲', sword: '剑', hoe: '锄' };
+const TOOL_ALIASES = {
+  pickaxe: '镐子 稿 稿子 挖矿',
+  axe: '斧头 砍树',
+  shovel: '铲子 挖土',
+  sword: '剑 武器 打怪',
+  hoe: '锄头 犁 耕地 种田',
+};
+
+/** 物品库搜索别名（名称之外的俗称 / 同义词） */
+const LIB_ALIASES = {
+  [BLOCK.GRASS]: '草地 草',
+  [BLOCK.DIRT]: '土 泥',
+  [BLOCK.STONE]: '石头 岩石',
+  [BLOCK.COBBLE]: '石头 圆石',
+  [BLOCK.LOG]: '木头 树干 原木',
+  [BLOCK.PLANKS]: '木板 木材 板',
+  [BLOCK.WATER]: '水 液体',
+  [BLOCK.WOOL]: '羊毛 毛',
+  [BLOCK.FURNACE]: '炉子 熔炉',
+  [BLOCK.CRAFTING_TABLE]: '工作台 台子',
+  [BLOCK.FARMLAND]: '农田 耕地 田 种田',
+  [BLOCK.SNOW]: '雪块',
+  [BLOCK.CACTUS]: '仙人掌',
+};
+
+/** 模糊搜索：空格/标点归一化 */
+function normSearch(s) {
+  return String(s).toLowerCase().replace(/[\s\u3000_\-·.]+/g, '');
+}
+
+/** 编辑距离（只用于长度接近的短词纠错） */
+function editDistance(a, b) {
+  const m = a.length, n = b.length;
+  if (Math.abs(m - n) > 1) return 99;
+  const dp = Array.from({ length: m + 1 }, (_, i) => [i]);
+  for (let j = 1; j <= n; j++) dp[0][j] = j;
+  for (let i = 1; i <= m; i++) {
+    for (let j = 1; j <= n; j++) {
+      dp[i][j] = Math.min(
+        dp[i - 1][j] + 1,
+        dp[i][j - 1] + 1,
+        dp[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1),
+      );
+    }
+  }
+  return dp[m][n];
+}
+
+/** 返回匹配分数，-1 表示不匹配 */
+function fuzzyScore(text, q) {
+  if (!text || !q) return -1;
+  if (text === q) return 100;
+  if (text.startsWith(q)) return 85 - Math.min(10, text.length - q.length);
+  const idx = text.indexOf(q);
+  if (idx >= 0) return 65 - idx;
+  // 子序列匹配：允许“木 剑”这类跳字搜索
+  let pos = 0, gap = 0;
+  for (const ch of q) {
+    const at = text.indexOf(ch, pos);
+    if (at < 0) { gap = -1; break; }
+    gap += at - pos;
+    pos = at + 1;
+  }
+  if (gap >= 0) return 45 - gap;
+  // 轻度拼写错误（如“稿” vs “镐”）
+  if (q.length >= 2 && editDistance(text, q) <= 1) return 30;
+  return -1;
+}
 
 /** 方块缩略图 dataURL（缓存） */
 export function blockThumbURL(id) {
@@ -152,8 +223,14 @@ export class InventoryUI {
     this.slotEls = [];             // 36 个背包槽
     this.craftEls = [];            // 当前显示的合成槽
     this.resultRecipe = null;
+    this.sidePanel = 'book';          // book | library | null
     this.recipeBookOpen = true;
+    this.libraryOpen = false;
     this.recipeTab = '全部';
+    this.recipeFilter = null;         // 仅显示产出某物品的配方
+    this.libTab = '全部';
+    this.libQuery = '';
+    this._libEntries = null;
     this._suspend = false;
     this._tipEl = null;
     this._statusTimer = null;
@@ -175,6 +252,7 @@ export class InventoryUI {
             <div class="invPanelTitle">物品栏</div>
             <div class="invHeadBtns">
               <button class="invBookBtn" id="invBookBtn" type="button"><span class="bookGlyph"></span>配方书</button>
+              <button class="invLibBtn" id="invLibBtn" type="button"><span class="libGlyph"></span>物品库</button>
               <button class="invCloseBtn" id="invCloseBtn" type="button" title="关闭">×</button>
             </div>
           </div>
@@ -203,8 +281,20 @@ export class InventoryUI {
         <div class="recipeBook hidden" id="recipeBook">
           <div class="rbHead">配方书</div>
           <div class="rbTabs" id="rbTabs"></div>
+          <div class="rbFilter hidden" id="rbFilter"></div>
           <div class="rbGrid" id="rbGrid"></div>
           <div class="rbStatus" id="rbStatus"></div>
+        </div>
+        <div class="recipeBook itemLibrary hidden" id="itemLibrary">
+          <div class="rbHead">物品库 <span class="libCount" id="libCount"></span></div>
+          <div class="libSearchRow">
+            <span class="libSearchGlyph"></span>
+            <input id="libSearch" type="text" autocomplete="off" spellcheck="false" placeholder="搜索名称 / ID / 用途…">
+            <button class="libClear hidden" id="libClear" type="button" title="清空搜索">×</button>
+          </div>
+          <div class="rbTabs" id="libTabs"></div>
+          <div class="libGrid" id="libGrid"></div>
+          <div class="rbStatus" id="libStatus"></div>
         </div>
       </div>
       <div id="heldItem"></div>
@@ -224,8 +314,17 @@ export class InventoryUI {
     this.recipeBookEl = root.querySelector('#recipeBook');
     this.rbTabsEl = root.querySelector('#rbTabs');
     this.rbGridEl = root.querySelector('#rbGrid');
+    this.rbFilterEl = root.querySelector('#rbFilter');
     this.rbStatusEl = root.querySelector('#rbStatus');
+    this.itemLibraryEl = root.querySelector('#itemLibrary');
+    this.libTabsEl = root.querySelector('#libTabs');
+    this.libGridEl = root.querySelector('#libGrid');
+    this.libStatusEl = root.querySelector('#libStatus');
+    this.libSearchEl = root.querySelector('#libSearch');
+    this.libClearEl = root.querySelector('#libClear');
+    this.libCountEl = root.querySelector('#libCount');
     this.bookBtn = root.querySelector('#invBookBtn');
+    this.libBtn = root.querySelector('#invLibBtn');
     this.closeBtn = root.querySelector('#invCloseBtn');
 
     // 结果槽
@@ -261,6 +360,7 @@ export class InventoryUI {
 
     this._buildCraftGrid(2);
     this._buildTabs();
+    this._buildLibraryTabs();
 
     // 槽位点击（按住右键/左键均可用）
     root.addEventListener('mousedown', (e) => {
@@ -273,7 +373,34 @@ export class InventoryUI {
       else if (area === 'result') this._clickResult(e.button, e.shiftKey);
     });
 
-    this.bookBtn.addEventListener('click', () => this._setRecipeBook(!this.recipeBookOpen));
+    this.bookBtn.addEventListener('click', () => this._togglePanel('book'));
+    this.libBtn.addEventListener('click', () => this._togglePanel('library'));
+    this.libSearchEl.addEventListener('input', () => {
+      this.libQuery = this.libSearchEl.value;
+      this.libClearEl.classList.toggle('hidden', !this.libQuery);
+      this._renderLibraryGrid();
+    });
+    this.libSearchEl.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        if (this.libSearchEl.value) {
+          e.stopPropagation();
+          this._setLibQuery('');
+        }
+        return; // 搜索框为空时交给全局 Esc 关闭物品栏
+      }
+      e.stopPropagation(); // E/数字键等不应触发游戏快捷键
+      if (e.key === 'Enter') {
+        const first = this._filteredLibrary()[0];
+        if (first) this._onLibraryClick(first);
+      }
+    });
+    this.libClearEl.addEventListener('click', () => {
+      this._setLibQuery('');
+      this.libSearchEl.focus();
+    });
+    this.rbFilterEl.addEventListener('click', (e) => {
+      if (e.target.closest('.rbFilterClear')) this._clearRecipeFilter();
+    });
     this.closeBtn.addEventListener('click', () => {
       if (this.onClose) this.onClose();
       else this.close();
@@ -291,6 +418,7 @@ export class InventoryUI {
       b.dataset.cat = cat;
       b.addEventListener('click', () => {
         this.recipeTab = cat;
+        this.recipeFilter = null; // 点页签恢复该分类全部配方
         this._renderTabs();
         this._renderRecipeBook();
       });
@@ -305,12 +433,41 @@ export class InventoryUI {
     }
   }
 
-  _setRecipeBook(open) {
-    this.recipeBookOpen = open;
-    this.recipeBookEl.classList.toggle('hidden', !open);
-    this.bookBtn.classList.toggle('active', open);
-    this.root.classList.toggle('book-open', open);
-    if (open) this._renderRecipeBook();
+  // ---------- 侧栏：配方书 / 物品库 ----------
+  _togglePanel(which) {
+    this._setSidePanel(this.sidePanel === which ? null : which);
+  }
+
+  _setSidePanel(which) {
+    this.sidePanel = which || null;
+    this.recipeBookOpen = this.sidePanel === 'book';
+    this.libraryOpen = this.sidePanel === 'library';
+    this.recipeBookEl.classList.toggle('hidden', !this.recipeBookOpen);
+    this.itemLibraryEl.classList.toggle('hidden', !this.libraryOpen);
+    this.bookBtn.classList.toggle('active', this.recipeBookOpen);
+    this.libBtn.classList.toggle('active', this.libraryOpen);
+    this.root.classList.toggle('book-open', !!this.sidePanel);
+    if (this.recipeBookOpen) this._renderRecipeBook();
+    else if (this.libraryOpen) this._renderLibrary();
+  }
+
+  _clearRecipeFilter() {
+    this.recipeFilter = null;
+    this._renderRecipeBook();
+  }
+
+  _renderRecipeFilter() {
+    const el = this.rbFilterEl;
+    el.innerHTML = '';
+    el.classList.toggle('hidden', this.recipeFilter == null);
+    if (this.recipeFilter == null) return;
+    const span = document.createElement('span');
+    span.textContent = `仅显示：${nameOf(this.recipeFilter)}`;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'rbFilterClear';
+    btn.textContent = '× 清除';
+    el.append(span, btn);
   }
 
   _recipeStatus(r) {
@@ -391,7 +548,9 @@ export class InventoryUI {
   _renderRecipeBook() {
     if (!this.recipeBookOpen) return;
     this.rbGridEl.innerHTML = '';
-    const list = RECIPES.filter(r => this.recipeTab === '全部' || r.cats.includes(this.recipeTab));
+    this._renderRecipeFilter();
+    let list = RECIPES.filter(r => this.recipeTab === '全部' || r.cats.includes(this.recipeTab));
+    if (this.recipeFilter != null) list = list.filter(r => r.out[0] === this.recipeFilter);
 
     for (const r of list) {
       const st = this._recipeStatus(r);
@@ -427,6 +586,171 @@ export class InventoryUI {
       cell.addEventListener('click', (e) => this._onRecipeClick(r, e.shiftKey));
       this.rbGridEl.appendChild(cell);
     }
+  }
+
+  // ---------- 物品库 ----------
+  _buildLibraryTabs() {
+    this.libTabsEl.innerHTML = '';
+    for (const cat of ['全部', '方块', '工具', '食物', '材料']) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'rbTab';
+      b.textContent = cat;
+      b.dataset.cat = cat;
+      b.addEventListener('click', () => {
+        this.libTab = cat;
+        this._renderLibraryTabs();
+        this._renderLibraryGrid();
+      });
+      this.libTabsEl.appendChild(b);
+    }
+    this._renderLibraryTabs();
+  }
+
+  _renderLibraryTabs() {
+    for (const b of this.libTabsEl.children) {
+      b.classList.toggle('active', b.dataset.cat === this.libTab);
+    }
+  }
+
+  _setLibQuery(q) {
+    this.libQuery = q;
+    this.libSearchEl.value = q;
+    this.libClearEl.classList.toggle('hidden', !q);
+    this._renderLibraryGrid();
+  }
+
+  _buildLibraryIndex() {
+    const entries = [];
+    for (let id = 1; id < BLOCKS.length; id++) {
+      const def = BLOCKS[id];
+      if (!def || !def.name) continue;
+      entries.push({
+        id, name: def.name, cat: '方块', kind: 'block',
+        alias: LIB_ALIASES[id] || '',
+      });
+    }
+    for (const key of Object.keys(ITEMS)) {
+      const id = +key;
+      const item = ITEMS[id];
+      const cat = item.tool ? '工具' : item.food ? '食物' : '材料';
+      const alias = [
+        LIB_ALIASES[id],
+        item.tool ? TOOL_ALIASES[item.tool] : '',
+        item.tool ? TIER_NAMES[item.tier] : '',
+        item.food ? '食物 吃' : '',
+      ].filter(Boolean).join(' ');
+      entries.push({ id, name: item.name, cat, kind: 'item', item, alias });
+    }
+    this._libEntries = entries;
+  }
+
+  _libraryMeta(entry) {
+    if (entry.kind === 'block') return '方块';
+    const item = entry.item;
+    if (item.tool) {
+      if (item.tool === 'sword') return `武器 · 伤害 ${item.damage}`;
+      if (item.tool === 'hoe') return '工具 · 可耕地';
+      return '工具 · 采集';
+    }
+    if (item.food) return `食物 +${item.food}`;
+    return '材料';
+  }
+
+  _libraryTip(entry) {
+    const base = this._itemTip({ id: entry.id, count: 1 });
+    const recipes = RECIPES.filter(r => r.out[0] === entry.id);
+    const lines = base.lines.slice();
+    lines.push(`ID：${entry.id}`);
+    lines.push(recipes.length
+      ? `配方：${recipes.length} 条 · 点击查看`
+      : '暂无合成配方（通过探索或生物掉落获取）');
+    return { title: base.title, lines };
+  }
+
+  _filteredLibrary() {
+    if (!this._libEntries) this._buildLibraryIndex();
+    const list = this._libEntries.filter(e => this.libTab === '全部' || e.cat === this.libTab);
+    const q = normSearch(this.libQuery);
+    if (!q) return list;
+
+    const scored = [];
+    for (const e of list) {
+      let score = -1;
+      if (String(e.id) === q) score = 130;
+      else if (String(e.id).startsWith(q)) score = 110;
+      else {
+        score = Math.max(
+          fuzzyScore(normSearch(e.name), q),
+          fuzzyScore(normSearch(e.alias), q),
+          fuzzyScore(normSearch(e.cat), q),
+        );
+      }
+      if (score >= 0) scored.push({ e, score });
+    }
+    scored.sort((a, b) => b.score - a.score || a.e.id - b.e.id);
+    return scored.map(x => x.e);
+  }
+
+  _renderLibrary() {
+    if (!this.libraryOpen) return;
+    this._renderLibraryTabs();
+    this.libSearchEl.value = this.libQuery;
+    this.libClearEl.classList.toggle('hidden', !this.libQuery);
+    this._renderLibraryGrid();
+  }
+
+  _renderLibraryGrid() {
+    const list = this._filteredLibrary();
+    this.libGridEl.innerHTML = '';
+    this.libCountEl.textContent = this.libQuery.trim() ? `找到 ${list.length} 项` : `共 ${list.length} 项`;
+
+    if (!list.length) {
+      const empty = document.createElement('div');
+      empty.className = 'libEmpty';
+      empty.textContent = `没有找到“${this.libQuery.trim()}”`;
+      this.libGridEl.appendChild(empty);
+      return;
+    }
+
+    for (const entry of list) {
+      const cell = document.createElement('div');
+      cell.className = 'libCell';
+      cell.dataset.id = entry.id;
+      cell._tip = this._libraryTip(entry);
+
+      const img = new Image();
+      img.src = thumbURL(entry.id);
+      img.draggable = false;
+      img.alt = '';
+
+      const tex = document.createElement('div');
+      tex.className = 'libTex';
+      const name = document.createElement('div');
+      name.className = 'libName';
+      name.textContent = entry.name;
+      const meta = document.createElement('div');
+      meta.className = 'libMeta';
+      meta.textContent = this._libraryMeta(entry);
+      tex.append(name, meta);
+
+      cell.append(img, tex);
+      cell.addEventListener('click', () => this._onLibraryClick(entry));
+      this.libGridEl.appendChild(cell);
+    }
+  }
+
+  _onLibraryClick(entry) {
+    const recipes = RECIPES.filter(r => r.out[0] === entry.id);
+    if (!recipes.length) {
+      this._status(`${entry.name} 暂无合成配方`, this.libStatusEl);
+      return;
+    }
+    this.recipeFilter = entry.id;
+    this.recipeTab = '全部';
+    this._renderTabs();
+    this._setSidePanel('book');
+    this._status(`已筛出 ${entry.name} 的配方`, this.rbStatusEl);
   }
 
   _onRecipeClick(r, shift) {
@@ -739,7 +1063,7 @@ export class InventoryUI {
     this.craftLabelEl.textContent = this.mode === 'table' ? '合成 · 3×3' : '合成 · 2×2';
     this.panel.classList.toggle('table-mode', this.mode === 'table');
     this.root.classList.remove('hidden');
-    this._setRecipeBook(this.recipeBookOpen);
+    this._setSidePanel(this.sidePanel);
     this._hideTip();
     this.refresh();
   }
@@ -824,12 +1148,20 @@ export class InventoryUI {
     const item = ITEMS[s.id];
     const lines = [];
     if (item && item.tool) {
-      const tier = ['', '木', '石', '铁', '钻石'][item.tier] || '';
-      lines.push(`${tier}质工具`);
+      const tier = TIER_NAMES[item.tier] || '';
+      const tool = TOOL_NAMES[item.tool] || '工具';
+      lines.push(`${tier}${tool}`);
+      if (item.tool === 'sword') lines.push(`攻击力：${item.damage}`);
+      else if (item.tool === 'hoe') lines.push('右键草方块/泥土 → 耕地');
+      else if (item.tool === 'pickaxe') lines.push('适合挖掘石质方块');
+      else if (item.tool === 'axe') lines.push('适合砍伐木质方块');
+      else if (item.tool === 'shovel') lines.push('适合挖掘泥土/沙子');
     } else if (s.id < 100) {
       lines.push('方块');
+      if (s.id === BLOCK.FARMLAND) lines.push('用锄头开垦草方块/泥土得到');
     }
     if (item && item.food) lines.push(`食物 +${item.food} 生命`);
+    if (s.id === ITEM.SEEDS) lines.push('种在耕地上');
     if (s.count > 1) lines.push(`数量：${s.count}`);
     return { title: nameOf(s.id), lines };
   }
@@ -867,7 +1199,7 @@ export class InventoryUI {
 
   // ---------- 悬浮提示 ----------
   _hover(e) {
-    const el = e.target.closest('.slot, .recipeCell');
+    const el = e.target.closest('.slot, .recipeCell, .libCell');
     if (!el || !el._tip) { this._hideTip(); return; }
     this._showTip(el._tip, e.clientX, e.clientY);
   }
@@ -900,13 +1232,13 @@ export class InventoryUI {
     if (this.tipEl) this.tipEl.style.display = 'none';
   }
 
-  _status(msg) {
-    this.rbStatusEl.textContent = msg;
-    this.rbStatusEl.classList.add('show');
+  _status(msg, el = this.rbStatusEl) {
+    el.textContent = msg;
+    el.classList.add('show');
     clearTimeout(this._statusTimer);
     this._statusTimer = setTimeout(() => {
-      this.rbStatusEl.classList.remove('show');
-      this.rbStatusEl.textContent = '';
+      el.classList.remove('show');
+      el.textContent = '';
     }, 2000);
   }
 }

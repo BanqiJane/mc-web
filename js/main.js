@@ -700,7 +700,7 @@ const MAP_COLORS = [];
   C(BLOCK.LAMP_ON, 250, 170, 70); C(BLOCK.CROP1, 70, 120, 40);
   C(BLOCK.CROP2, 90, 140, 50); C(BLOCK.CROP3, 200, 170, 70);
   C(BLOCK.SNOW, 235, 238, 246); C(BLOCK.CACTUS, 70, 130, 50);
-  C(BLOCK.CRAFTING_TABLE, 166, 130, 76);
+  C(BLOCK.CRAFTING_TABLE, 166, 130, 76); C(BLOCK.FARMLAND, 110, 72, 44);
 }
 
 let mapTimer = 0, mapLastX = 1e9, mapLastZ = 1e9;
@@ -815,6 +815,11 @@ renderMiniMap();
 
 // ---------- 输入 ----------
 window.addEventListener('keydown', (e) => {
+  // 输入框内打字时不触发游戏快捷键；物品库搜索框自己处理 Esc/Enter
+  const tag = e.target && e.target.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || (e.target && e.target.isContentEditable)) {
+    if (e.code !== 'Escape' || e.target.value) return;
+  }
   if (e.code === 'KeyE') {
     if (gameState === 'playing') { openInventory(); return; }
     if (gameState === 'inventory') { closeInventory(); return; }

@@ -8,10 +8,10 @@ export const RECIPE_CATEGORIES = ['全部', '建筑', '工具', '食物', '材�
 
 /** 工具材质 → 三件套 */
 const TOOL_MATS = [
-  { label: '木',   mat: BLOCK.PLANKS, pick: ITEM.WOOD_PICKAXE,    axe: ITEM.WOOD_AXE,    shovel: ITEM.WOOD_SHOVEL },
-  { label: '石',   mat: BLOCK.COBBLE, pick: ITEM.STONE_PICKAXE,   axe: ITEM.STONE_AXE,   shovel: ITEM.STONE_SHOVEL },
-  { label: '铁',   mat: ITEM.IRON_INGOT, pick: ITEM.IRON_PICKAXE, axe: ITEM.IRON_AXE,    shovel: ITEM.IRON_SHOVEL },
-  { label: '钻石', mat: ITEM.DIAMOND, pick: ITEM.DIAMOND_PICKAXE, axe: ITEM.DIAMOND_AXE, shovel: ITEM.DIAMOND_SHOVEL },
+  { label: '木',   mat: BLOCK.PLANKS,    pick: ITEM.WOOD_PICKAXE,    axe: ITEM.WOOD_AXE,    shovel: ITEM.WOOD_SHOVEL,    sword: ITEM.WOOD_SWORD,    hoe: ITEM.WOOD_HOE },
+  { label: '石',   mat: BLOCK.COBBLE,    pick: ITEM.STONE_PICKAXE,   axe: ITEM.STONE_AXE,   shovel: ITEM.STONE_SHOVEL,   sword: ITEM.STONE_SWORD,   hoe: ITEM.STONE_HOE },
+  { label: '铁',   mat: ITEM.IRON_INGOT, pick: ITEM.IRON_PICKAXE,    axe: ITEM.IRON_AXE,    shovel: ITEM.IRON_SHOVEL,    sword: ITEM.IRON_SWORD,    hoe: ITEM.IRON_HOE },
+  { label: '钻石', mat: ITEM.DIAMOND,    pick: ITEM.DIAMOND_PICKAXE, axe: ITEM.DIAMOND_AXE, shovel: ITEM.DIAMOND_SHOVEL, sword: ITEM.DIAMOND_SWORD, hoe: ITEM.DIAMOND_HOE },
 ];
 
 /**
@@ -42,6 +42,7 @@ export const RECIPES = [
   { name: '石头',     cats: ['建筑', '熔炼'], smelt: { input: [[BLOCK.COBBLE, 4]],    fuel: [[ITEM.COAL, 1]] }, out: [BLOCK.STONE, 4] },
   { name: '熟猪排',   cats: ['食物', '熔炼'], smelt: { input: [[ITEM.PORK, 4]],       fuel: [[ITEM.COAL, 1]] }, out: [ITEM.COOKED_PORK, 4] },
   { name: '牛排',     cats: ['食物', '熔炼'], smelt: { input: [[ITEM.BEEF, 4]],       fuel: [[ITEM.COAL, 1]] }, out: [ITEM.STEAK, 4] },
+  { name: '熟羊肉',   cats: ['食物', '熔炼'], smelt: { input: [[ITEM.MUTTON, 4]],     fuel: [[ITEM.COAL, 1]] }, out: [ITEM.COOKED_MUTTON, 4] },
 ];
 
 // ---------- 工具（原版 3×3 形状） ----------
@@ -50,6 +51,8 @@ for (const m of TOOL_MATS) {
     { name: `${m.label}镐`, cats: ['工具'], pattern: ['XXX', ' S ', ' S '], key: { X: m.mat, S: ITEM.STICK }, out: [m.pick, 1] },
     { name: `${m.label}斧`, cats: ['工具'], pattern: ['XX', 'XS', ' S'],    key: { X: m.mat, S: ITEM.STICK }, out: [m.axe, 1] },
     { name: `${m.label}铲`, cats: ['工具'], pattern: ['X', 'S', 'S'],       key: { X: m.mat, S: ITEM.STICK }, out: [m.shovel, 1] },
+    { name: `${m.label}剑`, cats: ['工具'], pattern: ['X', 'X', 'S'],       key: { X: m.mat, S: ITEM.STICK }, out: [m.sword, 1] },
+    { name: `${m.label}锄`, cats: ['工具'], pattern: ['XX', ' S', ' S'],    key: { X: m.mat, S: ITEM.STICK }, out: [m.hoe, 1] },
   );
 }
 
