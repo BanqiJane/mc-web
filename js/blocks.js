@@ -9,7 +9,7 @@ export const BLOCK = {
   LOG: 6, LEAVES: 7, PLANKS: 8, GLASS: 9, WATER: 10, BEDROCK: 11,
   COAL_ORE: 12, IRON_ORE: 13, GOLD_ORE: 14, DIAMOND_ORE: 15, WOOL: 16,
   FURNACE: 17, LAMP_OFF: 18, LAMP_ON: 19, CROP1: 20, CROP2: 21, CROP3: 22,
-  SNOW: 23, CACTUS: 24,
+  SNOW: 23, CACTUS: 24, CRAFTING_TABLE: 25,
 };
 
 /** 图集尺寸：8x8 个 16px 贴图 */
@@ -24,6 +24,7 @@ const T = {
   COAL_ORE: 13, IRON_ORE: 14, GOLD_ORE: 15, DIAMOND_ORE: 16, WOOL: 17,
   FURNACE_TOP: 18, FURNACE_SIDE: 19, LAMP_OFF: 20, LAMP_ON: 21,
   CROP1: 22, CROP2: 23, CROP3: 24, SNOW: 25, CACTUS: 26,
+  CRAFTING_TOP: 27, CRAFTING_SIDE: 28,
 };
 
 /** 可复现的小型随机数生成器 */
@@ -345,6 +346,73 @@ drawCrop(T.CROP3, 3);
     px(ox, oy, x, y, 190, 210, 150);
   }
 }
+// 工作台顶面：木板底 + 深色边框 + 3x3 合成网格刻线
+{
+  const [ox, oy] = tileOrigin(T.CRAFTING_TOP);
+  const rng = mulberry32(131);
+  for (let y = 0; y < TILE; y++)
+    for (let x = 0; x < TILE; x++) {
+      const n = (rng() - 0.5) * 12;
+      px(ox, oy, x, y, 172 + n, 137 + n, 82 + n);
+    }
+  // 外框
+  for (let i = 0; i < TILE; i++) {
+    px(ox, oy, i, 0, 92, 64, 36);
+    px(ox, oy, i, 15, 92, 64, 36);
+    px(ox, oy, 0, i, 92, 64, 36);
+    px(ox, oy, 15, i, 92, 64, 36);
+    px(ox, oy, i, 1, 132, 96, 56);
+    px(ox, oy, 1, i, 132, 96, 56);
+  }
+  // 3x3 网格刻线
+  for (const line of [5, 10]) {
+    for (let i = 2; i < 14; i++) {
+      px(ox, oy, line, i, 104, 74, 42);
+      px(ox, oy, i, line, 104, 74, 42);
+      px(ox, oy, line + 1, i, 196, 160, 98);
+      px(ox, oy, i, line + 1, 196, 160, 98);
+    }
+  }
+  // 四角高光
+  for (const [x, y] of [[2, 2], [13, 2], [2, 13], [13, 13]]) {
+    px(ox, oy, x, y, 214, 178, 114);
+  }
+}
+// 工作台侧面：木板 + 桌腿与斜撑
+{
+  const [ox, oy] = tileOrigin(T.CRAFTING_SIDE);
+  const rng = mulberry32(132);
+  for (let y = 0; y < TILE; y++)
+    for (let x = 0; x < TILE; x++) {
+      let n = (rng() - 0.5) * 12;
+      if (y % 5 === 4) n -= 22; // 板缝
+      px(ox, oy, x, y, 160 + n, 126 + n, 74 + n);
+    }
+  // 台面边缘
+  for (let x = 0; x < TILE; x++) {
+    px(ox, oy, x, 0, 92, 64, 36);
+    px(ox, oy, x, 1, 208, 172, 108);
+    px(ox, oy, x, 2, 132, 96, 56);
+    px(ox, oy, x, 15, 92, 64, 36);
+  }
+  // 左右桌腿
+  for (const lx of [2, 12]) {
+    for (let y = 3; y < 15; y++) {
+      px(ox, oy, lx, y, 112, 80, 46);
+      px(ox, oy, lx + 1, y, 190, 154, 92);
+    }
+  }
+  // 斜撑
+  for (let i = 0; i < 10; i++) {
+    px(ox, oy, 3 + i, 13 - i, 108, 76, 42);
+    px(ox, oy, 4 + i, 13 - i, 186, 150, 90);
+  }
+  // 金属工具痕迹
+  px(ox, oy, 5, 5, 150, 150, 158);
+  px(ox, oy, 6, 5, 190, 190, 198);
+  px(ox, oy, 10, 8, 150, 150, 158);
+  px(ox, oy, 11, 8, 190, 190, 198);
+}
 
 /** 导出图集画布（HUD 缩略图用） */
 export const atlasCanvas = atlas;
@@ -406,29 +474,48 @@ export const BLOCKS = [
   { name: '成熟小麦', solid: false, transparent: true,  tiles: { top: T.CROP3, side: T.CROP3, bottom: T.CROP3 }, hard: 0.05, drop: 0, cross: true },
   { name: '雪',       solid: true,  transparent: false, tiles: { top: T.SNOW, side: T.SNOW, bottom: T.SNOW }, hard: 0.5, mat: 'dirt' },
   { name: '仙人掌',   solid: true,  transparent: true,  tiles: { top: T.CACTUS, side: T.CACTUS, bottom: T.CACTUS }, hard: 0.4, cross: true },
+  { name: '工作台',   solid: true,  transparent: false, tiles: { top: T.CRAFTING_TOP, side: T.CRAFTING_SIDE, bottom: T.PLANKS }, hard: 2.5, mat: 'wood' },
 ];
 
 // ---------- 非方块物品（食物 / 材料 / 工具 / 麦种） ----------
+/** 物品 ID（>=100 的都不是方块） */
+export const ITEM = {
+  PORK: 100, BEEF: 101, ROTTEN_FLESH: 102,
+  COAL: 104, IRON_INGOT: 105, GOLD_INGOT: 106, DIAMOND: 107, STICK: 108,
+  WOOD_PICKAXE: 110, STONE_PICKAXE: 111, IRON_PICKAXE: 112, DIAMOND_PICKAXE: 113,
+  WOOD_AXE: 114, STONE_AXE: 115, WOOD_SHOVEL: 116, STONE_SHOVEL: 117,
+  IRON_AXE: 118, IRON_SHOVEL: 119,
+  SEEDS: 120, WHEAT: 121, BREAD: 122,
+  DIAMOND_AXE: 123, DIAMOND_SHOVEL: 124,
+  COOKED_PORK: 125, STEAK: 126,
+};
+
 export const ITEMS = {
-  100: { name: '生猪排', food: 4 },
-  101: { name: '生牛肉', food: 4 },
-  102: { name: '腐肉',   food: 2 },
-  104: { name: '煤' },
-  105: { name: '铁锭' },
-  106: { name: '金锭' },
-  107: { name: '钻石' },
-  108: { name: '木棍' },
-  110: { name: '木镐', tool: 'pickaxe', tier: 1 },
-  111: { name: '石镐', tool: 'pickaxe', tier: 2 },
-  112: { name: '铁镐', tool: 'pickaxe', tier: 3 },
-  113: { name: '钻石镐', tool: 'pickaxe', tier: 4 },
-  114: { name: '木斧', tool: 'axe', tier: 1 },
-  115: { name: '石斧', tool: 'axe', tier: 2 },
-  116: { name: '木铲', tool: 'shovel', tier: 1 },
-  117: { name: '石铲', tool: 'shovel', tier: 2 },
-  120: { name: '麦种' },
-  121: { name: '小麦' },
-  122: { name: '面包', food: 6 },
+  [ITEM.PORK]: { name: '生猪排', food: 4 },
+  [ITEM.BEEF]: { name: '生牛肉', food: 4 },
+  [ITEM.ROTTEN_FLESH]: { name: '腐肉', food: 2 },
+  [ITEM.COAL]: { name: '煤' },
+  [ITEM.IRON_INGOT]: { name: '铁锭' },
+  [ITEM.GOLD_INGOT]: { name: '金锭' },
+  [ITEM.DIAMOND]: { name: '钻石' },
+  [ITEM.STICK]: { name: '木棍' },
+  [ITEM.WOOD_PICKAXE]: { name: '木镐', tool: 'pickaxe', tier: 1 },
+  [ITEM.STONE_PICKAXE]: { name: '石镐', tool: 'pickaxe', tier: 2 },
+  [ITEM.IRON_PICKAXE]: { name: '铁镐', tool: 'pickaxe', tier: 3 },
+  [ITEM.DIAMOND_PICKAXE]: { name: '钻石镐', tool: 'pickaxe', tier: 4 },
+  [ITEM.WOOD_AXE]: { name: '木斧', tool: 'axe', tier: 1 },
+  [ITEM.STONE_AXE]: { name: '石斧', tool: 'axe', tier: 2 },
+  [ITEM.IRON_AXE]: { name: '铁斧', tool: 'axe', tier: 3 },
+  [ITEM.DIAMOND_AXE]: { name: '钻石斧', tool: 'axe', tier: 4 },
+  [ITEM.WOOD_SHOVEL]: { name: '木铲', tool: 'shovel', tier: 1 },
+  [ITEM.STONE_SHOVEL]: { name: '石铲', tool: 'shovel', tier: 2 },
+  [ITEM.IRON_SHOVEL]: { name: '铁铲', tool: 'shovel', tier: 3 },
+  [ITEM.DIAMOND_SHOVEL]: { name: '钻石铲', tool: 'shovel', tier: 4 },
+  [ITEM.SEEDS]: { name: '麦种' },
+  [ITEM.WHEAT]: { name: '小麦' },
+  [ITEM.BREAD]: { name: '面包', food: 6 },
+  [ITEM.COOKED_PORK]: { name: '熟猪排', food: 8 },
+  [ITEM.STEAK]: { name: '牛排', food: 8 },
 };
 
 const _itemIcons = new Map();
@@ -453,42 +540,44 @@ export function getItemIcon(id) {
     } else { // shovel
       F(9, 1, 4, 4, tierCol); F(10, 5, 2, 2, tierCol);
     }
-  } else if (id === 104) { // 煤
+  } else if (id === ITEM.COAL) {
     F(4, 4, 5, 5, '#26262a'); F(8, 7, 4, 4, '#33333a'); F(3, 9, 3, 3, '#1c1c22');
     F(5, 5, 2, 1, '#4a4a55');
-  } else if (id === 105 || id === 106) { // 铁锭/金锭
-    const cols = id === 105 ? ['#d8d8d8', '#f4f4f4', '#a0a0a8'] : ['#f2cf3a', '#fbe98a', '#b8961e'];
+  } else if (id === ITEM.IRON_INGOT || id === ITEM.GOLD_INGOT) {
+    const cols = id === ITEM.IRON_INGOT ? ['#d8d8d8', '#f4f4f4', '#a0a0a8'] : ['#f2cf3a', '#fbe98a', '#b8961e'];
     F(4, 5, 8, 1, cols[2]); F(3, 6, 10, 5, cols[0]); F(3, 6, 10, 1, cols[1]); F(3, 10, 10, 1, cols[2]);
-  } else if (id === 107) { // 钻石
+  } else if (id === ITEM.DIAMOND) {
     F(6, 3, 4, 2, '#7ef0e2'); F(4, 5, 8, 3, '#a5f5ec'); F(6, 8, 4, 2, '#57c9bd');
     F(6, 10, 4, 2, '#3e9b93'); F(7, 4, 1, 1, '#fff');
-  } else if (id === 108) { // 木棍
+  } else if (id === ITEM.STICK) {
     for (let i = 0; i < 9; i++) F(3 + i, 13 - i, 2, 2, '#8a6a3f');
-  } else if (id === 120) { // 麦种
+  } else if (id === ITEM.SEEDS) {
     const pts = [[4, 4], [9, 3], [6, 7], [11, 8], [3, 10], [8, 11], [12, 12], [5, 13]];
     for (const [x, y] of pts) { F(x, y, 2, 2, '#5da53e'); F(x, y, 1, 1, '#7ec95a'); }
-  } else if (id === 121) { // 小麦
+  } else if (id === ITEM.WHEAT) {
     const xs = [3, 6, 9, 12];
     for (const x of xs) {
       F(x, 6, 2, 8, '#c9a23a');
       F(x - 1, 2, 4, 4, '#e8c45a'); F(x, 1, 2, 1, '#f2d98a');
     }
-  } else if (id === 122) { // 面包
+  } else if (id === ITEM.BREAD) {
     F(2, 6, 12, 5, '#b07f3e'); F(3, 5, 10, 2, '#d8a45e'); F(2, 6, 12, 1, '#caa06a');
     F(4, 8, 2, 1, '#8a5f2c'); F(8, 8, 2, 1, '#8a5f2c');
   } else {
-    // 肉类
+    // 肉类（生 / 熟）
     const palettes = {
-      100: [[240, 150, 160], [214, 106, 124], [250, 196, 204]],
-      101: [[198, 62, 62], [150, 40, 46], [226, 118, 118]],
-      102: [[152, 112, 70], [106, 126, 62], [172, 148, 88]],
+      [ITEM.PORK]: [[240, 150, 160], [214, 106, 124], [250, 196, 204]],
+      [ITEM.BEEF]: [[198, 62, 62], [150, 40, 46], [226, 118, 118]],
+      [ITEM.ROTTEN_FLESH]: [[152, 112, 70], [106, 126, 62], [172, 148, 88]],
+      [ITEM.COOKED_PORK]: [[206, 144, 92], [158, 98, 54], [236, 186, 132]],
+      [ITEM.STEAK]: [[132, 78, 48], [92, 48, 28], [190, 124, 78]],
     };
     const [c0, c1, c2] = palettes[id] || [[180, 180, 180], [120, 120, 120], [220, 220, 220]];
     const rng = mulberry32(id * 31 + 9);
     for (let y = 3; y < 13; y++)
       for (let x = 3; x < 13; x++) {
         if ((x === 3 || x === 12) && (y === 3 || y === 12)) continue; // 圆角
-        if (id === 102 && rng() < 0.18) continue; // 腐肉破洞
+        if (id === ITEM.ROTTEN_FLESH && rng() < 0.18) continue; // 腐肉破洞
         const edge = x === 3 || x === 12 || y === 3 || y === 12;
         const col = edge ? c1 : (rng() < 0.55 ? c0 : c2);
         ic.fillStyle = `rgb(${col[0]},${col[1]},${col[2]})`;
@@ -498,27 +587,6 @@ export function getItemIcon(id) {
   _itemIcons.set(id, c);
   return c;
 }
-
-/** 合成配方（简化配方书模式；furnace 标记需在熔炉附近） */
-export const RECIPES = [
-  { name: '橡木木板', ins: [[BLOCK.LOG, 1]], out: [BLOCK.PLANKS, 4] },
-  { name: '木棍',     ins: [[BLOCK.PLANKS, 2]], out: [108, 4] },
-  { name: '石头',     ins: [[BLOCK.COBBLE, 4]], out: [BLOCK.STONE, 4] },
-  { name: '木镐',     ins: [[BLOCK.PLANKS, 3], [108, 2]], out: [110, 1] },
-  { name: '木斧',     ins: [[BLOCK.PLANKS, 3], [108, 2]], out: [114, 1] },
-  { name: '木铲',     ins: [[BLOCK.PLANKS, 1], [108, 2]], out: [116, 1] },
-  { name: '石镐',     ins: [[BLOCK.COBBLE, 3], [108, 2]], out: [111, 1] },
-  { name: '石斧',     ins: [[BLOCK.COBBLE, 3], [108, 2]], out: [115, 1] },
-  { name: '石铲',     ins: [[BLOCK.COBBLE, 1], [108, 2]], out: [117, 1] },
-  { name: '铁镐',     ins: [[105, 3], [108, 2]], out: [112, 1] },
-  { name: '钻石镐',   ins: [[107, 3], [108, 2]], out: [113, 1] },
-  { name: '熔炉',     ins: [[BLOCK.COBBLE, 8]], out: [BLOCK.FURNACE, 1] },
-  { name: '红石灯',   ins: [[BLOCK.GLASS, 2], [104, 2]], out: [BLOCK.LAMP_OFF, 1] },
-  { name: '面包',     ins: [[121, 3]], out: [122, 1] },
-  { name: '铁锭',     ins: [[BLOCK.IRON_ORE, 4], [104, 1]], out: [105, 4], furnace: true },
-  { name: '金锭',     ins: [[BLOCK.GOLD_ORE, 4], [104, 1]], out: [106, 4], furnace: true },
-  { name: '玻璃',     ins: [[BLOCK.SAND, 4], [104, 1]], out: [BLOCK.GLASS, 4], furnace: true },
-];
 
 /** 生成 5 阶段挖掘裂纹贴图（累积式随机裂纹） */
 export function makeCrackTextures() {

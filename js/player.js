@@ -2,7 +2,7 @@
 // player.js — 玩家：第一人称控制、AABB 物理、挖掘/放置
 // ============================================================
 import * as THREE from 'three';
-import { BLOCK, BLOCKS, ITEMS } from './blocks.js';
+import { BLOCK, BLOCKS, ITEMS, ITEM } from './blocks.js';
 
 const GRAVITY = 30;      // 重力加速度
 const JUMP_V = 8.5;      // 起跳初速度（≈1.2格）
@@ -41,6 +41,7 @@ export class Player {
     this.enabled = false;
     this.inventory = null;   // 物品栏（放置时消耗）
     this.onBreak = null;     // 挖掘完成回调 (x, y, z, id)
+    this.onUse = null;       // 右键使用方块回调 (target)，返回 true 表示已消费本次右键
     this.mining = null;      // 当前挖掘进度 { x, y, z, progress }
     this._lastPlace = -1e9;
     this._lastPunch = -1e9;
@@ -302,6 +303,9 @@ export class Player {
     if (!this.inventory) return false;
     const t = this.getTarget();
     const item = this.inventory.slots[this.slotIndex];
+    // 右键交互方块（工作台等）；Shift+右键保留放置行为
+    const sneak = !!(this.keys.ShiftLeft || this.keys.ShiftRight);
+    if (t && !sneak && this.onUse && this.onUse(t)) return true;
     // 空手右键：切换红石灯
     if (!item) {
       if (t && (t.id === BLOCK.LAMP_OFF || t.id === BLOCK.LAMP_ON)) {
@@ -324,7 +328,7 @@ export class Player {
       return true;
     }
     // 麦种：种在草/泥土顶面
-    if (item.id === 120) {
+    if (item.id === ITEM.SEEDS) {
       if (!t || t.face[1] !== 1) return false;
       if (t.id !== BLOCK.GRASS && t.id !== BLOCK.DIRT) return false;
       if (this.world.getBlock(t.x, t.y + 1, t.z) !== BLOCK.AIR) return false;

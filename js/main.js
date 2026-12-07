@@ -4,7 +4,7 @@
 import * as THREE from 'three';
 import { World, SEA, BIOME_NAMES } from './world.js';
 import { Player } from './player.js';
-import { BLOCK, BLOCKS, matOpaque, matTrans, makeCrackTextures } from './blocks.js';
+import { BLOCK, BLOCKS, ITEM, matOpaque, matTrans, makeCrackTextures } from './blocks.js';
 import { Clouds } from './clouds.js';
 import { Inventory } from './inventory.js';
 import { InventoryUI, thumbURL, nameOf } from './ui.js';
@@ -197,26 +197,27 @@ if (save && Array.isArray(save.inventory)) {
 }
 const invUI = new InventoryUI(inventory, {
   getSelected: () => player.slotIndex,
-  checkExtra: (r) => !r.furnace || nearFurnace(),
-  onCraft: (r) => {
-    if (!r.ins.every(([id, n]) => inventory.countOf(id) >= n)) return;
-    if (r.furnace && !nearFurnace()) return;
-    for (const [id, n] of r.ins) inventory.consume(id, n);
-    const left = inventory.add(r.out[0], r.out[1]);
-    if (left > 0) drops.spawn(r.out[0], player.pos.x, player.pos.y + 1.2, player.pos.z, left);
-  },
+  isNearFurnace: () => nearFurnace(),
+  onClose: () => closeInventory(),
   onLeftover: (id, count) => drops.spawn(id, player.pos.x, player.pos.y + 1.2, player.pos.z, count),
 });
 inventory.onChange = () => { invUI.refresh(); updateHotbar(); };
 player.inventory = inventory;
+player.onUse = (t) => {
+  if (t.id === BLOCK.CRAFTING_TABLE) {
+    openCraftingTable();
+    return true;
+  }
+  return false;
+};
 player.onBreak = (x, y, z, id, harvest) => {
   // 作物掉落
   if (id >= BLOCK.CROP1 && id <= BLOCK.CROP3) {
     if (id === BLOCK.CROP3) {
-      drops.spawn(121, x + 0.5, y + 0.3, z + 0.5, 1); // 小麦
-      drops.spawn(120, x + 0.5, y + 0.3, z + 0.5, Math.random() < 0.5 ? 2 : 1); // 麦种
+      drops.spawn(ITEM.WHEAT, x + 0.5, y + 0.3, z + 0.5, 1); // 小麦
+      drops.spawn(ITEM.SEEDS, x + 0.5, y + 0.3, z + 0.5, Math.random() < 0.5 ? 2 : 1); // 麦种
     } else {
-      drops.spawn(120, x + 0.5, y + 0.3, z + 0.5, 1);
+      drops.spawn(ITEM.SEEDS, x + 0.5, y + 0.3, z + 0.5, 1);
     }
     return;
   }
@@ -226,7 +227,7 @@ player.onBreak = (x, y, z, id, harvest) => {
   if (dropId) drops.spawn(dropId, x + 0.5, y + 0.3, z + 0.5, 1);
   // 草方块有几率掉麦种
   if (id === BLOCK.GRASS && Math.random() < 0.2) {
-    drops.spawn(120, x + 0.5, y + 0.3, z + 0.5, 1);
+    drops.spawn(ITEM.SEEDS, x + 0.5, y + 0.3, z + 0.5, 1);
   }
 };
 
@@ -254,7 +255,7 @@ world.onSetBlock = (x, y, z, id) => {
     const above = world.getBlock(x, y + 1, z);
     if (above >= BLOCK.CROP1 && above <= BLOCK.CROP3) {
       world.setBlock(x, y + 1, z, BLOCK.AIR);
-      drops.spawn(120, x + 0.5, y + 1.3, z + 0.5, 1);
+      drops.spawn(ITEM.SEEDS, x + 0.5, y + 1.3, z + 0.5, 1);
     }
     // 上方沙子坠落（递归连锁整列）
     if (world.getBlock(x, y + 1, z) === BLOCK.SAND) {
@@ -355,6 +356,26 @@ function updateUnderwaterFrame() {
 }
 
 // ---------- 自动存档 ----------
+/** 存档用物品栏快照：把合成栏 / 光标上的物品并入空位，避免开着物品栏刷新时丢物品 */
+function inventorySnapshot() {
+  const snap = inventory.slots.map(s => s ? { id: s.id, count: s.count } : null);
+  for (const s of [...invUI.craft, invUI.held]) {
+    if (!s || s.count <= 0) continue;
+    let n = s.count;
+    for (const t of snap) {
+      if (n <= 0) break;
+      if (t && t.id === s.id && t.count < 64) {
+        const k = Math.min(64 - t.count, n);
+        t.count += k; n -= k;
+      }
+    }
+    for (let i = 0; i < snap.length && n > 0; i++) {
+      if (!snap[i]) { snap[i] = { id: s.id, count: n }; n = 0; }
+    }
+  }
+  return snap;
+}
+
 function saveGame() {
   writeSave({
     v: 1,
@@ -364,7 +385,7 @@ function saveGame() {
       x: player.pos.x, y: player.pos.y, z: player.pos.z,
       yaw: player.yaw, pitch: player.pitch, hp: player.hp,
     },
-    inventory: inventory.slots,
+    inventory: inventorySnapshot(),
     settings,
     edits: world.serializeEdits(),
   });
@@ -376,6 +397,7 @@ document.addEventListener('visibilitychange', () => {       // 切到后台时
 });
 
 // ---------- HUD ----------
+const uiRoot = document.getElementById('ui');
 const info = document.getElementById('info');
 const blockName = document.getElementById('blockName');
 const hotbarEl = document.getElementById('hotbar');
@@ -483,6 +505,7 @@ function enterGame() {
   gameState = 'playing';
   player.enabled = true;
   overlay.classList.add('hidden');
+  uiRoot.classList.remove('hidden');
 }
 function openMenu() {
   gameState = 'paused';
@@ -507,14 +530,24 @@ function openInventory() {
   gameState = 'inventory';
   player.enabled = false;
   player.clearInput();
+  uiRoot.classList.add('hidden');
   if (document.pointerLockElement) document.exitPointerLock();
-  invUI.open();
+  invUI.open('inventory');
+}
+function openCraftingTable() {
+  gameState = 'inventory';
+  player.enabled = false;
+  player.clearInput();
+  uiRoot.classList.add('hidden');
+  if (document.pointerLockElement) document.exitPointerLock();
+  invUI.open('table');
 }
 function closeInventory() {
   invUI.close();
   gameState = 'playing';
   player.enabled = true;
   overlay.classList.add('hidden');
+  uiRoot.classList.remove('hidden');
   if (!fallback) {
     // 个别环境会同步抛错或返回被拒绝的 Promise，均需吞掉
     try {
@@ -667,6 +700,7 @@ const MAP_COLORS = [];
   C(BLOCK.LAMP_ON, 250, 170, 70); C(BLOCK.CROP1, 70, 120, 40);
   C(BLOCK.CROP2, 90, 140, 50); C(BLOCK.CROP3, 200, 170, 70);
   C(BLOCK.SNOW, 235, 238, 246); C(BLOCK.CACTUS, 70, 130, 50);
+  C(BLOCK.CRAFTING_TABLE, 166, 130, 76);
 }
 
 let mapTimer = 0, mapLastX = 1e9, mapLastZ = 1e9;
@@ -904,7 +938,9 @@ if (qs.get('debug')) {
     give(id, n = 1) { inventory.add(id, n); },
     get gameState() { return gameState; },
     start() { enterGame(); },
-    pause() { pauseGame(); },
+    pause() { openMenu(); },
+    openInventory,
+    openCraftingTable,
     mobs,
     setHp(n) { player.hp = Math.max(0, Math.min(20, n)); drawHearts(); },
     pumpWater() { processWaterQueue(Infinity); },

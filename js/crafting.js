@@ -1,0 +1,181 @@
+// ============================================================
+// crafting.js — 合成配方 + 2×2 / 3×3 工作台匹配逻辑
+// ============================================================
+import { BLOCK, ITEM } from './blocks.js';
+
+/** 配方书分类页签 */
+export const RECIPE_CATEGORIES = ['全部', '建筑', '工具', '食物', '材料', '熔炼'];
+
+/** 工具材质 → 三件套 */
+const TOOL_MATS = [
+  { label: '木',   mat: BLOCK.PLANKS, pick: ITEM.WOOD_PICKAXE,    axe: ITEM.WOOD_AXE,    shovel: ITEM.WOOD_SHOVEL },
+  { label: '石',   mat: BLOCK.COBBLE, pick: ITEM.STONE_PICKAXE,   axe: ITEM.STONE_AXE,   shovel: ITEM.STONE_SHOVEL },
+  { label: '铁',   mat: ITEM.IRON_INGOT, pick: ITEM.IRON_PICKAXE, axe: ITEM.IRON_AXE,    shovel: ITEM.IRON_SHOVEL },
+  { label: '钻石', mat: ITEM.DIAMOND, pick: ITEM.DIAMOND_PICKAXE, axe: ITEM.DIAMOND_AXE, shovel: ITEM.DIAMOND_SHOVEL },
+];
+
+/**
+ * 配方格式：
+ *  - pattern + key：有序配方（空字符 = 必须为空）；X 等字符映射到物品 ID
+ *  - shapeless：无序配方，[[物品ID, 数量], ...]，每个物品占一格
+ *  - smelt：熔炼配方，需靠近熔炉；input 为原料，fuel 为燃料
+ *  - out：[物品ID, 数量]
+ * cats 为配方书分类（可属于多个分类）
+ */
+export const RECIPES = [
+  // ---------- 材料 ----------
+  { name: '橡木木板', cats: ['材料'], shapeless: [[BLOCK.LOG, 1]], out: [BLOCK.PLANKS, 4] },
+  { name: '木棍',     cats: ['材料'], pattern: ['X', 'X'], key: { X: BLOCK.PLANKS }, out: [ITEM.STICK, 4] },
+
+  // ---------- 建筑 ----------
+  { name: '工作台',   cats: ['建筑'], pattern: ['XX', 'XX'], key: { X: BLOCK.PLANKS }, out: [BLOCK.CRAFTING_TABLE, 1] },
+  { name: '熔炉',     cats: ['建筑'], pattern: ['XXX', 'X X', 'XXX'], key: { X: BLOCK.COBBLE }, out: [BLOCK.FURNACE, 1] },
+  { name: '红石灯',   cats: ['建筑'], pattern: [' G ', 'GCG', ' G '], key: { G: BLOCK.GLASS, C: ITEM.COAL }, out: [BLOCK.LAMP_OFF, 1] },
+
+  // ---------- 食物 ----------
+  { name: '面包',     cats: ['食物'], shapeless: [[ITEM.WHEAT, 3]], out: [ITEM.BREAD, 1] },
+
+  // ---------- 熔炼（需靠近熔炉，1 煤可熔炼 4 个同批原料） ----------
+  { name: '铁锭',     cats: ['材料', '熔炼'], smelt: { input: [[BLOCK.IRON_ORE, 4]],  fuel: [[ITEM.COAL, 1]] }, out: [ITEM.IRON_INGOT, 4] },
+  { name: '金锭',     cats: ['材料', '熔炼'], smelt: { input: [[BLOCK.GOLD_ORE, 4]],  fuel: [[ITEM.COAL, 1]] }, out: [ITEM.GOLD_INGOT, 4] },
+  { name: '玻璃',     cats: ['建筑', '熔炼'], smelt: { input: [[BLOCK.SAND, 4]],      fuel: [[ITEM.COAL, 1]] }, out: [BLOCK.GLASS, 4] },
+  { name: '石头',     cats: ['建筑', '熔炼'], smelt: { input: [[BLOCK.COBBLE, 4]],    fuel: [[ITEM.COAL, 1]] }, out: [BLOCK.STONE, 4] },
+  { name: '熟猪排',   cats: ['食物', '熔炼'], smelt: { input: [[ITEM.PORK, 4]],       fuel: [[ITEM.COAL, 1]] }, out: [ITEM.COOKED_PORK, 4] },
+  { name: '牛排',     cats: ['食物', '熔炼'], smelt: { input: [[ITEM.BEEF, 4]],       fuel: [[ITEM.COAL, 1]] }, out: [ITEM.STEAK, 4] },
+];
+
+// ---------- 工具（原版 3×3 形状） ----------
+for (const m of TOOL_MATS) {
+  RECIPES.push(
+    { name: `${m.label}镐`, cats: ['工具'], pattern: ['XXX', ' S ', ' S '], key: { X: m.mat, S: ITEM.STICK }, out: [m.pick, 1] },
+    { name: `${m.label}斧`, cats: ['工具'], pattern: ['XX', 'XS', ' S'],    key: { X: m.mat, S: ITEM.STICK }, out: [m.axe, 1] },
+    { name: `${m.label}铲`, cats: ['工具'], pattern: ['X', 'S', 'S'],       key: { X: m.mat, S: ITEM.STICK }, out: [m.shovel, 1] },
+  );
+}
+
+// ---------- 配方预处理 ----------
+/** 去掉有序配方四周的空行/空列 */
+function trimPattern(pattern) {
+  let top = 0, bottom = pattern.length - 1;
+  while (top <= bottom && pattern[top].trim() === '') top++;
+  while (bottom >= top && pattern[bottom].trim() === '') bottom--;
+  if (top > bottom) return [];
+  const rows = pattern.slice(top, bottom + 1);
+  let left = 0, right = rows[0].length - 1;
+  while (left <= right && rows.every(r => (r[left] || ' ') === ' ')) left++;
+  while (right >= left && rows.every(r => (r[right] || ' ') === ' ')) right--;
+  return rows.map(r => r.slice(left, right + 1));
+}
+
+for (const r of RECIPES) {
+  if (r.pattern) {
+    r._pat = trimPattern(r.pattern);
+    r._mirror = r._pat.map(row => [...row].reverse().join(''));
+  }
+}
+
+/** 有序/无序配方在给定网格尺寸下是否放得下 */
+export function recipeFitsGrid(r, size) {
+  if (r.smelt) return false;
+  if (r.shapeless) {
+    return r.shapeless.reduce((n, [, c]) => n + c, 0) <= size * size;
+  }
+  if (!r._pat || !r._pat.length) return false;
+  return r._pat[0].length <= size && r._pat.length <= size;
+}
+
+/** 配方全部原材料（熔炼含燃料），返回 [[id,count], ...] */
+export function recipeIngredients(r) {
+  if (r.smelt) return [...r.smelt.input, ...r.smelt.fuel];
+  if (r.shapeless) return r.shapeless.map(([id, n]) => [id, n]);
+  const counts = new Map();
+  for (const row of r._pat) {
+    for (const ch of row) {
+      if (ch === ' ') continue;
+      const id = r.key[ch];
+      counts.set(id, (counts.get(id) || 0) + 1);
+    }
+  }
+  return [...counts];
+}
+
+/** 从 3×3 合成槽（stride=3）提取当前网格矩阵 */
+function gridMatrix(craft, size) {
+  const m = [];
+  for (let y = 0; y < size; y++) {
+    const row = [];
+    for (let x = 0; x < size; x++) {
+      const s = craft[y * 3 + x];
+      row.push(s && s.count > 0 ? s : null);
+    }
+    m.push(row);
+  }
+  return m;
+}
+
+/** 非空格子的包围盒（用于允许配方在网格内任意偏移） */
+function bbox(m) {
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (let y = 0; y < m.length; y++) {
+    for (let x = 0; x < m[y].length; x++) {
+      if (!m[y][x]) continue;
+      if (x < minX) minX = x;
+      if (y < minY) minY = y;
+      if (x > maxX) maxX = x;
+      if (y > maxY) maxY = y;
+    }
+  }
+  return minX === Infinity ? null : { x: minX, y: minY, w: maxX - minX + 1, h: maxY - minY + 1 };
+}
+
+function shapedMatches(m, r) {
+  const b = bbox(m);
+  if (!b) return false;
+  const pat = r._pat;
+  const ph = pat.length, pw = pat[0].length;
+  if (b.w !== pw || b.h !== ph) return false;
+
+  for (const mirror of [false, true]) {
+    let ok = true;
+    for (let y = 0; y < ph && ok; y++) {
+      for (let x = 0; x < pw; x++) {
+        const ch = mirror ? r._mirror[y][x] : pat[y][x];
+        const cell = m[b.y + y][b.x + x];
+        if (ch === ' ') {
+          if (cell) { ok = false; break; }
+        } else {
+          const id = r.key[ch];
+          if (!cell || cell.id !== id) { ok = false; break; }
+        }
+      }
+    }
+    if (ok) return true;
+  }
+  return false;
+}
+
+function shapelessMatches(m, r) {
+  // 每个非空格子只贡献 1 个物品（与原版一样，堆叠不会当成多格材料）
+  const ids = [];
+  for (const row of m) for (const cell of row) if (cell) ids.push(cell.id);
+  const need = [];
+  for (const [id, n] of r.shapeless) for (let i = 0; i < n; i++) need.push(id);
+  if (ids.length !== need.length) return false;
+  ids.sort((a, b) => a - b);
+  need.sort((a, b) => a - b);
+  return ids.every((id, i) => id === need[i]);
+}
+
+/** 在合成槽中查找匹配的配方；找不到返回 null */
+export function findMatchingRecipe(craft, size) {
+  const m = gridMatrix(craft, size);
+  for (const r of RECIPES) {
+    if (r.smelt) continue;
+    if (r.shapeless) {
+      if (shapelessMatches(m, r)) return r;
+    } else if (shapedMatches(m, r)) {
+      return r;
+    }
+  }
+  return null;
+}
