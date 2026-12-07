@@ -1,0 +1,917 @@
+// ============================================================
+// main.js — 入口：场景、渲染、HUD、物品栏、主循环
+// ============================================================
+import * as THREE from 'three';
+import { World, SEA, BIOME_NAMES } from './world.js';
+import { Player } from './player.js';
+import { BLOCK, BLOCKS, matOpaque, matTrans, makeCrackTextures } from './blocks.js';
+import { Clouds } from './clouds.js';
+import { Inventory } from './inventory.js';
+import { InventoryUI, thumbURL, nameOf } from './ui.js';
+import { Drops } from './drops.js';
+import { Mobs } from './mobs.js';
+import { loadSave, writeSave, clearSave } from './save.js';
+
+const RENDER_DIST = 4; // 初始视距（区块数，可在 Esc 菜单调整）
+
+// ---------- 设置（Esc 菜单可调，随存档保存） ----------
+const settings = {
+  minimap: true,            // 小地图显示（M 键切换）
+  mapZoom: 1,               // 小地图缩放（方块/像素）
+  mapMarkers: true,          // 小地图标记（生物/掉落物）
+  mobSpawn: true,            // 怪物生成（关闭后不再生成新生物）
+  fov: 75,                  // 视野角
+  renderDist: RENDER_DIST,  // 渲染距离（区块）
+  sensitivity: 1,           // 鼠标灵敏度倍率
+};
+
+// ---------- 渲染器 ----------
+let renderer;
+try {
+  renderer = new THREE.WebGLRenderer({ antialias: false });
+} catch (err) {
+  document.getElementById('overlay').innerHTML =
+    `<div class="panel"><h1>无法启动</h1><p class="sub">当前浏览器不支持 WebGL</p></div>`;
+  throw err;
+}
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.domElement.classList.add('game');
+document.body.appendChild(renderer.domElement);
+const canvas = renderer.domElement;
+
+// ---------- 场景 ----------
+const scene = new THREE.Scene();
+let fogNearNow = RENDER_DIST * 16 * 0.55;
+let fogFarNow = RENDER_DIST * 16 + 8;
+scene.fog = new THREE.Fog(0x87ceeb, fogNearNow, fogFarNow);
+// 背景色由昼夜循环动态设置
+function recomputeFog() {
+  const d = settings.renderDist * 16;
+  fogNearNow = d * 0.55;
+  fogFarNow = d + 8;
+  if (!underwater) { scene.fog.near = fogNearNow; scene.fog.far = fogFarNow; }
+}
+
+const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 400);
+
+// ---------- 世界与存档 ----------
+const qs = new URLSearchParams(location.search);
+// ?new=1 开新世界并清档；?seed= 指定种子也视为新世界；否则自动读取存档
+const isNew = qs.get('new') === '1';
+const urlSeed = parseInt(qs.get('seed'), 10);
+const fresh = isNew || Number.isFinite(urlSeed);
+const save = fresh ? null : loadSave();
+if (isNew) clearSave();
+let seed;
+if (Number.isFinite(urlSeed)) seed = urlSeed;        // URL 指定种子
+else if (save) seed = save.seed;                     // 读档
+else seed = (Math.random() * 1e6) | 0;               // 全新随机
+
+const world = new World(scene, seed, RENDER_DIST);
+if (save && save.edits) world.loadEdits(save.edits);
+if (save && save.settings) Object.assign(settings, save.settings); // 读档恢复设置（须在生物初始生成前）
+
+// 寻找出生点：沿对角线搜索，跳过海面、沙滩、树上和洞穴口
+let sx = 8, sz = 8, sh = 0;
+for (let i = 0; i < 80; i++) {
+  sh = world.heightAt(sx, sz);
+  if (sh > SEA + 1 && world.treeAt(sx, sz) === 0 && !world.isCave(sx, sh, sz, sh)) break;
+  sx += 11; sz += 7;
+}
+const spawn = new THREE.Vector3(sx + 0.5, sh + 2.5, sz + 0.5);
+const player = new Player(camera, world, spawn);
+// 读档：恢复玩家位置/视角/生命
+if (save && save.player) {
+  const sp = save.player;
+  player.pos.set(sp.x, sp.y, sp.z);
+  player.yaw = Number.isFinite(sp.yaw) ? sp.yaw : player.yaw;
+  player.pitch = Number.isFinite(sp.pitch) ? sp.pitch : player.pitch;
+  player.hp = Number.isFinite(sp.hp) ? Math.max(1, sp.hp) : 20;
+  player.vel.set(0, 0, 0);
+}
+world.buildInitial(player.pos.x, player.pos.z);
+
+// ---------- 目标方块高亮框 ----------
+const highlight = new THREE.LineSegments(
+  new THREE.EdgesGeometry(new THREE.BoxGeometry(1.002, 1.002, 1.002)),
+  new THREE.LineBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.55 })
+);
+highlight.visible = false;
+scene.add(highlight);
+
+// ---------- 云层 ----------
+const clouds = new Clouds(scene, seed);
+clouds.update(0, spawn.x, spawn.z);
+
+// ---------- 昼夜循环 ----------
+const DAY_LENGTH = 300; // 一昼夜（秒）
+let timeOfDay = save && Number.isFinite(save.time) ? save.time : 0.05; // 0=日出 0.25=正午 0.5=日落 0.75=午夜
+
+const C_DAY = new THREE.Color(0x87ceeb);
+const C_NIGHT = new THREE.Color(0x070b1a);
+const C_SUNSET = new THREE.Color(0xf9a45c);
+const skyColor = new THREE.Color();
+scene.background = skyColor;
+// 雾色在 updateDayNight 中随天空同步（水下时另行覆盖）
+
+const SUN_DIST = 340;
+function makeBody(size, color) {
+  const m = new THREE.Mesh(
+    new THREE.PlaneGeometry(size, size),
+    new THREE.MeshBasicMaterial({ color, fog: false, depthWrite: false })
+  );
+  m.frustumCulled = false;
+  scene.add(m);
+  return m;
+}
+const sun = makeBody(26, 0xfff3b0);
+const moon = makeBody(17, 0xdde4ff);
+
+// 星空（随天球旋转）
+const starGroup = new THREE.Group();
+const starMat = new THREE.PointsMaterial({
+  color: 0xffffff, size: 1.6, sizeAttenuation: false,
+  transparent: true, opacity: 0, fog: false,
+});
+{
+  const pts = [];
+  for (let i = 0; i < 400; i++) {
+    const u = Math.random() * 2 - 1;
+    const a = Math.random() * Math.PI * 2;
+    const r = Math.sqrt(1 - u * u);
+    pts.push(r * Math.cos(a) * 370, u * 370, r * Math.sin(a) * 370);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+  starGroup.add(new THREE.Points(geo, starMat));
+  scene.add(starGroup);
+}
+
+const sstep = (x) => { x = Math.min(1, Math.max(0, x)); return x * x * (3 - 2 * x); };
+
+let worldLight = 1; // 当前世界亮度（生物着色用）
+
+function updateDayNight(dt) {
+  timeOfDay = (timeOfDay + dt / DAY_LENGTH) % 1;
+  const theta = timeOfDay * Math.PI * 2;
+  const elev = Math.sin(theta);                  // 太阳高度（-1..1）
+  const dayF = sstep((elev + 0.14) / 0.28);      // 白天渐变系数
+  const light = 0.22 + 0.78 * dayF;             // 世界亮度（夜晚仍有月光）
+  worldLight = light;
+  skyColor.lerpColors(C_NIGHT, C_DAY, dayF);
+  // 晨昏时的橙色调（日出日落各出现一次）
+  skyColor.lerp(C_SUNSET, Math.min(1, dayF * (1 - dayF) * 4) * 0.5);
+  matOpaque.color.setScalar(light);
+  matTrans.color.setScalar(light);
+  clouds.setLight(light);
+  if (!underwaterFlag()) scene.fog.color.copy(skyColor);
+
+  const cx = Math.cos(theta), sy = Math.sin(theta);
+  const cp = camera.position;
+  sun.position.set(cp.x + cx * SUN_DIST, cp.y + sy * SUN_DIST, cp.z);
+  sun.lookAt(cp);
+  moon.position.set(cp.x - cx * SUN_DIST, cp.y - sy * SUN_DIST, cp.z);
+  moon.lookAt(cp);
+  starGroup.position.copy(cp);
+  starGroup.rotation.z = theta;
+  starMat.opacity = sstep((-elev + 0.02) / 0.2) * 0.9;
+}
+
+// ---------- 挖掘裂纹覆盖层 ----------
+const crackTex = makeCrackTextures();
+const crackMat = new THREE.MeshBasicMaterial({ map: crackTex[0], transparent: true, depthWrite: false });
+const crackMesh = new THREE.Mesh(new THREE.BoxGeometry(1.002, 1.002, 1.002), crackMat);
+crackMesh.visible = false;
+scene.add(crackMesh);
+
+// ---------- 掉落物 / 物品栏 ----------
+const drops = new Drops(scene, world);
+const inventory = new Inventory(36);
+// 读档：恢复物品栏
+if (save && Array.isArray(save.inventory)) {
+  for (let i = 0; i < inventory.slots.length && i < save.inventory.length; i++) {
+    const s = save.inventory[i];
+    if (s && Number.isFinite(s.id) && s.count > 0) inventory.slots[i] = { id: s.id, count: s.count };
+  }
+}
+const invUI = new InventoryUI(inventory, {
+  getSelected: () => player.slotIndex,
+  checkExtra: (r) => !r.furnace || nearFurnace(),
+  onCraft: (r) => {
+    if (!r.ins.every(([id, n]) => inventory.countOf(id) >= n)) return;
+    if (r.furnace && !nearFurnace()) return;
+    for (const [id, n] of r.ins) inventory.consume(id, n);
+    const left = inventory.add(r.out[0], r.out[1]);
+    if (left > 0) drops.spawn(r.out[0], player.pos.x, player.pos.y + 1.2, player.pos.z, left);
+  },
+  onLeftover: (id, count) => drops.spawn(id, player.pos.x, player.pos.y + 1.2, player.pos.z, count),
+});
+inventory.onChange = () => { invUI.refresh(); updateHotbar(); };
+player.inventory = inventory;
+player.onBreak = (x, y, z, id, harvest) => {
+  // 作物掉落
+  if (id >= BLOCK.CROP1 && id <= BLOCK.CROP3) {
+    if (id === BLOCK.CROP3) {
+      drops.spawn(121, x + 0.5, y + 0.3, z + 0.5, 1); // 小麦
+      drops.spawn(120, x + 0.5, y + 0.3, z + 0.5, Math.random() < 0.5 ? 2 : 1); // 麦种
+    } else {
+      drops.spawn(120, x + 0.5, y + 0.3, z + 0.5, 1);
+    }
+    return;
+  }
+  if (harvest === false) return; // 工具等级不够：无掉落
+  const def = BLOCKS[id];
+  const dropId = def.drop === undefined ? id : def.drop;
+  if (dropId) drops.spawn(dropId, x + 0.5, y + 0.3, z + 0.5, 1);
+  // 草方块有几率掉麦种
+  if (id === BLOCK.GRASS && Math.random() < 0.2) {
+    drops.spawn(120, x + 0.5, y + 0.3, z + 0.5, 1);
+  }
+};
+
+// ---------- 生物 ----------
+const mobs = new Mobs(scene, world);
+mobs.onDrops = (id, count, x, y, z) => drops.spawn(id, x, y, z, count);
+player.mobs = mobs;
+if (settings.mobSpawn) mobs.initialSpawn(player);
+
+// ---------- 沙子坠落 / 水流扩散（世界更新钩子） ----------
+const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+const waterQueue = [];         // 待扩散水 { x, y, z, level, t }
+const waterLevels = new Map(); // "x,y,z" → 扩散等级（源头默认0）
+const WATER_MAX_LEVEL = 3;
+const wkey = (x, y, z) => x + ',' + y + ',' + z;
+const getWaterLevel = (x, y, z) => waterLevels.get(wkey(x, y, z)) ?? 0;
+
+function scheduleWater(x, y, z, level, delay) {
+  waterQueue.push({ x, y, z, level, t: performance.now() + delay });
+}
+
+world.onSetBlock = (x, y, z, id) => {
+  if (id === BLOCK.AIR) {
+    // 上方作物失去支撑 → 连带破坏
+    const above = world.getBlock(x, y + 1, z);
+    if (above >= BLOCK.CROP1 && above <= BLOCK.CROP3) {
+      world.setBlock(x, y + 1, z, BLOCK.AIR);
+      drops.spawn(120, x + 0.5, y + 1.3, z + 0.5, 1);
+    }
+    // 上方沙子坠落（递归连锁整列）
+    if (world.getBlock(x, y + 1, z) === BLOCK.SAND) {
+      world.setBlock(x, y + 1, z, BLOCK.AIR);
+      drops.spawnFalling(BLOCK.SAND, x, y + 1, z);
+    }
+    // 邻水流入：上方来水直落；侧邻水源（其下有支撑）横向扩散
+    if (world.getBlock(x, y + 1, z) === BLOCK.WATER) {
+      scheduleWater(x, y, z, 0, 180);
+    } else {
+      for (const [dx, dz] of SIDES) {
+        if (world.getBlock(x + dx, y, z + dz) === BLOCK.WATER
+          && BLOCKS[world.getBlock(x + dx, y - 1, z + dz)].solid) {
+          scheduleWater(x, y, z, getWaterLevel(x + dx, y, z + dz) + 1, 240);
+          break;
+        }
+      }
+    }
+  } else if (id === BLOCK.WATER) {
+    // 新生成的水继续扩散：向下优先，横向最多3格
+    const lv = getWaterLevel(x, y, z);
+    if (world.getBlock(x, y - 1, z) === BLOCK.AIR) {
+      scheduleWater(x, y - 1, z, 0, 160);
+    }
+    if (lv < WATER_MAX_LEVEL && BLOCKS[world.getBlock(x, y - 1, z)].solid) {
+      for (const [dx, dz] of SIDES) {
+        if (world.getBlock(x + dx, y, z + dz) === BLOCK.AIR) {
+          scheduleWater(x + dx, y, z + dz, lv + 1, 300);
+        }
+      }
+    }
+  } else if (id === BLOCK.SAND) {
+    // 放置的沙子悬空 → 立即下落
+    if (!BLOCKS[world.getBlock(x, y - 1, z)].solid) {
+      world.setBlock(x, y, z, BLOCK.AIR);
+      drops.spawnFalling(BLOCK.SAND, x, y, z);
+    }
+  } else if (id === BLOCK.CROP1) {
+    scheduleGrow(x, y, z, BLOCK.CROP2, 25000); // 25秒后进入下一阶段
+  } else if (id === BLOCK.CROP2) {
+    scheduleGrow(x, y, z, BLOCK.CROP3, 25000);
+  }
+};
+
+function processWaterQueue(now) {
+  while (waterQueue.length && waterQueue[0].t <= now) {
+    const w = waterQueue.shift();
+    if (world.getBlock(w.x, w.y, w.z) === BLOCK.AIR) {
+      waterLevels.set(wkey(w.x, w.y, w.z), w.level);
+      world.setBlock(w.x, w.y, w.z, BLOCK.WATER);
+    }
+  }
+}
+
+// ---------- 作物生长队列 ----------
+const growQueue = [];
+function scheduleGrow(x, y, z, to, delay) {
+  growQueue.push({ x, y, z, to, t: performance.now() + delay });
+}
+function processGrowQueue(now) {
+  while (growQueue.length && growQueue[0].t <= now) {
+    const g = growQueue.shift();
+    const cur = world.getBlock(g.x, g.y, g.z);
+    if (g.to === BLOCK.CROP2 && cur === BLOCK.CROP1) world.setBlock(g.x, g.y, g.z, BLOCK.CROP2);
+    else if (g.to === BLOCK.CROP3 && cur === BLOCK.CROP2) world.setBlock(g.x, g.y, g.z, BLOCK.CROP3);
+  }
+}
+
+// ---------- 熔炉附近判定（熔炼配方条件） ----------
+function nearFurnace() {
+  const px = Math.floor(player.pos.x), py = Math.floor(player.pos.y + 1), pz = Math.floor(player.pos.z);
+  for (let dx = -4; dx <= 4; dx++)
+    for (let dy = -4; dy <= 4; dy++)
+      for (let dz = -4; dz <= 4; dz++)
+        if (world.getBlock(px + dx, py + dy, pz + dz) === BLOCK.FURNACE) return true;
+  return false;
+}
+
+// ---------- 水下视效 ----------
+let underwater = false;
+const waterOverlay = document.getElementById('waterOverlay');
+const underwaterFlag = () => underwater;
+function updateUnderwaterFrame() {
+  const cp = camera.position;
+  const eyeIn = world.getBlock(Math.floor(cp.x), Math.floor(cp.y), Math.floor(cp.z)) === BLOCK.WATER;
+  if (eyeIn !== underwater) {
+    underwater = eyeIn;
+    waterOverlay.classList.toggle('hidden', !underwater);
+    if (underwater) {
+      scene.fog.near = 0.5;
+      scene.fog.far = 14;
+    } else {
+      scene.fog.near = fogNearNow;
+      scene.fog.far = fogFarNow;
+    }
+  }
+  if (underwater) scene.fog.color.set(0x1a4d9e); // 覆盖昼夜天色
+}
+
+// ---------- 自动存档 ----------
+function saveGame() {
+  writeSave({
+    v: 1,
+    seed,
+    time: timeOfDay,
+    player: {
+      x: player.pos.x, y: player.pos.y, z: player.pos.z,
+      yaw: player.yaw, pitch: player.pitch, hp: player.hp,
+    },
+    inventory: inventory.slots,
+    settings,
+    edits: world.serializeEdits(),
+  });
+}
+setInterval(saveGame, 30000); // 每30秒自动存档
+window.addEventListener('beforeunload', saveGame);          // 关闭/刷新前
+document.addEventListener('visibilitychange', () => {       // 切到后台时
+  if (document.hidden) saveGame();
+});
+
+// ---------- HUD ----------
+const info = document.getElementById('info');
+const blockName = document.getElementById('blockName');
+const hotbarEl = document.getElementById('hotbar');
+const overlay = document.getElementById('overlay');
+const startBtn = document.getElementById('startBtn');
+const lockHint = document.getElementById('lockHint');
+
+const EMPTY_PNG = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+const slots = [], slotImgs = [], slotCnts = [];
+for (let i = 0; i < 9; i++) {
+  const slot = document.createElement('div');
+  slot.className = 'slot';
+  const num = document.createElement('span');
+  num.className = 'num';
+  num.textContent = i + 1;
+  const img = new Image();
+  img.draggable = false;
+  const cnt = document.createElement('span');
+  cnt.className = 'cnt';
+  slot.append(num, img, cnt);
+  hotbarEl.appendChild(slot);
+  slots.push(slot);
+  slotImgs.push(img);
+  slotCnts.push(cnt);
+}
+function updateHotbar() {
+  for (let i = 0; i < 9; i++) {
+    const s = inventory.slots[i];
+    slots[i].classList.toggle('empty', !s);
+    slotImgs[i].src = s ? thumbURL(s.id) : EMPTY_PNG;
+    slotCnts[i].textContent = s && s.count > 1 ? s.count : '';
+  }
+  const s = inventory.slots[player.slotIndex];
+  blockName.textContent = s ? nameOf(s.id) : '空手';
+}
+function selectSlot(i) {
+  player.slotIndex = ((i % 9) + 9) % 9;
+  slots.forEach((el, j) => el.classList.toggle('sel', j === player.slotIndex));
+  updateHotbar();
+}
+updateHotbar();
+// 有存档时在开始界面提示
+if (save) {
+  overlay.querySelector('.sub').textContent = '存档已加载 · 继续你的世界';
+}
+
+// ---------- 生命值 UI（像素红心） ----------
+const heartsCv = document.getElementById('hearts');
+const hctx = heartsCv.getContext('2d');
+const HEART_PATTERN = ['.XX.XX.', 'XXXXXXX', 'XXXXXXX', '.XXXXX.', '..XXX..', '...X...'];
+function drawHearts() {
+  hctx.clearRect(0, 0, 160, 12);
+  for (let i = 0; i < 10; i++) {
+    const v = player.hp - i * 2; // 2=满 1=半 <=0 空
+    for (let y = 0; y < 6; y++)
+      for (let x = 0; x < 7; x++) {
+        if (HEART_PATTERN[y][x] !== 'X') continue;
+        let col = '#3a2727'; // 空心
+        if (v >= 2) col = '#e73c3c';
+        else if (v === 1 && x < 4) col = '#e73c3c'; // 半心：左半红
+        hctx.fillStyle = col;
+        hctx.fillRect(i * 16 + x * 2, y * 2, 2, 2);
+      }
+  }
+}
+drawHearts();
+player.onHpChange = drawHearts;
+
+// 受伤红闪
+const hurtEl = document.getElementById('hurtFlash');
+let hurtTimer = null;
+function hurtFlash() {
+  hurtEl.style.transition = 'none';
+  hurtEl.style.opacity = '0.45';
+  clearTimeout(hurtTimer);
+  hurtTimer = setTimeout(() => {
+    hurtEl.style.transition = 'opacity 0.5s';
+    hurtEl.style.opacity = '0';
+  }, 60);
+}
+player.onDamaged = hurtFlash;
+
+// 死亡：掉落全部物品 → 重生
+const deathEl = document.getElementById('deathMsg');
+player.onDeath = () => {
+  for (const s of inventory.slots) {
+    if (s) drops.spawn(s.id, player.pos.x, player.pos.y + 1, player.pos.z, s.count);
+  }
+  inventory.clear();
+  player.hp = 20;
+  player.pos.copy(spawn);
+  player.vel.set(0, 0, 0);
+  player.invuln = 1.5;
+  drawHearts();
+  deathEl.classList.remove('hidden');
+  setTimeout(() => deathEl.classList.add('hidden'), 2500);
+};
+
+// ---------- 游戏状态机：menu / playing / paused(Esc菜单) / inventory ----------
+let gameState = 'menu';
+let fallback = false;   // 自由光标模式
+let everLocked = false; // 是否成功用过指针锁定
+
+function enterGame() {
+  gameState = 'playing';
+  player.enabled = true;
+  overlay.classList.add('hidden');
+}
+function openMenu() {
+  gameState = 'paused';
+  player.enabled = false;
+  player.clearInput();
+  refreshMenuUI();
+  menuScreen.classList.remove('hidden');
+}
+function closeMenu() {
+  menuScreen.classList.add('hidden');
+  gameState = 'playing';
+  player.enabled = true;
+  if (!fallback) {
+    // 个别环境会同步抛错或返回被拒绝的 Promise，均需吞掉
+    try {
+      const r = canvas.requestPointerLock();
+      if (r && typeof r.catch === 'function') r.catch(() => {});
+    } catch (e) { /* 指针锁定失败时仍可自由光标游玩 */ }
+  }
+}
+function openInventory() {
+  gameState = 'inventory';
+  player.enabled = false;
+  player.clearInput();
+  if (document.pointerLockElement) document.exitPointerLock();
+  invUI.open();
+}
+function closeInventory() {
+  invUI.close();
+  gameState = 'playing';
+  player.enabled = true;
+  overlay.classList.add('hidden');
+  if (!fallback) {
+    // 个别环境会同步抛错或返回被拒绝的 Promise，均需吞掉
+    try {
+      const r = canvas.requestPointerLock();
+      if (r && typeof r.catch === 'function') r.catch(() => {});
+    } catch (e) { /* 指针锁定失败时仍可自由光标游玩 */ }
+  }
+}
+
+overlay.addEventListener('click', () => canvas.requestPointerLock());
+document.addEventListener('pointerlockchange', () => {
+  if (document.pointerLockElement === canvas) {
+    everLocked = true;
+    enterGame();
+  } else if (gameState === 'playing') {
+    openMenu(); // Esc 退出锁定 = 打开设置菜单
+  }
+});
+// 指针锁定被拒绝（嵌入式浏览器/受限环境）→ 降级为自由光标模式
+document.addEventListener('pointerlockerror', () => {
+  if (!everLocked) {
+    fallback = true;
+    lockHint.textContent = '';
+    enterGame();
+  } else {
+    lockHint.textContent = '指针锁定被暂时拒绝，请等待 1 秒后再点击';
+  }
+});
+
+// ---------- Esc 设置菜单 ----------
+const menuScreen = document.getElementById('menuScreen');
+const $id = (id) => document.getElementById(id);
+const btnResume = $id('btnResume');
+const btnMapToggle = $id('btnMapToggle');
+const btnMapZoom = $id('btnMapZoom');
+const btnMapMobs = $id('btnMapMobs');
+const fovRange = $id('fovRange'), fovVal = $id('fovVal');
+const rdRange = $id('rdRange'), rdVal = $id('rdVal');
+const senRange = $id('senRange'), senVal = $id('senVal');
+const btnMobSpawn = $id('btnMobSpawn');
+const btnSaveGame = $id('btnSave');
+const btnFull = $id('btnFull');
+const btnNewWorld = $id('btnNewWorld');
+const menuInfo = $id('menuInfo');
+
+function refreshMenuUI() {
+  btnMapToggle.textContent = settings.minimap ? '开' : '关';
+  btnMapZoom.textContent = settings.mapZoom + '×';
+  btnMapMobs.textContent = settings.mapMarkers ? '开' : '关';
+  fovRange.value = settings.fov;
+  fovVal.textContent = settings.fov;
+  rdRange.value = settings.renderDist;
+  rdVal.textContent = settings.renderDist;
+  senRange.value = Math.round(settings.sensitivity * 100);
+  senVal.textContent = Math.round(settings.sensitivity * 100) + '%';
+  btnMobSpawn.textContent = settings.mobSpawn ? '开' : '关';
+  menuInfo.textContent =
+    `种子 ${seed} · 坐标 ${player.pos.x.toFixed(0)}, ${player.pos.y.toFixed(0)}, ${player.pos.z.toFixed(0)}`;
+}
+
+btnResume.addEventListener('click', closeMenu);
+btnMapToggle.addEventListener('click', () => {
+  settings.minimap = !settings.minimap;
+  applySettings();
+  refreshMenuUI();
+});
+btnMapZoom.addEventListener('click', () => {
+  settings.mapZoom = settings.mapZoom >= 3 ? 1 : settings.mapZoom + 1;
+  renderMiniMap();
+  refreshMenuUI();
+});
+btnMapMobs.addEventListener('click', () => {
+  settings.mapMarkers = !settings.mapMarkers;
+  refreshMenuUI();
+});
+btnMobSpawn.addEventListener('click', () => {
+  settings.mobSpawn = !settings.mobSpawn;
+  applySettings();
+  refreshMenuUI();
+});
+fovRange.addEventListener('input', () => {
+  settings.fov = +fovRange.value;
+  applySettings();
+  fovVal.textContent = settings.fov;
+});
+rdRange.addEventListener('input', () => {
+  settings.renderDist = +rdRange.value;
+  applySettings();
+  rdVal.textContent = settings.renderDist;
+});
+senRange.addEventListener('input', () => {
+  settings.sensitivity = +senRange.value / 100;
+  applySettings();
+  senVal.textContent = senRange.value + '%';
+});
+btnSaveGame.addEventListener('click', () => {
+  saveGame();
+  btnSaveGame.textContent = '已保存 ✓';
+  setTimeout(() => { btnSaveGame.textContent = '立即保存'; }, 1200);
+});
+btnFull.addEventListener('click', () => {
+  if (document.fullscreenElement) document.exitFullscreen();
+  else document.documentElement.requestFullscreen().catch(() => {});
+});
+let newWorldArmed = false;
+btnNewWorld.addEventListener('click', () => {
+  if (!newWorldArmed) {
+    newWorldArmed = true;
+    btnNewWorld.textContent = '再点一次确认清除！';
+    setTimeout(() => { newWorldArmed = false; btnNewWorld.textContent = '清除存档，开新世界'; }, 3000);
+    return;
+  }
+  clearSave();
+  location.href = location.pathname + '?new=1';
+});
+
+// ---------- 应用设置 ----------
+function applySettings() {
+  camera.fov = settings.fov;
+  camera.updateProjectionMatrix();
+  world.renderDist = settings.renderDist;
+  player.sensitivity = settings.sensitivity;
+  mobs.spawning = settings.mobSpawn;
+  recomputeFog();
+  document.getElementById('mapWrap').classList.toggle('hidden', !settings.minimap);
+}
+
+// ---------- 小地图（右上角） ----------
+const MAP_PX = 128;
+const mapCanvas = document.createElement('canvas'); // 离屏：地形层
+mapCanvas.width = mapCanvas.height = MAP_PX;
+const mctx = mapCanvas.getContext('2d');
+const mapView = document.getElementById('minimap'); // 可见层（含方向箭头）
+mapView.width = mapView.height = MAP_PX;
+const vctx = mapView.getContext('2d');
+
+// 方块俯视颜色
+const MAP_COLORS = [];
+{
+  const C = (id, r, g, b) => { MAP_COLORS[id] = [r, g, b]; };
+  C(BLOCK.GRASS, 106, 170, 64); C(BLOCK.DIRT, 134, 96, 67);
+  C(BLOCK.STONE, 125, 125, 125); C(BLOCK.COBBLE, 108, 108, 108);
+  C(BLOCK.SAND, 219, 207, 163); C(BLOCK.LOG, 102, 81, 50);
+  C(BLOCK.LEAVES, 52, 90, 32); C(BLOCK.PLANKS, 162, 130, 78);
+  C(BLOCK.GLASS, 170, 205, 220); C(BLOCK.WATER, 56, 105, 197);
+  C(BLOCK.BEDROCK, 60, 60, 60); C(BLOCK.COAL_ORE, 82, 82, 84);
+  C(BLOCK.IRON_ORE, 130, 110, 100); C(BLOCK.GOLD_ORE, 168, 145, 85);
+  C(BLOCK.DIAMOND_ORE, 105, 195, 185); C(BLOCK.WOOL, 232, 232, 232);
+  C(BLOCK.FURNACE, 105, 105, 105); C(BLOCK.LAMP_OFF, 122, 52, 46);
+  C(BLOCK.LAMP_ON, 250, 170, 70); C(BLOCK.CROP1, 70, 120, 40);
+  C(BLOCK.CROP2, 90, 140, 50); C(BLOCK.CROP3, 200, 170, 70);
+  C(BLOCK.SNOW, 235, 238, 246); C(BLOCK.CACTUS, 70, 130, 50);
+}
+
+let mapTimer = 0, mapLastX = 1e9, mapLastZ = 1e9;
+
+// 生物小地图颜色
+const MAP_MOB_COLORS = { pig: '#f0a5a2', sheep: '#f0f0f0', cow: '#8a6a4a', zombie: '#e03c3c' };
+
+/** 渲染地形层（只读已生成区块，随探索逐渐展开） */
+function renderMiniMap() {
+  const scale = settings.mapZoom;
+  const half = MAP_PX / 2;
+  const px = Math.floor(player.pos.x), pz = Math.floor(player.pos.z);
+  const img = mctx.createImageData(MAP_PX, MAP_PX);
+  const d = img.data;
+  let lastKey = '', lastC = null;
+  for (let j = 0; j < MAP_PX; j++) {
+    for (let i = 0; i < MAP_PX; i++) {
+      const wx = px + (i - half) * scale;
+      const wz = pz + (j - half) * scale;
+      const ck = (wx >> 4) + '|' + (wz >> 4);
+      if (ck !== lastKey) { lastKey = ck; lastC = world.chunks.get(ck); }
+      let col = null, sy = 0;
+      if (lastC) {
+        const lx = wx & 15, lz = wz & 15;
+        for (let y = 60; y >= 1; y--) { // 最高树冠约 y60
+          const id = lastC.data[(y * 16 + lz) * 16 + lx];
+          if (id !== 0) { col = MAP_COLORS[id]; sy = y; break; }
+        }
+      }
+      const k = (j * MAP_PX + i) * 4;
+      if (col) {
+        // 高度明暗（越高越亮）
+        const sh = Math.min(1.15, Math.max(0.72, 0.78 + (sy - 12) * 0.011));
+        d[k] = col[0] * sh; d[k + 1] = col[1] * sh;
+        d[k + 2] = col[2] * sh; d[k + 3] = 255;
+      } else {
+        d[k] = 26; d[k + 1] = 34; d[k + 2] = 46; d[k + 3] = 255; // 未探索
+      }
+    }
+  }
+  mctx.putImageData(img, 0, 0);
+}
+
+/** 合成可见层：地形 + 生物/掉落物标记 + 玩家方向箭头 + 指北 */
+function drawMapComposite() {
+  vctx.drawImage(mapCanvas, 0, 0);
+  const half = MAP_PX / 2;
+  const scale = settings.mapZoom;
+  const px = player.pos.x, pz = player.pos.z;
+
+  if (settings.mapMarkers) {
+    // 掉落物：黄色小点
+    vctx.fillStyle = '#ffe94a';
+    for (const d of drops.items) {
+      const dx = (d.mesh.position.x - px) / scale + half;
+      const dz = (d.mesh.position.z - pz) / scale + half;
+      if (dx >= 1 && dx < MAP_PX - 1 && dz >= 1 && dz < MAP_PX - 1) {
+        vctx.fillRect(dx - 1, dz - 1, 2, 2);
+      }
+    }
+    // 下落中的方块：灰点
+    vctx.fillStyle = '#c8c8c8';
+    for (const f of drops.falling) {
+      const dx = (f.mesh.position.x - px) / scale + half;
+      const dz = (f.mesh.position.z - pz) / scale + half;
+      if (dx >= 1 && dx < MAP_PX - 1 && dz >= 1 && dz < MAP_PX - 1) {
+        vctx.fillRect(dx - 1, dz - 1, 2, 2);
+      }
+    }
+    // 生物：按类型着色（僵尸更大更显眼）
+    for (const m of mobs.list) {
+      const dx = (m.pos.x - px) / scale + half;
+      const dz = (m.pos.z - pz) / scale + half;
+      if (dx < 2 || dx > MAP_PX - 2 || dz < 2 || dz > MAP_PX - 2) continue;
+      if (m.typeName === 'zombie') {
+        vctx.fillStyle = 'rgba(0,0,0,0.55)';
+        vctx.fillRect(dx - 3, dz - 3, 6, 6);
+        vctx.fillStyle = MAP_MOB_COLORS[m.typeName] || '#fff';
+        vctx.fillRect(dx - 2, dz - 2, 4, 4);
+      } else {
+        vctx.fillStyle = MAP_MOB_COLORS[m.typeName] || '#fff';
+        vctx.fillRect(dx - 1.5, dz - 1.5, 3, 3);
+      }
+    }
+  }
+
+  const th = Math.atan2(-Math.sin(player.yaw), Math.cos(player.yaw));
+  vctx.save();
+  vctx.translate(MAP_PX / 2, MAP_PX / 2);
+  vctx.rotate(th);
+  vctx.fillStyle = '#fff';
+  vctx.strokeStyle = '#000';
+  vctx.lineWidth = 1;
+  vctx.beginPath();
+  vctx.moveTo(0, -7);
+  vctx.lineTo(5, 6);
+  vctx.lineTo(0, 3);
+  vctx.lineTo(-5, 6);
+  vctx.closePath();
+  vctx.fill();
+  vctx.stroke();
+  vctx.restore();
+  vctx.fillStyle = '#fff';
+  vctx.font = 'bold 10px monospace';
+  vctx.fillText('N', 3, 11);
+}
+
+// 读档恢复设置 → 应用
+applySettings();
+refreshMenuUI(); // 同步按钮初始文字
+renderMiniMap();
+
+// ---------- 输入 ----------
+window.addEventListener('keydown', (e) => {
+  if (e.code === 'KeyE') {
+    if (gameState === 'playing') { openInventory(); return; }
+    if (gameState === 'inventory') { closeInventory(); return; }
+  }
+  if (e.code === 'Escape') {
+    if (gameState === 'inventory') closeInventory();
+    else if (gameState === 'paused') closeMenu();
+    else if (gameState === 'playing' && !document.pointerLockElement) openMenu();
+    // 指针锁定中的 Esc 由浏览器消费：退出锁定后经 pointerlockchange 打开菜单
+  }
+  if (e.code === 'KeyM' && gameState !== 'menu') {
+    // 小地图开关
+    settings.minimap = !settings.minimap;
+    applySettings();
+    refreshMenuUI();
+  }
+  if (e.code === 'KeyN') timeOfDay = (timeOfDay + 0.5) % 1; // 快速切换昼夜
+  if (e.code.startsWith('Digit')) {
+    const n = +e.code.slice(5);
+    if (n >= 1 && n <= 9) selectSlot(n - 1);
+  }
+  if (e.code === 'F3') {
+    e.preventDefault();
+    info.classList.toggle('hidden');
+  }
+});
+document.addEventListener('wheel', (e) => {
+  if (gameState === 'playing') selectSlot(player.slotIndex + (e.deltaY > 0 ? 1 : -1));
+});
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+// ---------- 主循环 ----------
+let last = performance.now();
+let frames = 0, fpsTime = last, fps = 0;
+
+function loop(now) {
+  requestAnimationFrame(loop);
+  const dt = Math.min((now - last) / 1000, 0.1);
+  last = now;
+
+  const active = gameState === 'playing';
+  if (active) {
+    player.update(dt);
+  } else {
+    player.clearInput();
+  }
+  world.update(player.pos.x, player.pos.z);
+  updateDayNight(dt);
+  clouds.update(dt, player.pos.x, player.pos.z);
+  processWaterQueue(now);
+  processGrowQueue(now);
+  updateUnderwaterFrame();
+  if (active) {
+    drops.update(dt, player, inventory);
+    mobs.update(dt, player, worldLight < 0.5, worldLight);
+  }
+
+  // 挖掘进度裂纹
+  const m = active ? player.mining : null;
+  if (m) {
+    crackMesh.visible = true;
+    crackMesh.position.set(m.x + 0.5, m.y + 0.5, m.z + 0.5);
+    const stage = Math.min(4, Math.floor(m.progress * 5));
+    if (crackMat.map !== crackTex[stage]) crackMat.map = crackTex[stage];
+  } else {
+    crackMesh.visible = false;
+  }
+
+  const t = active ? player.getTarget() : null;
+  highlight.visible = !!t;
+  if (t) highlight.position.set(t.x + 0.5, t.y + 0.5, t.z + 0.5);
+
+  // 小地图：地形层按需刷新，箭头层每帧合成
+  if (settings.minimap) {
+    mapTimer += dt;
+    if (mapTimer > 2.5 || Math.hypot(player.pos.x - mapLastX, player.pos.z - mapLastZ) > 4) {
+      mapTimer = 0;
+      mapLastX = player.pos.x;
+      mapLastZ = player.pos.z;
+      renderMiniMap();
+    }
+    drawMapComposite();
+  }
+
+  renderer.render(scene, camera);
+
+  frames++;
+  if (now - fpsTime > 500) {
+    fps = Math.round(frames * 1000 / (now - fpsTime));
+    frames = 0;
+    fpsTime = now;
+  }
+  if (frames % 5 === 0) {
+    const p = player.pos;
+    const h24 = (6 + timeOfDay * 24) % 24;
+    const hh = String(Math.floor(h24)).padStart(2, '0');
+    const mm = String(Math.floor((h24 % 1) * 60)).padStart(2, '0');
+    const held = inventory.slots[player.slotIndex];
+    const bioName = BIOME_NAMES[world.biomeAt(Math.floor(p.x), Math.floor(p.z))] || '-';
+    info.textContent =
+      `时间 ${hh}:${mm}   FPS ${fps}   种子 ${seed}\n` +
+      `坐标 ${p.x.toFixed(1)} / ${p.y.toFixed(1)} / ${p.z.toFixed(1)}   群系 ${bioName}\n` +
+      `区块 ${world.chunks.size} 已加载   掉落物 ${drops.count}\n` +
+      `模式 ${player.fly ? '飞行' : '行走'}${fallback ? ' · 自由光标' : ''} | 手持 ${held ? nameOf(held.id) : '空手'} | 生物 ${mobs.count}`;
+  }
+}
+requestAnimationFrame(loop);
+
+// 调试钩子：?debug=1 时暴露内部对象，便于在控制台/自动化中检查游戏状态
+if (qs.get('debug')) {
+  window.MC = {
+    player, world, scene, camera, renderer, BLOCKS, matOpaque, matTrans, clouds,
+    inventory, drops, invUI,
+    get timeOfDay() { return timeOfDay; },
+    setTime(t) { timeOfDay = ((t % 1) + 1) % 1; },
+    tickDayNight(dt) { updateDayNight(dt); },
+    give(id, n = 1) { inventory.add(id, n); },
+    get gameState() { return gameState; },
+    start() { enterGame(); },
+    pause() { pauseGame(); },
+    mobs,
+    setHp(n) { player.hp = Math.max(0, Math.min(20, n)); drawHearts(); },
+    pumpWater() { processWaterQueue(Infinity); },
+    pumpGrow() { processGrowQueue(Infinity); },
+    tickUnderwater() { updateUnderwaterFrame(); },
+    get waterQueueLength() { return waterQueue.length; },
+    save: saveGame,
+    drawMap() { drawMapComposite(); },
+  };
+}

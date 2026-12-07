@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MineWeb — 网页版 Minecraft 雏形</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; }
+  body {
+    background: #87ceeb;
+    font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  canvas.game { position: fixed; inset: 0; z-index: 0; display: block; }
+
+  /* ---------- HUD ---------- */
+  #ui { position: fixed; inset: 0; pointer-events: none; z-index: 10; }
+  .hidden { display: none !important; }
+
+  #info {
+    position: absolute; top: 8px; left: 8px;
+    background: rgba(0, 0, 0, 0.42);
+    color: #fff;
+    font: 12px/1.7 Consolas, "Courier New", monospace;
+    padding: 6px 10px;
+    border-radius: 4px;
+    white-space: pre;
+    text-shadow: 0 1px 0 #000;
+  }
+
+  #crosshair {
+    position: absolute; left: 50%; top: 50%;
+    width: 22px; height: 22px; margin: -11px 0 0 -11px;
+    opacity: 0.9; mix-blend-mode: difference;
+  }
+  #crosshair::before { content: ''; position: absolute; left: 0; top: 10px; width: 22px; height: 2px; background: #fff; }
+  #crosshair::after  { content: ''; position: absolute; left: 10px; top: 0; width: 2px; height: 22px; background: #fff; }
+
+  #waterOverlay { position: absolute; inset: 0; background: rgba(18, 58, 148, 0.32); }
+
+  #blockName {
+    position: absolute; bottom: 82px; left: 50%; transform: translateX(-50%);
+    color: #fff; font-size: 14px; text-shadow: 1px 1px 0 #000;
+  }
+
+  #hearts {
+    position: absolute; bottom: 66px; left: 50%; transform: translateX(-50%);
+    width: 160px; height: 12px; image-rendering: pixelated;
+  }
+
+  #hurtFlash { position: absolute; inset: 0; background: rgba(200, 0, 0, 0.4); opacity: 0; }
+
+  #deathMsg {
+    position: absolute; top: 34%; left: 50%; transform: translate(-50%, -50%);
+    font-size: 24px; font-weight: bold; color: #ff5555; text-shadow: 2px 2px 0 #000;
+    white-space: nowrap;
+  }
+
+  #hotbar {
+    position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%);
+    display: flex; gap: 4px;
+  }
+  .slot {
+    width: 48px; height: 48px;
+    background: rgba(0, 0, 0, 0.45);
+    border: 2px solid rgba(255, 255, 255, 0.28);
+    border-radius: 4px;
+    position: relative;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .slot.sel { border-color: #fff; background: rgba(0, 0, 0, 0.65); box-shadow: 0 0 0 1px #000; }
+  .slot canvas { width: 36px; height: 36px; image-rendering: pixelated; }
+  .slot img { width: 36px; height: 36px; image-rendering: pixelated; }
+  .slot .cnt {
+    position: absolute; right: 3px; bottom: 1px;
+    font-size: 12px; font-weight: bold; color: #fff;
+    text-shadow: 1px 1px 0 #000; pointer-events: none;
+  }
+  .slot.empty img { opacity: 0; }
+  .slot .num {
+    position: absolute; top: 1px; left: 4px;
+    font-size: 10px; color: #ddd; text-shadow: 1px 1px 0 #000;
+  }
+
+  #version {
+    position: absolute; bottom: 8px; right: 10px;
+    color: rgba(255, 255, 255, 0.75); font-size: 11px; text-shadow: 1px 1px 0 #000;
+  }
+
+  /* ---------- 开始 / 暂停界面 ---------- */
+  #overlay {
+    position: fixed; inset: 0; z-index: 20;
+    display: flex; align-items: center; justify-content: center;
+    background: rgba(12, 18, 28, 0.72);
+    cursor: pointer;
+  }
+  .panel { text-align: center; color: #fff; padding: 32px 48px; }
+  .panel h1 {
+    margin: 0;
+    font-size: 56px; letter-spacing: 4px;
+    color: #fff;
+    text-shadow: 3px 3px 0 #3a3a3a, 6px 6px 0 rgba(0,0,0,0.35);
+  }
+  .panel .sub { margin: 8px 0 26px; color: #9fd06a; font-size: 15px; letter-spacing: 2px; }
+  #startBtn {
+    display: inline-block;
+    padding: 12px 40px;
+    font-size: 18px; color: #fff;
+    background: #3f9e3f;
+    border: 2px solid #1d5c1d; border-bottom-width: 4px;
+    border-radius: 4px;
+    margin-bottom: 26px;
+  }
+  #overlay:hover #startBtn { background: #4cb04c; }
+  .help { list-style: none; padding: 0; margin: 0; color: #cfd8dc; font-size: 13px; line-height: 2; }
+  kbd {
+    background: #2b2b2b; color: #fff;
+    border: 1px solid #555; border-bottom-width: 2px;
+    border-radius: 3px; padding: 1px 6px; font-size: 12px;
+    font-family: Consolas, monospace;
+  }
+  #lockHint { min-height: 18px; margin-top: 14px; color: #f6a; font-size: 12px; }
+
+  /* ---------- 物品栏界面 ---------- */
+  #invScreen {
+    position: fixed; inset: 0; z-index: 30;
+    display: flex; align-items: center; justify-content: center;
+    background: rgba(8, 12, 18, 0.5);
+  }
+  .invPanel {
+    background: #c6c6c6;
+    border: 3px solid #fff;
+    outline: 2px solid #555;
+    border-radius: 3px;
+    padding: 12px 16px;
+    color: #3f3f3f;
+  }
+  .invTitle { font-size: 13px; font-weight: bold; color: #404040; margin: 8px 0 6px; }
+  .invGrid { display: grid; grid-template-columns: repeat(9, 46px); gap: 3px; }
+  .invHotGrid { margin-top: 10px; }
+  #invScreen .slot {
+    width: 46px; height: 46px; position: relative;
+    background: #8b8b8b;
+    border: 2px solid; border-color: #373737 #fff #fff #373737;
+    border-radius: 2px;
+    display: flex; align-items: center; justify-content: center;
+    cursor: pointer;
+  }
+  #invScreen .slot:hover { background: #a8a8a8; }
+  #invScreen .slot.sel { outline: 2px solid #ffe94a; }
+  #invScreen .slot img, .icon img { width: 34px; height: 34px; image-rendering: pixelated; }
+  #invScreen .slot .num { display: none; }
+  .icon .cnt {
+    position: absolute; right: 2px; bottom: 0;
+    font-size: 12px; font-weight: bold; color: #fff;
+    text-shadow: 1px 1px 0 #000; pointer-events: none;
+  }
+  .craftList { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
+  .craftRow { display: flex; align-items: center; gap: 6px; }
+  .craftRow .tag {
+    font-size: 10px; color: #fff; background: #d82;
+    padding: 1px 5px; border-radius: 3px; margin-left: 2px;
+  }
+  .icon {
+    position: relative; width: 36px; height: 36px;
+    background: #8b8b8b;
+    border: 2px solid; border-color: #373737 #fff #fff #373737;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .op { font-size: 16px; font-weight: bold; color: #555; margin: 0 2px; }
+  .craftBtn {
+    margin-left: 8px; padding: 4px 14px;
+    background: #9e9e9e; color: #fff;
+    border: 2px solid; border-color: #d7d7d7 #4c4c4c #4c4c4c #d7d7d7;
+    font-size: 13px; cursor: pointer;
+  }
+  .craftBtn:hover:not(:disabled) { background: #7fae7f; }
+  .craftBtn:disabled { opacity: 0.45; cursor: default; }
+  .invHint { margin-top: 10px; font-size: 11px; color: #666; }
+  #heldItem { position: fixed; z-index: 40; pointer-events: none; display: none; }
+
+  /* ---------- 小地图 ---------- */
+  #mapWrap { position: absolute; top: 8px; right: 8px; }
+  #minimap {
+    width: 160px; height: 160px;
+    image-rendering: pixelated;
+    border: 3px solid rgba(0, 0, 0, 0.45);
+    border-radius: 4px;
+    background: #1a222e;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+  }
+
+  /* ---------- Esc 设置菜单 ---------- */
+  #menuScreen {
+    position: fixed; inset: 0; z-index: 35;
+    display: flex; align-items: center; justify-content: center;
+    background: rgba(10, 14, 20, 0.6);
+  }
+  .menuPanel {
+    width: 360px; max-height: 92vh; overflow-y: auto;
+    background: #c6c6c6;
+    border: 3px solid #fff; outline: 2px solid #555;
+    border-radius: 3px;
+    padding: 14px 18px;
+    color: #3f3f3f;
+  }
+  .menuPanel h2 { margin: 0 0 10px; font-size: 18px; color: #404040; text-align: center; }
+  .mcBtn {
+    display: block; width: 100%; margin: 5px 0; padding: 8px 0;
+    font-size: 14px; color: #fff; text-shadow: 1px 1px 0 rgba(0,0,0,0.4);
+    background: #7d7d7d;
+    border: 2px solid; border-color: #d7d7d7 #4c4c4c #4c4c4c #d7d7d7;
+    cursor: pointer;
+  }
+  .mcBtn:hover { background: #8f8f8f; }
+  .mcBtn:active { border-color: #4c4c4c #d7d7d7 #d7d7d7 #4c4c4c; }
+  .mcBtn.danger { background: #a04b3f; }
+  .mcBtn.danger:hover { background: #b25a4e; }
+  .mcBtn.small { width: auto; padding: 4px 14px; margin: 0; font-size: 13px; }
+  .menuSection {
+    font-size: 12px; font-weight: bold; color: #5a5a5a;
+    margin: 12px 0 4px; border-bottom: 1px solid #aaa; padding-bottom: 2px;
+  }
+  .menuRow {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 10px; margin: 6px 0; font-size: 13px;
+  }
+  .menuRow input[type=range] { flex: 1; }
+  .menuInfo { font-size: 11px; color: #666; text-align: center; margin-top: 10px; }
+  .menuHelp { font-size: 11px; color: #666; margin-top: 8px; line-height: 1.9; text-align: center; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.1/build/three.module.js"
+  }
+}
+</script>
+</head>
+<body>
+
+  <div id="ui">
+    <div id="info"></div>
+    <div id="mapWrap"><canvas id="minimap"></canvas></div>
+    <div id="waterOverlay" class="hidden"></div>
+    <div id="hurtFlash"></div>
+    <div id="crosshair"></div>
+    <div id="deathMsg" class="hidden">你死了！物品已掉落 · 已在出生点重生</div>
+    <div id="blockName"></div>
+    <div><canvas id="hearts" width="160" height="12"></canvas></div>
+    <div id="hotbar"></div>
+    <div id="version">MineWeb v0.8 · M 小地图 · Esc 菜单 · 自动存档</div>
+  </div>
+
+  <div id="overlay">
+    <div class="panel">
+      <h1>MineWeb</h1>
+      <p class="sub">网 页 版 M I N E C R A F T · 雏 形</p>
+      <div id="startBtn">▶ 点击开始</div>
+      <ul class="help">
+        <li><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> 移动　<kbd>空格</kbd> 跳跃 / 上浮　<kbd>Shift</kbd> 飞行下降</li>
+        <li><kbd>鼠标左键</kbd> 挖掘　<kbd>鼠标右键</kbd> 放置方块　<kbd>滚轮</kbd>/<kbd>1-9</kbd> 切换方块</li>
+        <li><kbd>F</kbd> 飞行　<kbd>N</kbd> 切换昼夜　<kbd>E</kbd> 物品栏/合成　<kbd>F3</kbd> 面板　<kbd>Esc</kbd> 暂停</li>
+      </ul>
+      <p id="lockHint"></p>
+    </div>
+  </div>
+
+  <div id="menuScreen" class="hidden">
+    <div class="menuPanel">
+      <h2>游戏菜单</h2>
+      <button id="btnResume" class="mcBtn">返回游戏</button>
+
+      <div class="menuSection">地图</div>
+      <div class="menuRow">
+        <span>小地图（M）</span>
+        <button id="btnMapToggle" class="mcBtn small">开</button>
+      </div>
+      <div class="menuRow">
+        <span>缩放</span>
+        <button id="btnMapZoom" class="mcBtn small">1×</button>
+      </div>
+      <div class="menuRow">
+        <span>生物/掉落物标记</span>
+        <button id="btnMapMobs" class="mcBtn small">开</button>
+      </div>
+
+      <div class="menuSection">设置</div>
+      <div class="menuRow">
+        <span>怪物生成</span>
+        <button id="btnMobSpawn" class="mcBtn small">开</button>
+      </div>
+      <div class="menuRow">
+        <span>视野 <b id="fovVal">75</b>°</span>
+        <input type="range" id="fovRange" min="50" max="110" step="1" value="75">
+      </div>
+      <div class="menuRow">
+        <span>渲染距离 <b id="rdVal">4</b> 区块</span>
+        <input type="range" id="rdRange" min="2" max="7" step="1" value="4">
+      </div>
+      <div class="menuRow">
+        <span>灵敏度 <b id="senVal">100</b>%</span>
+        <input type="range" id="senRange" min="30" max="200" step="10" value="100">
+      </div>
+
+      <div class="menuSection">其他</div>
+      <button id="btnSave" class="mcBtn">立即保存</button>
+      <button id="btnFull" class="mcBtn">全屏切换</button>
+      <button id="btnNewWorld" class="mcBtn danger">清除存档，开新世界</button>
+
+      <div id="menuInfo" class="menuInfo"></div>
+      <div class="menuHelp">
+        WASD 移动 · 空格 跳跃 · 左键 挖掘 · 右键 放置/使用<br>
+        E 物品栏/合成 · M 小地图 · N 切换昼夜 · F 飞行 · F3 信息
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./js/main.js"></script>
+</body>
+</html>

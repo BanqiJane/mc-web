@@ -1,0 +1,374 @@
+// ============================================================
+// player.js — 玩家：第一人称控制、AABB 物理、挖掘/放置
+// ============================================================
+import * as THREE from 'three';
+import { BLOCK, BLOCKS, ITEMS } from './blocks.js';
+
+const GRAVITY = 30;      // 重力加速度
+const JUMP_V = 8.5;      // 起跳初速度（≈1.2格）
+const WALK = 4.5;        // 行走速度
+const FLY_SPEED = 12;    // 飞行速度
+const FLY_VSPEED = 10;   // 飞行垂直速度
+const REACH = 5;         // 交互距离（格）
+const HALF_W = 0.3;      // 玩家碰撞盒半宽
+const P_HEIGHT = 1.8;    // 玩家身高
+const EYE = 1.62;        // 眼睛高度
+const ACT_CD = 220;      // 挖掘/放置连发间隔 ms
+// 工具速度倍率（徒手/木/石/铁/钻）与方块材质适配
+const TOOL_SPEED = [1, 2, 4, 6, 8];
+const TOOL_FOR = { stone: 'pickaxe', wood: 'axe', dirt: 'shovel' };
+
+const _dir = new THREE.Vector3();
+
+export class Player {
+  constructor(camera, world, spawn) {
+    this.camera = camera;
+    this.world = world;
+    this.pos = spawn.clone();
+    this.spawn = spawn.clone();
+    this.vel = new THREE.Vector3();
+    this.yaw = Math.PI * 0.75;
+    this.pitch = -0.05;
+    this.sensitivity = 1;   // 鼠标灵敏度倍率（Esc 菜单可调）
+    this.fly = false;
+    this.onGround = false;
+    this.slotIndex = 0;
+
+    this.keys = Object.create(null);
+    this.mouseL = false;
+    this.mouseR = false;
+    // 输入总开关：指针锁定模式或自由光标模式下开启
+    this.enabled = false;
+    this.inventory = null;   // 物品栏（放置时消耗）
+    this.onBreak = null;     // 挖掘完成回调 (x, y, z, id)
+    this.mining = null;      // 当前挖掘进度 { x, y, z, progress }
+    this._lastPlace = -1e9;
+    this._lastPunch = -1e9;
+    // 生命与战斗
+    this.hp = 20;
+    this.invuln = 0;
+    this.regenTimer = 0;
+    this.mobs = null;        // 生物管理器（攻击判定）
+    this.onHpChange = null;
+    this.onDamaged = null;
+    this.onDeath = null;
+
+    camera.rotation.order = 'YXZ';
+    camera.rotation.set(this.pitch, this.yaw, 0);
+    camera.position.set(this.pos.x, this.pos.y + EYE, this.pos.z);
+
+    window.addEventListener('keydown', (e) => this._key(e, true));
+    window.addEventListener('keyup', (e) => this._key(e, false));
+    window.addEventListener('blur', () => this.clearInput());
+    document.addEventListener('mousemove', (e) => this._mouseMove(e));
+    document.addEventListener('mousedown', (e) => this._mouseDown(e));
+    document.addEventListener('mouseup', (e) => this._mouseUp(e));
+    document.addEventListener('contextmenu', (e) => e.preventDefault());
+  }
+
+  get locked() { return !!document.pointerLockElement; }
+
+  _key(e, down) {
+    if (!down) { this.keys[e.code] = false; return; }
+    if (!this.enabled) return;
+    if (e.code === 'Space') e.preventDefault();
+    if (e.code === 'KeyF' && !e.repeat) { this.fly = !this.fly; this.vel.y = 0; }
+    this.keys[e.code] = true;
+  }
+
+  _mouseMove(e) {
+    if (!this.enabled) return;
+    const s = 0.0022 * (this.sensitivity || 1);
+    this.yaw -= e.movementX * s;
+    this.pitch -= e.movementY * s;
+    const lim = Math.PI / 2 - 0.001;
+    if (this.pitch > lim) this.pitch = lim;
+    if (this.pitch < -lim) this.pitch = -lim;
+    this.camera.rotation.set(this.pitch, this.yaw, 0);
+  }
+
+  _mouseDown(e) {
+    if (!this.enabled) return;
+    if (e.button === 0) this.mouseL = true;
+    if (e.button === 2) { this.mouseR = true; this._lastPlace = -1e9; }
+  }
+
+  _mouseUp(e) {
+    if (e.button === 0) this.mouseL = false;
+    if (e.button === 2) this.mouseR = false;
+  }
+
+  clearInput() {
+    this.keys = Object.create(null);
+    this.mouseL = this.mouseR = false;
+  }
+
+  /** 玩家碰撞盒是否与实体方块相交 */
+  _collides() {
+    const p = this.pos, w = this.world;
+    const x0 = Math.floor(p.x - HALF_W), x1 = Math.floor(p.x + HALF_W);
+    const z0 = Math.floor(p.z - HALF_W), z1 = Math.floor(p.z + HALF_W);
+    const y0 = Math.floor(p.y), y1 = Math.floor(p.y + P_HEIGHT - 0.001);
+    for (let y = y0; y <= y1; y++)
+      for (let z = z0; z <= z1; z++)
+        for (let x = x0; x <= x1; x++)
+          if (BLOCKS[w.getBlock(x, y, z)].solid) return true;
+    return false;
+  }
+
+  /** DDA 体素射线检测：返回视线 5 格内第一个可交互方块及命中面法线 */
+  getTarget() {
+    const cam = this.camera;
+    cam.getWorldDirection(_dir);
+    const o = cam.position;
+    let ix = Math.floor(o.x), iy = Math.floor(o.y), iz = Math.floor(o.z);
+    const sx = _dir.x >= 0 ? 1 : -1, sy = _dir.y >= 0 ? 1 : -1, sz = _dir.z >= 0 ? 1 : -1;
+    const tdx = _dir.x !== 0 ? Math.abs(1 / _dir.x) : Infinity;
+    const tdy = _dir.y !== 0 ? Math.abs(1 / _dir.y) : Infinity;
+    const tdz = _dir.z !== 0 ? Math.abs(1 / _dir.z) : Infinity;
+    let tmx = _dir.x !== 0 ? (sx > 0 ? ix + 1 - o.x : o.x - ix) * tdx : Infinity;
+    let tmy = _dir.y !== 0 ? (sy > 0 ? iy + 1 - o.y : o.y - iy) * tdy : Infinity;
+    let tmz = _dir.z !== 0 ? (sz > 0 ? iz + 1 - o.z : o.z - iz) * tdz : Infinity;
+    let fx = 0, fy = 0, fz = 0;
+    for (let i = 0; i < 80; i++) {
+      const id = this.world.getBlock(ix, iy, iz);
+      if (id !== BLOCK.AIR && id !== BLOCK.WATER) {
+        return { x: ix, y: iy, z: iz, id, face: [fx, fy, fz] };
+      }
+      if (tmx <= tmy && tmx <= tmz) {
+        if (tmx > REACH) return null;
+        ix += sx; tmx += tdx; fx = -sx; fy = 0; fz = 0;
+      } else if (tmy <= tmz) {
+        if (tmy > REACH) return null;
+        iy += sy; tmy += tdy; fx = 0; fy = -sy; fz = 0;
+      } else {
+        if (tmz > REACH) return null;
+        iz += sz; tmz += tdz; fx = 0; fy = 0; fz = -sz;
+      }
+    }
+    return null;
+  }
+
+  update(dt) {
+    this.camera.rotation.set(this.pitch, this.yaw, 0);
+    const now = performance.now();
+
+    // 无敌帧 / 缓慢回血
+    this.invuln = Math.max(0, this.invuln - dt);
+    if (this.hp > 0 && this.hp < 20) {
+      this.regenTimer += dt;
+      if (this.regenTimer >= 4) {
+        this.regenTimer = 0;
+        this.hp = Math.min(20, this.hp + 1);
+        if (this.onHpChange) this.onHpChange();
+      }
+    }
+
+    // 攻击生物（优先于挖掘）
+    let punching = false;
+    if (this.mouseL && this.mobs && now - this._lastPunch > 350) {
+      this.camera.getWorldDirection(_dir);
+      const hit = this.mobs.raycast(this.camera.position, _dir, REACH);
+      if (hit) {
+        hit.mob.hurt(3, this.pos);
+        this._lastPunch = now;
+        punching = true;
+      }
+    }
+
+    // 长按挖掘（工具加成 / 采集门槛，切换目标时重置）
+    if (this.mouseL && !punching) {
+      const t = this.getTarget();
+      if (t && t.id !== BLOCK.BEDROCK) {
+        if (!this.mining || this.mining.x !== t.x || this.mining.y !== t.y || this.mining.z !== t.z) {
+          this.mining = { x: t.x, y: t.y, z: t.z, progress: 0 };
+        }
+        const def = BLOCKS[t.id];
+        const held = this.inventory ? this.inventory.slots[this.slotIndex] : null;
+        const tool = held && ITEMS[held.id] ? ITEMS[held.id] : null;
+        let mult = 1;
+        let harvest = true;
+        if (def.minTier) {
+          // 石质方块需要足够等级的镐才有掉落
+          if (tool && tool.tool === 'pickaxe' && tool.tier >= def.minTier) {
+            mult = TOOL_SPEED[tool.tier];
+          } else {
+            mult = 0.3;
+            harvest = false;
+          }
+        } else if (def.mat && tool && TOOL_FOR[def.mat] === tool.tool) {
+          mult = TOOL_SPEED[tool.tier];
+        }
+        this.mining.progress += (dt * mult) / (def.hard || 1);
+        if (this.mining.progress >= 1) {
+          this.world.setBlock(t.x, t.y, t.z, BLOCK.AIR);
+          if (this.onBreak) this.onBreak(t.x, t.y, t.z, t.id, harvest);
+          this.mining = null;
+        }
+      } else {
+        this.mining = null;
+      }
+    } else {
+      this.mining = null;
+    }
+
+    // 放置（按住连发，消耗物品）
+    if (this.mouseR && now - this._lastPlace > ACT_CD) {
+      if (this._place()) this._lastPlace = now;
+    }
+
+    // 物理子步进（防止高速穿墙）
+    let rem = Math.min(dt, 0.1);
+    while (rem > 1e-5) {
+      const h = Math.min(rem, 1 / 120);
+      this._step(h);
+      rem -= h;
+    }
+
+    this.camera.position.set(this.pos.x, this.pos.y + EYE, this.pos.z);
+  }
+
+  _step(h) {
+    const k = this.keys;
+    const f = (k.KeyW ? 1 : 0) - (k.KeyS ? 1 : 0);
+    const s = (k.KeyD ? 1 : 0) - (k.KeyA ? 1 : 0);
+    let wx = 0, wz = 0;
+    if (f || s) {
+      const sy = Math.sin(this.yaw), cy = Math.cos(this.yaw);
+      wx = -sy * f + cy * s;
+      wz = -cy * f - sy * s;
+      const len = Math.hypot(wx, wz);
+      wx /= len; wz /= len;
+    }
+
+    if (this.fly) {
+      this.vel.x = wx * FLY_SPEED;
+      this.vel.z = wz * FLY_SPEED;
+      this.vel.y = ((k.Space ? 1 : 0) - (k.ShiftLeft || k.ShiftRight ? 1 : 0)) * FLY_VSPEED;
+    } else {
+      const inWater = this.world.getBlock(
+        Math.floor(this.pos.x), Math.floor(this.pos.y + 0.1), Math.floor(this.pos.z)
+      ) === BLOCK.WATER;
+      const sp = inWater ? 3.2 : WALK;
+      const accel = this.onGround ? 12 : (inWater ? 5 : 2.5);
+      const a = 1 - Math.exp(-accel * h);
+      this.vel.x += (wx * sp - this.vel.x) * a;
+      this.vel.z += (wz * sp - this.vel.z) * a;
+      if (inWater) {
+        this.vel.y -= 14 * h;
+        if (k.Space) this.vel.y += 44 * h;
+        if (this.vel.y < -3) this.vel.y = -3;
+        if (this.vel.y > 4) this.vel.y = 4;
+        // 上岸助力：贴墙按跳跃 → 跳跃冲量（不受水中上浮限速）
+        if (k.Space && this._hitWall) this.vel.y = 8.5;
+      } else {
+        this.vel.y -= GRAVITY * h;
+        if (this.vel.y < -40) this.vel.y = -40;
+        if (k.Space && this.onGround) { this.vel.y = JUMP_V; this.onGround = false; }
+      }
+    }
+
+    // 逐轴移动 + 碰撞（天然支持沿墙滑行）
+    let blockedH = false;
+    let o = this.pos.x;
+    this.pos.x += this.vel.x * h;
+    if (this._collides()) { this.pos.x = o; this.vel.x = 0; blockedH = true; }
+    o = this.pos.z;
+    this.pos.z += this.vel.z * h;
+    if (this._collides()) { this.pos.z = o; this.vel.z = 0; blockedH = true; }
+    this._hitWall = blockedH; // 供水中上岸助力判定（下一子步生效）
+    this.onGround = false;
+    o = this.pos.y;
+    this.pos.y += this.vel.y * h;
+    if (this._collides()) {
+      if (this.vel.y < 0) {
+        this.onGround = true;
+        // 摔落伤害：从超过 3 格高度开始
+        const impact = (this.vel.y * this.vel.y) / 60 - 3;
+        if (impact > 0.5) this.damage(Math.floor(impact));
+      }
+      this.pos.y = o;
+      this.vel.y = 0;
+    }
+
+    // 掉出世界时回到出生点
+    if (this.pos.y < -16) {
+      this.pos.copy(this.spawn);
+      this.vel.set(0, 0, 0);
+    }
+  }
+
+  _place() {
+    if (!this.inventory) return false;
+    const t = this.getTarget();
+    const item = this.inventory.slots[this.slotIndex];
+    // 空手右键：切换红石灯
+    if (!item) {
+      if (t && (t.id === BLOCK.LAMP_OFF || t.id === BLOCK.LAMP_ON)) {
+        this.world.setBlock(t.x, t.y, t.z,
+          t.id === BLOCK.LAMP_OFF ? BLOCK.LAMP_ON : BLOCK.LAMP_OFF);
+        return true;
+      }
+      return false;
+    }
+    // 食物：右键食用回血
+    const food = ITEMS[item.id];
+    if (food && food.food) {
+      if (this.hp >= 20) return false; // 满血不吃
+      this.hp = Math.min(20, this.hp + food.food);
+      this.regenTimer = 0;
+      item.count--;
+      if (item.count <= 0) this.inventory.slots[this.slotIndex] = null;
+      this.inventory.emitChange();
+      if (this.onHpChange) this.onHpChange();
+      return true;
+    }
+    // 麦种：种在草/泥土顶面
+    if (item.id === 120) {
+      if (!t || t.face[1] !== 1) return false;
+      if (t.id !== BLOCK.GRASS && t.id !== BLOCK.DIRT) return false;
+      if (this.world.getBlock(t.x, t.y + 1, t.z) !== BLOCK.AIR) return false;
+      this.world.setBlock(t.x, t.y + 1, t.z, BLOCK.CROP1);
+      item.count--;
+      if (item.count <= 0) this.inventory.slots[this.slotIndex] = null;
+      this.inventory.emitChange();
+      return true;
+    }
+    const bdef = BLOCKS[item.id];
+    if (!bdef) return false;
+    if (!t) return false;
+    const bx = t.x + t.face[0], by = t.y + t.face[1], bz = t.z + t.face[2];
+    const cur = this.world.getBlock(bx, by, bz);
+    if (cur !== BLOCK.AIR && cur !== BLOCK.WATER) return false;
+    if (bdef.solid && this._intersectsPlayer(bx, by, bz)) return false;
+    this.world.setBlock(bx, by, bz, item.id);
+    item.count--;
+    if (item.count <= 0) this.inventory.slots[this.slotIndex] = null;
+    this.inventory.emitChange();
+    return true;
+  }
+
+  /** 受伤：无敌帧 + 击退 + 通知回调（伤害/死亡） */
+  damage(n, fromPos) {
+    if (this.invuln > 0 || this.hp <= 0) return;
+    this.hp = Math.max(0, this.hp - n);
+    this.invuln = 0.6;
+    if (fromPos) {
+      const dx = this.pos.x - fromPos.x, dz = this.pos.z - fromPos.z;
+      const len = Math.hypot(dx, dz) || 1;
+      this.vel.x += (dx / len) * 6;
+      this.vel.z += (dz / len) * 6;
+      this.vel.y = Math.max(this.vel.y, 4);
+    }
+    if (this.onDamaged) this.onDamaged();
+    if (this.onHpChange) this.onHpChange();
+    if (this.hp <= 0 && this.onDeath) this.onDeath();
+  }
+
+  _intersectsPlayer(bx, by, bz) {
+    const p = this.pos;
+    return bx + 1 > p.x - HALF_W && bx < p.x + HALF_W &&
+      by + 1 > p.y && by < p.y + P_HEIGHT &&
+      bz + 1 > p.z - HALF_W && bz < p.z + HALF_W;
+  }
+}

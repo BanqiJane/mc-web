@@ -1,0 +1,9 @@
+{
+  "name": "mineweb",
+  "version": "0.1.0",
+  "description": "网页版 Minecraft 雏形（Three.js）",
+  "type": "module",
+  "scripts": {
+    "start": "npx --yes serve -l 3000 ."
+  }
+}

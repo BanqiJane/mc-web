@@ -1,0 +1,162 @@
+// ============================================================
+// drops.js — 方块掉落物：小方块实体，重力 / 落地 / 旋转 / 磁吸拾取
+// ============================================================
+import * as THREE from 'three';
+import { BLOCKS, TILE_UV, matOpaque, matTrans, ITEMS, getItemIcon } from './blocks.js';
+import { FACES } from './world.js';
+
+const SIZE = 0.25;                    // 掉落物边长
+const HALF = SIZE / 2 + 0.02;         // 中心到脚底
+const MAX_DROPS = 200;
+
+const _geoCache = new Map();
+
+/** 单个方块的小箱体网格（按方块类型缓存，中心在原点，含面亮度） */
+function blockGeometry(id) {
+  if (_geoCache.has(id)) return _geoCache.get(id);
+  const def = BLOCKS[id];
+  const pos = [], uv = [], col = [], ind = [];
+  for (const f of FACES) {
+    const tile = TILE_UV[def.tiles[f.key]];
+    const n = pos.length / 3;
+    for (const cn of f.corners) {
+      pos.push((cn.pos[0] - 0.5) * SIZE, (cn.pos[1] - 0.5) * SIZE, (cn.pos[2] - 0.5) * SIZE);
+      uv.push(tile.u0 + (tile.u1 - tile.u0) * cn.uv[0],
+        tile.v0 + (tile.v1 - tile.v0) * cn.uv[1]);
+      col.push(f.bright, f.bright, f.bright);
+    }
+    ind.push(n, n + 1, n + 2, n + 2, n + 1, n + 3);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  geo.setIndex(ind);
+  _geoCache.set(id, geo);
+  return geo;
+}
+
+const _itemGeoCache = new Map();
+const _itemMatCache = new Map();
+/** 物品掉落物网格（双面小平面 + 像素图标） */
+function itemDropMesh(id) {
+  if (!_itemGeoCache.has(id)) {
+    const geo = new THREE.PlaneGeometry(0.3, 0.3);
+    const tex = new THREE.CanvasTexture(getItemIcon(id));
+    tex.magFilter = THREE.NearestFilter;
+    tex.minFilter = THREE.NearestFilter;
+    tex.generateMipmaps = false;
+    _itemGeoCache.set(id, geo);
+    _itemMatCache.set(id, new THREE.MeshBasicMaterial({
+      map: tex, transparent: true, side: THREE.DoubleSide, alphaTest: 0.05,
+    }));
+  }
+  return new THREE.Mesh(_itemGeoCache.get(id), _itemMatCache.get(id));
+}
+
+export class Drops {
+  constructor(scene, world) {
+    this.scene = scene;
+    this.world = world;
+    this.items = [];    // 掉落物
+    this.falling = [];   // 下落中的方块（沙）
+  }
+
+  get count() { return this.items.length; }
+
+  spawn(id, x, y, z, count = 1) {
+    let mesh;
+    if (id >= 100) {
+      if (!ITEMS[id]) return;
+      mesh = itemDropMesh(id);
+    } else {
+      const def = BLOCKS[id];
+      if (!def || !def.tiles) return;
+      mesh = new THREE.Mesh(blockGeometry(id), def.transparent ? matTrans : matOpaque);
+    }
+    mesh.position.set(x, y, z);
+    mesh.rotation.y = Math.random() * Math.PI;
+    this.scene.add(mesh);
+    this.items.push({
+      id, count, mesh,
+      vx: (Math.random() - 0.5) * 1.5,
+      vy: 2 + Math.random(),
+      vz: (Math.random() - 0.5) * 1.5,
+      age: 0,
+      noPickup: 0.4, // 刚生成时短暂不可拾取
+    });
+    if (this.items.length > MAX_DROPS) this.removeAt(0);
+  }
+
+  removeAt(i) {
+    this.scene.remove(this.items[i].mesh);
+    this.items.splice(i, 1);
+  }
+
+  /** 生成一个下落方块实体（沙子），落地后恢复为方块 */
+  spawnFalling(id, x, y, z) {
+    const def = BLOCKS[id];
+    if (!def || !def.tiles) return;
+    const mesh = new THREE.Mesh(blockGeometry(id), def.transparent ? matTrans : matOpaque);
+    mesh.scale.setScalar(4); // blockGeometry 为 0.25 尺寸，放大到 1
+    mesh.position.set(x + 0.5, y + 0.5, z + 0.5);
+    this.scene.add(mesh);
+    this.falling.push({ id, mesh, vy: 0 });
+  }
+
+  updateFalling(dt) {
+    for (let i = this.falling.length - 1; i >= 0; i--) {
+      const f = this.falling[i];
+      f.vy = Math.max(-30, f.vy - 26 * dt);
+      const p = f.mesh.position;
+      p.y += f.vy * dt;
+      const bx = Math.floor(p.x), bz = Math.floor(p.z);
+      const by = Math.floor(p.y - 0.5); // 实体底端所在格
+      if (by < 0 || BLOCKS[this.world.getBlock(bx, by, bz)].solid) {
+        if (by >= 0) this.world.setBlock(bx, by + 1, bz, f.id); // 落地安放
+        this.scene.remove(f.mesh);
+        this.falling.splice(i, 1);
+      }
+    }
+  }
+
+  update(dt, player, inventory) {
+    this.updateFalling(dt);
+    for (let i = this.items.length - 1; i >= 0; i--) {
+      const d = this.items[i];
+      d.age += dt;
+      d.noPickup -= dt;
+      if (d.age > 120) { this.removeAt(i); continue; } // 2分钟后消失
+
+      // 简单物理：重力 + 地面碰撞
+      d.vy -= 22 * dt;
+      const p = d.mesh.position;
+      p.x += d.vx * dt;
+      p.z += d.vz * dt;
+      p.y += d.vy * dt;
+      if (d.vy <= 0 && BLOCKS[this.world.getBlock(Math.floor(p.x), Math.floor(p.y - HALF), Math.floor(p.z))].solid) {
+        p.y = Math.floor(p.y - HALF) + 1 + HALF;
+        d.vy = 0;
+        d.vx *= 0.55; d.vz *= 0.55;
+      }
+
+      // 磁吸与拾取
+      if (player && d.noPickup <= 0) {
+        const px = player.pos.x, py = player.pos.y + 0.9, pz = player.pos.z;
+        const dx = px - p.x, dy = py - p.y, dz = pz - p.z;
+        const dist = Math.hypot(dx, dy, dz);
+        if (dist < 1.6) {
+          if (dist < 0.75 && inventory) {
+            const left = inventory.add(d.id, d.count);
+            if (left === 0) { this.removeAt(i); continue; }
+            d.count = left; // 物品栏满：保持剩余
+          } else {
+            const s = Math.min(1, 6 * dt / Math.max(dist, 0.05));
+            p.x += dx * s; p.y += dy * s; p.z += dz * s;
+          }
+        }
+      }
+      d.mesh.rotation.y += dt * 1.6;
+    }
+  }
+}
