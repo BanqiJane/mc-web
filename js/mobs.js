@@ -4,6 +4,7 @@
 // ============================================================
 import * as THREE from 'three';
 import { BLOCK, BLOCKS, ITEM } from './blocks.js';
+import { aabbBlocked } from './shapes.js';
 
 // —— 生物类型配置 ——
 export const MOB_TYPES = {
@@ -11,7 +12,7 @@ export const MOB_TYPES = {
              colors: { body: 0xf0a5a2, head: 0xf0a5a2, leg: 0xdb8f8c } },
   sheep:  { name: '羊',   hp: 6,  speed: 1.6, w: 0.7, h: 1.2,  hostile: false, drops: [[ITEM.MUTTON, 1, 2], [BLOCK.WOOL, 1, 2], [ITEM.BONE, 1, 2]],
              colors: { body: 0xe8e8e8, head: 0xd6cfc4, leg: 0xb0a89a } },
-  cow:    { name: '牛',   hp: 10, speed: 1.5, w: 0.75, h: 1.25, hostile: false, drops: [[101, 1, 2], [ITEM.BONE, 1, 2]],
+  cow:    { name: '牛',   hp: 10, speed: 1.5, w: 0.75, h: 1.25, hostile: false, drops: [[101, 1, 2], [ITEM.LEATHER, 1, 2], [ITEM.BONE, 1, 2]],
              colors: { body: 0x5b4436, head: 0x5b4436, leg: 0x4a352a } },
   zombie: { name: '僵尸', hp: 12, speed: 2.3, w: 0.6, h: 1.9,  hostile: true,  drops: [[102, 0, 1], [ITEM.BONE, 1, 2]],
              colors: { body: 0x3a7a3a, head: 0x4a8a4a, leg: 0x34345e } },
@@ -180,14 +181,9 @@ export class Mob {
 
   _collides(px, py, pz) {
     const w2 = this.type.w / 2;
-    const x0 = Math.floor(px - w2), x1 = Math.floor(px + w2);
-    const z0 = Math.floor(pz - w2), z1 = Math.floor(pz + w2);
-    const y0 = Math.floor(py), y1 = Math.floor(py + this.type.h - 0.001);
-    for (let y = y0; y <= y1; y++)
-      for (let z = z0; z <= z1; z++)
-        for (let x = x0; x <= x1; x++)
-          if (BLOCKS[this.world.getBlock(x, y, z)].solid) return true;
-    return false;
+    return aabbBlocked(this.world,
+      px - w2, py, pz - w2,
+      px + w2, py + this.type.h, pz + w2);
   }
 
   _step(dt) {

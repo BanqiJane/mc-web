@@ -12,6 +12,9 @@ export const BLOCK = {
   SNOW: 23, CACTUS: 24, CRAFTING_TABLE: 25, FARMLAND: 26,
   SAPLING: 27, TALL_GRASS: 28, FLOWER_YELLOW: 29, FLOWER_RED: 30,
   TORCH: 31, STONE_BRICKS: 32,
+  OAK_SLAB: 33, OAK_STAIRS: 34, OAK_FENCE: 35, OAK_FENCE_GATE: 36,
+  OAK_DOOR: 37, OAK_TRAPDOOR: 38, CHEST: 39, BARREL: 40,
+  SIGN: 41, BOOKSHELF: 42,
 };
 
 /** 图集尺寸：8x8 个 16px 贴图 */
@@ -29,6 +32,8 @@ const T = {
   CRAFTING_TOP: 27, CRAFTING_SIDE: 28, FARMLAND: 29,
   SAPLING: 30, TALL_GRASS: 31, FLOWER_YELLOW: 32, FLOWER_RED: 33,
   TORCH: 34, STONE_BRICKS: 35,
+  DOOR: 36, TRAPDOOR: 37, CHEST_FRONT: 38, CHEST_SIDE: 39, CHEST_TOP: 40,
+  BARREL_SIDE: 41, BARREL_TOP: 42, SIGN: 43, BOOKSHELF: 44,
 };
 
 /** 可复现的小型随机数生成器 */
@@ -531,6 +536,161 @@ drawFlower(T.FLOWER_RED, [206, 58, 58], [92, 42, 32]);
   px(ox, oy, 11, 8, 190, 190, 198);
 }
 
+// 橡木门：竖纹木板 + 上下两块凹板 + 门把手
+{
+  const [ox, oy] = tileOrigin(T.DOOR);
+  const rng = mulberry32(401);
+  for (let y = 0; y < TILE; y++)
+    for (let x = 0; x < TILE; x++) {
+      const n = (rng() - 0.5) * 10;
+      const seam = x % 5 === 0 ? -18 : 0;
+      px(ox, oy, x, y, 166 + n + seam, 132 + n + seam, 80 + n + seam);
+    }
+  // 外框
+  for (let i = 0; i < TILE; i++) {
+    px(ox, oy, i, 0, 96, 68, 38); px(ox, oy, i, 15, 96, 68, 38);
+    px(ox, oy, 0, i, 96, 68, 38); px(ox, oy, 15, i, 96, 68, 38);
+  }
+  // 上下凹板
+  for (const y0 of [2, 8]) {
+    for (let y = y0; y < y0 + 5; y++)
+      for (let x = 3; x < 13; x++) {
+        const edge = y === y0 || y === y0 + 4 || x === 3 || x === 12;
+        px(ox, oy, x, y, edge ? 112 : 188, edge ? 80 : 152, edge ? 46 : 96);
+      }
+  }
+  // 门把手
+  px(ox, oy, 12, 7, 58, 58, 62); px(ox, oy, 12, 8, 190, 190, 196);
+}
+// 活板门：横向木板 + 铁铰链
+{
+  const [ox, oy] = tileOrigin(T.TRAPDOOR);
+  const rng = mulberry32(402);
+  for (let y = 0; y < TILE; y++)
+    for (let x = 0; x < TILE; x++) {
+      const n = (rng() - 0.5) * 12;
+      const seam = y % 5 === 4 ? -20 : 0;
+      px(ox, oy, x, y, 158 + n + seam, 124 + n + seam, 74 + n + seam);
+    }
+  for (let i = 0; i < TILE; i++) {
+    px(ox, oy, i, 0, 92, 64, 36); px(ox, oy, i, 15, 92, 64, 36);
+    px(ox, oy, 0, i, 92, 64, 36); px(ox, oy, 15, i, 92, 64, 36);
+  }
+  for (const hx of [2, 11]) {
+    g.fillStyle = '#5c5c62';
+    g.fillRect(ox + hx, oy + 1, 3, 3);
+    g.fillStyle = '#9a9aa2';
+    g.fillRect(ox + hx, oy + 1, 3, 1);
+  }
+}
+// 箱子三面
+function drawChestFace(ti, face) {
+  const [ox, oy] = tileOrigin(ti);
+  const rng = mulberry32(403 + face);
+  for (let y = 0; y < TILE; y++)
+    for (let x = 0; x < TILE; x++) {
+      const n = (rng() - 0.5) * 10;
+      px(ox, oy, x, y, 156 + n, 116 + n, 64 + n);
+    }
+  for (let i = 0; i < TILE; i++) {
+    px(ox, oy, i, 0, 86, 58, 30); px(ox, oy, i, 15, 86, 58, 30);
+    px(ox, oy, 0, i, 86, 58, 30); px(ox, oy, 15, i, 86, 58, 30);
+  }
+  if (face !== 2) {
+    // 盖子接缝
+    for (let x = 1; x < 15; x++) {
+      px(ox, oy, x, 6, 96, 68, 38);
+      px(ox, oy, x, 7, 196, 162, 98);
+    }
+  }
+  if (face === 0) {
+    // 正面锁扣
+    g.fillStyle = '#5a5a60'; g.fillRect(ox + 7, oy + 7, 2, 4);
+    g.fillStyle = '#e0c24c'; g.fillRect(ox + 6, oy + 9, 4, 4);
+    g.fillStyle = '#8a6a1e'; g.fillRect(ox + 7, oy + 10, 2, 2);
+  }
+}
+drawChestFace(T.CHEST_FRONT, 0);
+drawChestFace(T.CHEST_SIDE, 1);
+drawChestFace(T.CHEST_TOP, 2);
+// 木桶侧面：竖木条 + 两道铁箍
+{
+  const [ox, oy] = tileOrigin(T.BARREL_SIDE);
+  const rng = mulberry32(406);
+  for (let x = 0; x < TILE; x++) {
+    const shade = (x % 4 === 0 ? -22 : 0) + (rng() - 0.5) * 10;
+    for (let y = 0; y < TILE; y++) {
+      const n = (rng() - 0.5) * 8;
+      px(ox, oy, x, y, 150 + shade + n, 112 + shade + n, 62 + shade + n);
+    }
+  }
+  for (const y of [2, 3, 12, 13]) {
+    for (let x = 0; x < TILE; x++) px(ox, oy, x, y, y % 2 ? 86 : 116, y % 2 ? 86 : 116, y % 2 ? 92 : 122);
+  }
+  for (let i = 0; i < TILE; i++) {
+    px(ox, oy, i, 0, 86, 58, 30); px(ox, oy, i, 15, 86, 58, 30);
+    px(ox, oy, 0, i, 86, 58, 30); px(ox, oy, 15, i, 86, 58, 30);
+  }
+}
+// 木桶顶：圆形桶盖
+{
+  const [ox, oy] = tileOrigin(T.BARREL_TOP);
+  const rng = mulberry32(407);
+  for (let y = 0; y < TILE; y++)
+    for (let x = 0; x < TILE; x++) {
+      const n = (rng() - 0.5) * 10;
+      const d = Math.max(Math.abs(x - 7.5), Math.abs(y - 7.5));
+      if (d > 6.5) px(ox, oy, x, y, 96, 68, 38);
+      else if (d > 5.2) px(ox, oy, x, y, 64 + n, 64 + n, 68 + n);
+      else px(ox, oy, x, y, 172 + n - (d > 2 && d < 3 ? 20 : 0), 138 + n - (d > 2 && d < 3 ? 20 : 0), 82 + n - (d > 2 && d < 3 ? 20 : 0));
+    }
+}
+// 告示牌：空白木板 + 边框（文字由 3D 文本层渲染）
+{
+  const [ox, oy] = tileOrigin(T.SIGN);
+  const rng = mulberry32(408);
+  for (let y = 0; y < TILE; y++)
+    for (let x = 0; x < TILE; x++) {
+      const n = (rng() - 0.5) * 10;
+      px(ox, oy, x, y, 172 + n, 138 + n, 84 + n);
+    }
+  for (let i = 0; i < TILE; i++) {
+    px(ox, oy, i, 0, 104, 74, 42); px(ox, oy, i, 15, 104, 74, 42);
+    px(ox, oy, 0, i, 104, 74, 42); px(ox, oy, 15, i, 104, 74, 42);
+    px(ox, oy, i, 1, 202, 170, 108); px(ox, oy, 1, i, 202, 170, 108);
+  }
+}
+// 书架侧面：木框 + 两排彩色书脊
+{
+  const [ox, oy] = tileOrigin(T.BOOKSHELF);
+  const rng = mulberry32(409);
+  for (let y = 0; y < TILE; y++)
+    for (let x = 0; x < TILE; x++) {
+      const n = (rng() - 0.5) * 10;
+      px(ox, oy, x, y, 158 + n, 124 + n, 74 + n);
+    }
+  // 上下木板
+  for (let x = 0; x < TILE; x++) {
+    for (const y of [0, 1, 7, 8, 14, 15]) px(ox, oy, x, y, 118, 86, 50);
+  }
+  // 两排书
+  const cols = ['#b04a3a', '#3f6fb0', '#4a9a4a', '#c9a23a', '#8a5aa8', '#c96a3a'];
+  for (const row of [0, 1]) {
+    const y0 = row ? 8 : 1;
+    let x = 2;
+    while (x < 14) {
+      const w = 1 + ((rng() * 2) | 0);
+      const col = cols[(rng() * cols.length) | 0];
+      for (let dx = 0; dx < w && x + dx < 14; dx++)
+        for (let y = y0 + 1; y < y0 + 6; y++) {
+          g.fillStyle = col;
+          g.fillRect(ox + x + dx, oy + y, 1, 1);
+        }
+      x += w + (rng() < 0.3 ? 1 : 0);
+    }
+  }
+}
+
 /** 导出图集画布（HUD 缩略图用） */
 export const atlasCanvas = atlas;
 
@@ -652,6 +812,27 @@ export const BLOCKS = [
   { name: '虞美人',   solid: false, transparent: true,  tiles: { top: T.FLOWER_RED, side: T.FLOWER_RED, bottom: T.FLOWER_RED }, hard: 0.02, cross: true, crossHeight: 0.75 },
   { name: '火把',     solid: false, transparent: true,  tiles: { top: T.TORCH, side: T.TORCH, bottom: T.TORCH }, hard: 0.1, cross: true, crossHeight: 0.7, light: 14 },
   { name: '石砖',     solid: true,  transparent: false, tiles: { top: T.STONE_BRICKS, side: T.STONE_BRICKS, bottom: T.STONE_BRICKS }, hard: 3.5, mat: 'stone', minTier: 1 },
+  // 橡木建筑系列：partial=true 表示非整方块（渲染进不透明批次，但不遮挡邻面）
+  { name: '橡木台阶', solid: true, transparent: true, partial: true, shape: 'slab',
+    tiles: { top: T.PLANKS, side: T.PLANKS, bottom: T.PLANKS }, hard: 2, mat: 'wood' },
+  { name: '橡木楼梯', solid: true, transparent: true, partial: true, shape: 'stairs',
+    tiles: { top: T.PLANKS, side: T.PLANKS, bottom: T.PLANKS }, hard: 2, mat: 'wood' },
+  { name: '橡木栅栏', solid: true, transparent: true, partial: true, shape: 'fence',
+    tiles: { top: T.PLANKS, side: T.PLANKS, bottom: T.PLANKS }, hard: 2, mat: 'wood' },
+  { name: '橡木栅栏门', solid: true, transparent: true, partial: true, shape: 'fenceGate',
+    tiles: { top: T.PLANKS, side: T.PLANKS, bottom: T.PLANKS }, hard: 2, mat: 'wood' },
+  { name: '橡木门',   solid: true, transparent: true, partial: true, shape: 'door',
+    tiles: { top: T.DOOR, side: T.DOOR, bottom: T.DOOR }, hard: 2, mat: 'wood' },
+  { name: '橡木活板门', solid: true, transparent: true, partial: true, shape: 'trapdoor',
+    tiles: { top: T.TRAPDOOR, side: T.TRAPDOOR, bottom: T.TRAPDOOR }, hard: 2, mat: 'wood' },
+  { name: '箱子',     solid: true, transparent: true, partial: true, shape: 'chest',
+    tiles: { top: T.CHEST_TOP, side: T.CHEST_SIDE, front: T.CHEST_FRONT, bottom: T.CHEST_TOP }, hard: 2.5, mat: 'wood' },
+  { name: '木桶',     solid: true, transparent: true, partial: true, shape: 'barrel',
+    tiles: { top: T.BARREL_TOP, side: T.BARREL_SIDE, bottom: T.BARREL_TOP }, hard: 2.5, mat: 'wood' },
+  { name: '告示牌',   solid: false, transparent: true, partial: true, shape: 'sign',
+    tiles: { top: T.PLANKS, side: T.SIGN, bottom: T.PLANKS, board: T.SIGN, post: T.PLANKS }, hard: 1, mat: 'wood' },
+  { name: '书架',     solid: true, transparent: false,
+    tiles: { top: T.PLANKS, side: T.BOOKSHELF, bottom: T.PLANKS }, hard: 2.5, mat: 'wood' },
 ];
 
 // ---------- 光照属性表 ----------
@@ -681,6 +862,7 @@ export const ITEM = {
   WOOD_SWORD: 129, STONE_SWORD: 130, IRON_SWORD: 131, DIAMOND_SWORD: 132,
   WOOD_HOE: 133, STONE_HOE: 134, IRON_HOE: 135, DIAMOND_HOE: 136,
   BONE: 137, BONE_MEAL: 138,
+  LEATHER: 139, BOOK: 140, BOAT: 141, BOWL: 142,
 };
 
 export const ITEMS = {
@@ -721,6 +903,10 @@ export const ITEMS = {
   [ITEM.DIAMOND_HOE]: { name: '钻石锄', tool: 'hoe', tier: 4 },
   [ITEM.BONE]: { name: '骨头' },
   [ITEM.BONE_MEAL]: { name: '骨粉' },
+  [ITEM.LEATHER]: { name: '皮革' },
+  [ITEM.BOOK]: { name: '书' },
+  [ITEM.BOAT]: { name: '橡木船' },
+  [ITEM.BOWL]: { name: '木碗' },
 };
 
 /** 工具耐久上限（按材质等级：木 / 石 / 铁 / 钻石） */
@@ -814,6 +1000,27 @@ export function getItemIcon(id) {
       [5, 10], [6, 10], [7, 10], [8, 10], [9, 10],
       [6, 9], [7, 9], [8, 9]]) F(x, y, 1, 1, '#f2f2ec');
     F(7, 8, 1, 1, '#ffffff');
+  } else if (id === ITEM.LEATHER) {
+    // 皮革：不规则的浅棕色皮片
+    F(3, 4, 10, 9, '#b98246'); F(4, 3, 8, 11, '#c99454');
+    F(4, 4, 8, 2, '#d8a869'); F(5, 9, 3, 2, '#9c6a34'); F(10, 6, 2, 2, '#9c6a34');
+    F(4, 12, 8, 1, '#8f6030');
+  } else if (id === ITEM.BOOK) {
+    // 书：棕红色封面 + 浅色书页
+    F(3, 2, 10, 12, '#8a3f2e'); F(4, 3, 8, 10, '#b0523c');
+    F(5, 3, 2, 10, '#e8d8b0'); F(11, 3, 1, 10, '#c9b88e');
+    F(7, 5, 4, 1, '#f2e6c8'); F(7, 8, 4, 1, '#f2e6c8');
+  } else if (id === ITEM.BOAT) {
+    // 船：U 形木船 + 内部深色
+    F(2, 5, 12, 3, '#8a5f2c'); F(2, 5, 12, 1, '#b08448');
+    F(2, 8, 2, 4, '#8a5f2c'); F(12, 8, 2, 4, '#8a5f2c');
+    F(3, 9, 10, 2, '#6a4620'); F(4, 8, 8, 1, '#5a3a1a');
+    F(4, 12, 8, 1, '#a0743c');
+  } else if (id === ITEM.BOWL) {
+    // 木碗：半圆形碗体 + 碗口
+    F(3, 7, 10, 2, '#b08448'); F(4, 9, 8, 2, '#9a6f3a');
+    F(5, 11, 6, 2, '#855d2e'); F(6, 13, 4, 1, '#6e4a22');
+    F(4, 7, 8, 1, '#c9a060'); F(5, 8, 6, 1, '#5a3a1a');
   } else {
     // 肉类（生 / 熟）
     const palettes = {

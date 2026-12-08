@@ -8,6 +8,8 @@ import { BLOCK, BLOCKS, ITEM, matOpaque, matTrans, lightUniforms, makeCrackTextu
 import { Clouds } from './clouds.js';
 import { Inventory } from './inventory.js';
 import { InventoryUI, thumbURL, nameOf } from './ui.js';
+import { ContainerUI } from './container.js';
+import { Boats } from './boats.js';
 import { Drops } from './drops.js';
 import { Mobs } from './mobs.js';
 import { loadSave, writeSave, clearSave } from './save.js';
@@ -72,6 +74,9 @@ else seed = (Math.random() * 1e6) | 0;               // 全新随机
 
 const world = new World(scene, seed, RENDER_DIST);
 if (save && save.edits) world.loadEdits(save.edits);
+if (save && save.meta) world.loadMeta(save.meta);
+if (save && save.containers) world.loadContainers(save.containers);
+if (save && save.signs) world.loadSigns(save.signs);
 if (save && save.persistentLeaves) world.loadPersistentLeaves(save.persistentLeaves);
 if (save && save.settings) Object.assign(settings, save.settings); // 读档恢复设置（须在生物初始生成前）
 // 初始区块直接按读档设置构建光照，避免进游戏后整片网格重刷
@@ -195,6 +200,8 @@ scene.add(crackMesh);
 // ---------- 掉落物 / 物品栏 ----------
 const drops = new Drops(scene, world);
 const inventory = new Inventory(36);
+const boats = new Boats(scene, world, (id, x, y, z, n) => drops.spawn(id, x, y, z, n));
+if (save && save.boats) boats.load(save.boats);
 // 读档：恢复物品栏
 if (save && Array.isArray(save.inventory)) {
   for (let i = 0; i < inventory.slots.length && i < save.inventory.length; i++) {
@@ -212,7 +219,11 @@ const invUI = new InventoryUI(inventory, {
   onClose: () => closeInventory(),
   onLeftover: (id, count) => drops.spawn(id, player.pos.x, player.pos.y + 1.2, player.pos.z, count),
 });
-inventory.onChange = () => { invUI.refresh(); updateHotbar(); };
+const containerUI = new ContainerUI(inventory, {
+  onClose: () => closeContainer(),
+  onLeftover: (id, count) => drops.spawn(id, player.pos.x, player.pos.y + 1.2, player.pos.z, count),
+});
+inventory.onChange = () => { invUI.refresh(); containerUI.refresh(); updateHotbar(); };
 player.inventory = inventory;
 /** 骨粉：催熟树苗/作物，或让草地长出花草 */
 function applyBoneMeal(t) {
@@ -238,16 +249,119 @@ function applyBoneMeal(t) {
   inventory.emitChange();
   return true;
 }
+/** 开关门：上下两格同步状态 */
+function toggleDoor(t) {
+  const { x, y, z } = t;
+  let meta = world.getMeta(x, y, z);
+  const upper = !!(meta & 8);
+  meta ^= 4;
+  world.setMeta(x, y, z, meta);
+  const oy = y + (upper ? -1 : 1);
+  if (world.getBlock(x, oy, z) === BLOCK.OAK_DOOR) {
+    world.setMeta(x, oy, z, upper ? (meta & ~8) : (meta | 8));
+  }
+}
+
 player.onUse = (t) => {
   const held = inventory.slots[player.slotIndex];
   if (held && held.id === ITEM.BONE_MEAL && applyBoneMeal(t)) return true;
-  if (t && t.id === BLOCK.CRAFTING_TABLE) {
+  if (!t) return false;
+  if (t.id === BLOCK.CRAFTING_TABLE) {
     openCraftingTable();
+    return true;
+  }
+  if (t.id === BLOCK.OAK_DOOR) { toggleDoor(t); return true; }
+  if (t.id === BLOCK.OAK_TRAPDOOR || t.id === BLOCK.OAK_FENCE_GATE) {
+    world.setMeta(t.x, t.y, t.z, world.getMeta(t.x, t.y, t.z) ^ 4);
+    return true;
+  }
+  if (t.id === BLOCK.SIGN) {
+    openSign(t);
+    return true;
+  }
+  if (t.id === BLOCK.CHEST || t.id === BLOCK.BARREL) {
+    openContainer(t);
     return true;
   }
   return false;
 };
+player.onPlaced = (x, y, z, id) => {
+  if (id === BLOCK.SIGN) openSign({ x, y, z });
+};
+
+// ---------- 船：右键上/下船与放置，左键收起 ----------
+const _boatLook = new THREE.Vector3();
+player.onRightClick = (t) => {
+  if (player.vehicle) { boats.dismount(player); return true; }
+  if (boats.mountCooldown > 0) return false;
+  const b = boats.raycast(camera, 5);
+  if (b) return boats.mount(b, player);
+
+  const held = inventory.slots[player.slotIndex];
+  if (!held || held.id !== ITEM.BOAT) return false;
+  // 先沿视线寻找水面（水方块上方为空），避免深海够不到海底
+  let waterX = null, waterY = 0, waterZ = 0;
+  camera.getWorldDirection(_boatLook);
+  const o = camera.position;
+  for (let d = 0.4; d <= 5; d += 0.15) {
+    const wx = Math.floor(o.x + _boatLook.x * d);
+    const wy = Math.floor(o.y + _boatLook.y * d);
+    const wz = Math.floor(o.z + _boatLook.z * d);
+    const id = world.getBlock(wx, wy, wz);
+    if (id === BLOCK.WATER) {
+      if (world.getBlock(wx, wy + 1, wz) === BLOCK.AIR) {
+        waterX = wx; waterY = wy; waterZ = wz;
+        break;
+      }
+    } else if (id !== BLOCK.AIR) {
+      break;
+    }
+  }
+  if (waterX === null) {
+    // 目标方块上方是水（浅水区）
+    if (!t) return false;
+    if (world.getBlock(t.x, t.y + 1, t.z) !== BLOCK.WATER) return false;
+    waterX = t.x; waterY = t.y + 1; waterZ = t.z;
+  }
+  // 找到这一列的水面
+  let wy = waterY;
+  while (wy < HEIGHT - 1 && world.getBlock(waterX, wy, waterZ) === BLOCK.WATER) wy++;
+  if (world.getBlock(waterX, wy, waterZ) !== BLOCK.AIR) return false;
+  boats.place(waterX + 0.5, wy, waterZ + 0.5, player.yaw);
+  held.count--;
+  if (held.count <= 0) inventory.slots[player.slotIndex] = null;
+  inventory.emitChange();
+  return true;
+};
+player.onLeftClick = () => {
+  if (player.vehicle) return false;
+  const b = boats.raycast(camera, 5);
+  return b ? boats.breakBoat(b) : false;
+};
+player.onVehicleTick = (dt) => boats.updateRidden(dt, player);
 player.onBreak = (x, y, z, id, harvest) => {
+  // 门：上下两格一起移除，只掉一扇门
+  if (id === BLOCK.OAK_DOOR) {
+    if (world.getBlock(x, y - 1, z) === BLOCK.OAK_DOOR) world.setBlock(x, y - 1, z, BLOCK.AIR);
+    if (world.getBlock(x, y + 1, z) === BLOCK.OAK_DOOR) world.setBlock(x, y + 1, z, BLOCK.AIR);
+    drops.spawn(BLOCK.OAK_DOOR, x + 0.5, y + 0.3, z + 0.5, 1);
+    return;
+  }
+  // 箱子/木桶：先把内容物撒出来，再走正常掉落
+  if (id === BLOCK.CHEST || id === BLOCK.BARREL) {
+    const arr = world.takeContainer(x, y, z);
+    if (arr) {
+      for (const s of arr) {
+        if (!s || s.count <= 0) continue;
+        drops.spawn(s.id, x + 0.5, y + 0.5, z + 0.5, s.count);
+      }
+    }
+  }
+  // 告示牌：移除文字与 3D 文字牌
+  if (id === BLOCK.SIGN) {
+    world.takeSign(x, y, z);
+    removeSignMesh(x, y, z);
+  }
   // 树叶：几率掉树苗
   if (id === BLOCK.LEAVES) {
     if (Math.random() < 0.12) drops.spawn(BLOCK.SAPLING, x + 0.5, y + 0.3, z + 0.5, 1);
@@ -520,7 +634,7 @@ function updateUnderwaterFrame() {
 /** 存档用物品栏快照：把合成栏 / 光标上的物品并入空位，避免开着物品栏刷新时丢物品 */
 function inventorySnapshot() {
   const snap = inventory.slots.map(s => s ? itemStack(s.id, s.count, s.dur) : null);
-  for (const s of [...invUI.craft, invUI.held]) {
+  for (const s of [...invUI.craft, invUI.held, containerUI.held]) {
     if (!s || s.count <= 0) continue;
     const limit = maxStackSize(s.id);
     let n = s.count;
@@ -556,6 +670,10 @@ function saveGame() {
     inventory: inventorySnapshot(),
     settings,
     edits: world.serializeEdits(),
+    meta: world.serializeMeta(),
+    containers: world.serializeContainers(),
+    signs: world.serializeSigns(),
+    boats: boats.serialize(),
     persistentLeaves: world.serializePersistentLeaves(),
   });
 }
@@ -668,6 +786,7 @@ player.onDamaged = hurtFlash;
 // 死亡：掉落全部物品 → 重生
 const deathEl = document.getElementById('deathMsg');
 player.onDeath = () => {
+  if (player.vehicle) boats.dismount(player);
   for (const s of inventory.slots) {
     if (s) drops.spawn(s.id, player.pos.x, player.pos.y + 1, player.pos.z, s.count);
   }
@@ -741,6 +860,144 @@ function closeInventory() {
     } catch (e) { /* 指针锁定失败时仍可自由光标游玩 */ }
   }
 }
+function openContainer(t) {
+  const arr = world.getContainer(t.x, t.y, t.z, true);
+  gameState = 'container';
+  player.enabled = false;
+  player.clearInput();
+  uiRoot.classList.add('hidden');
+  if (document.pointerLockElement) document.exitPointerLock();
+  containerUI.open(arr, BLOCKS[t.id].name);
+}
+function closeContainer() {
+  containerUI.close();
+  gameState = 'playing';
+  player.enabled = true;
+  overlay.classList.add('hidden');
+  uiRoot.classList.remove('hidden');
+  if (!fallback) {
+    try {
+      const r = canvas.requestPointerLock();
+      if (r && typeof r.catch === 'function') r.catch(() => {});
+    } catch (e) { /* ignore */ }
+  }
+}
+
+// ---------- 告示牌：文字编辑 + 3D 文字牌 ----------
+const signScreen = document.getElementById('signScreen');
+const signInputs = [0, 1, 2, 3].map(i => document.getElementById('signL' + i));
+let signTarget = null;
+const signMeshes = new Map(); // "x,y,z" -> { group, material, geometry }
+const signGroup = new THREE.Group();
+signGroup.renderOrder = 2;
+scene.add(signGroup);
+
+/** 把四行文字画到画布，生成告示牌贴图 */
+function makeSignTexture(text) {
+  const cv = document.createElement('canvas');
+  cv.width = 256; cv.height = 128;
+  const ctx = cv.getContext('2d');
+  ctx.clearRect(0, 0, 256, 128);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const lines = text.split('\n').slice(0, 4);
+  lines.forEach((line, i) => {
+    if (!line) return;
+    let size = 25;
+    ctx.font = `bold ${size}px "Microsoft YaHei", Consolas, monospace`;
+    const w = ctx.measureText(line).width;
+    if (w > 238) {
+      size = Math.max(11, Math.floor(size * 238 / w));
+      ctx.font = `bold ${size}px "Microsoft YaHei", Consolas, monospace`;
+    }
+    ctx.fillStyle = 'rgba(35, 23, 9, 0.92)';
+    ctx.fillText(line, 128, 20 + i * 30);
+  });
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = false;
+  return tex;
+}
+
+function removeSignMesh(x, y, z) {
+  const k = x + ',' + y + ',' + z;
+  const e = signMeshes.get(k);
+  if (!e) return;
+  signGroup.remove(e.group);
+  if (e.material.map) e.material.map.dispose();
+  e.material.dispose();
+  e.geometry.dispose();
+  signMeshes.delete(k);
+}
+
+function refreshSignMesh(x, y, z) {
+  removeSignMesh(x, y, z);
+  if (world.getBlock(x, y, z) !== BLOCK.SIGN) return;
+  const text = world.getSign(x, y, z);
+  if (!text) return;
+  const tex = makeSignTexture(text);
+  const geo = new THREE.PlaneGeometry(0.82, 0.41);
+  const mat = new THREE.MeshBasicMaterial({
+    map: tex, transparent: true, depthWrite: false, side: THREE.FrontSide,
+  });
+  const g = new THREE.Group();
+  const front = new THREE.Mesh(geo, mat);
+  front.position.set(0, 0, -0.07);
+  front.rotation.y = Math.PI;
+  const back = new THREE.Mesh(geo, mat);
+  back.position.set(0, 0, 0.07);
+  g.add(front, back);
+  g.position.set(x + 0.5, y + 0.6875, z + 0.5);
+  g.rotation.y = -(world.getMeta(x, y, z) & 3) * Math.PI / 2;
+  signGroup.add(g);
+  signMeshes.set(x + ',' + y + ',' + z, { group: g, material: mat, geometry: geo });
+}
+
+function openSign(t) {
+  if (!t) return;
+  signTarget = { x: t.x, y: t.y, z: t.z };
+  const lines = (world.getSign(t.x, t.y, t.z) || '').split('\n');
+  signInputs.forEach((inp, i) => { inp.value = lines[i] || ''; });
+  gameState = 'sign';
+  player.enabled = false;
+  player.clearInput();
+  uiRoot.classList.add('hidden');
+  if (document.pointerLockElement) document.exitPointerLock();
+  signScreen.classList.remove('hidden');
+  setTimeout(() => { signInputs[0].focus(); signInputs[0].select(); }, 30);
+}
+
+function closeSign(commit) {
+  if (signTarget) {
+    if (commit) {
+      const text = signInputs.map(inp => inp.value.trim()).join('\n').replace(/\n+$/, '');
+      world.setSign(signTarget.x, signTarget.y, signTarget.z, text);
+      refreshSignMesh(signTarget.x, signTarget.y, signTarget.z);
+    }
+    signTarget = null;
+  }
+  signScreen.classList.add('hidden');
+  gameState = 'playing';
+  player.enabled = true;
+  uiRoot.classList.remove('hidden');
+  if (!fallback) {
+    try {
+      const r = canvas.requestPointerLock();
+      if (r && typeof r.catch === 'function') r.catch(() => {});
+    } catch (e) { /* ignore */ }
+  }
+}
+
+for (const inp of signInputs) {
+  inp.addEventListener('keydown', (e) => {
+    if (e.code === 'Enter') { e.preventDefault(); e.stopPropagation(); closeSign(true); }
+    else if (e.code === 'Escape') { e.preventDefault(); e.stopPropagation(); closeSign(false); }
+  });
+}
+document.getElementById('signDone').addEventListener('click', () => closeSign(true));
+document.getElementById('signCancel').addEventListener('click', () => closeSign(false));
 
 overlay.addEventListener('click', () => canvas.requestPointerLock());
 document.addEventListener('pointerlockchange', () => {
@@ -1026,12 +1283,18 @@ window.addEventListener('keydown', (e) => {
   if (tag === 'INPUT' || tag === 'TEXTAREA' || (e.target && e.target.isContentEditable)) {
     if (e.code !== 'Escape' || e.target.value) return;
   }
+  if (gameState === 'sign') {
+    if (e.code === 'Escape') closeSign(false);
+    return;
+  }
   if (e.code === 'KeyE') {
     if (gameState === 'playing') { openInventory(); return; }
     if (gameState === 'inventory') { closeInventory(); return; }
+    if (gameState === 'container') { closeContainer(); return; }
   }
   if (e.code === 'Escape') {
-    if (gameState === 'inventory') closeInventory();
+    if (gameState === 'container') closeContainer();
+    else if (gameState === 'inventory') closeInventory();
     else if (gameState === 'paused') closeMenu();
     else if (gameState === 'playing' && !document.pointerLockElement) openMenu();
     // 指针锁定中的 Esc 由浏览器消费：退出锁定后经 pointerlockchange 打开菜单
@@ -1084,6 +1347,7 @@ function loop(now) {
   updateUnderwaterFrame();
   if (active) {
     drops.update(dt, player, inventory);
+    boats.update(dt);
     mobs.update(dt, player, worldLight < 0.5, worldLight);
   }
 
@@ -1136,13 +1400,21 @@ function loop(now) {
       `模式 ${player.fly ? '飞行' : '行走'}${fallback ? ' · 自由光标' : ''} | 手持 ${held ? nameOf(held.id) : '空手'} | 生物 ${mobs.count}`;
   }
 }
+
+// 读档后恢复已有告示牌的 3D 文字
+for (const k of world.signs.keys()) {
+  const [sx, sy, sz] = k.split(',').map(Number);
+  refreshSignMesh(sx, sy, sz);
+}
+
 requestAnimationFrame(loop);
 
 // 调试钩子：?debug=1 时暴露内部对象，便于在控制台/自动化中检查游戏状态
 if (qs.get('debug')) {
   window.MC = {
     player, world, scene, camera, renderer, BLOCKS, matOpaque, matTrans, lightUniforms, clouds,
-    inventory, drops, invUI,
+    inventory, drops, invUI, containerUI,
+    signGroup, boats,
     getLight(x, y, z) { return { sky: world.getSkyLight(x, y, z), block: world.getBlockLight(x, y, z) }; },
     get timeOfDay() { return timeOfDay; },
     setTime(t) { timeOfDay = ((t % 1) + 1) % 1; },
@@ -1153,6 +1425,11 @@ if (qs.get('debug')) {
     pause() { openMenu(); },
     openInventory,
     openCraftingTable,
+    openContainer,
+    closeContainer,
+    openSign,
+    closeSign,
+    refreshSignMesh,
     mobs,
     setHp(n) { player.hp = Math.max(0, Math.min(20, n)); drawHearts(); },
     pumpWater() { processWaterQueue(Infinity); },

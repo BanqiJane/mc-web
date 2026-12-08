@@ -35,6 +35,21 @@ export const RECIPES = [
   { name: '火把',     cats: ['建筑'], pattern: ['C', 'S'], key: { C: ITEM.COAL, S: ITEM.STICK }, out: [BLOCK.TORCH, 4] },
   { name: '红石灯',   cats: ['建筑'], pattern: [' G ', 'GCG', ' G '], key: { G: BLOCK.GLASS, C: ITEM.COAL }, out: [BLOCK.LAMP_OFF, 1] },
 
+  // ---------- 橡木建筑 ----------
+  { name: '橡木台阶', cats: ['建筑'], pattern: ['XXX'], key: { X: BLOCK.PLANKS }, out: [BLOCK.OAK_SLAB, 6] },
+  { name: '橡木楼梯', cats: ['建筑'], pattern: ['X  ', 'XX ', 'XXX'], key: { X: BLOCK.PLANKS }, out: [BLOCK.OAK_STAIRS, 4] },
+  { name: '橡木栅栏', cats: ['建筑'], pattern: ['XSX', 'XSX'], key: { X: BLOCK.PLANKS, S: ITEM.STICK }, out: [BLOCK.OAK_FENCE, 3] },
+  { name: '橡木栅栏门', cats: ['建筑'], pattern: ['SXS', 'SXS'], key: { X: BLOCK.PLANKS, S: ITEM.STICK }, out: [BLOCK.OAK_FENCE_GATE, 1] },
+  { name: '橡木门',   cats: ['建筑'], pattern: ['XX', 'XX', 'XX'], key: { X: BLOCK.PLANKS }, out: [BLOCK.OAK_DOOR, 3] },
+  { name: '橡木活板门', cats: ['建筑'], pattern: ['XXX', 'XXX'], key: { X: BLOCK.PLANKS }, out: [BLOCK.OAK_TRAPDOOR, 2] },
+  { name: '箱子',     cats: ['建筑'], pattern: ['XXX', 'X X', 'XXX'], key: { X: BLOCK.PLANKS }, out: [BLOCK.CHEST, 1] },
+  { name: '木桶',     cats: ['建筑'], pattern: ['XSX', 'X X', 'XSX'], key: { X: BLOCK.PLANKS, S: BLOCK.OAK_SLAB }, out: [BLOCK.BARREL, 1] },
+  { name: '告示牌',   cats: ['建筑'], pattern: ['XXX', 'XXX', ' S '], key: { X: BLOCK.PLANKS, S: ITEM.STICK }, out: [BLOCK.SIGN, 3] },
+  { name: '书架',     cats: ['建筑'], pattern: ['XXX', 'BBB', 'XXX'], key: { X: BLOCK.PLANKS, B: ITEM.BOOK }, out: [BLOCK.BOOKSHELF, 1] },
+  { name: '木碗',     cats: ['材料'], pattern: ['X X', ' X '], key: { X: BLOCK.PLANKS }, out: [ITEM.BOWL, 4] },
+  { name: '书',       cats: ['材料'], shapeless: [[ITEM.LEATHER, 1], [BLOCK.PLANKS, 3]], out: [ITEM.BOOK, 1] },
+  { name: '橡木船',   cats: ['工具'], pattern: ['X X', 'XXX'], key: { X: BLOCK.PLANKS }, out: [ITEM.BOAT, 1] },
+
   // ---------- 食物 ----------
   { name: '面包',     cats: ['食物'], shapeless: [[ITEM.WHEAT, 3]], out: [ITEM.BREAD, 1] },
 

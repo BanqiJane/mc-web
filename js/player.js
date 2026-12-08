@@ -3,6 +3,7 @@
 // ============================================================
 import * as THREE from 'three';
 import { BLOCK, BLOCKS, ITEMS, ITEM } from './blocks.js';
+import { aabbBlocked, blockIntersectsAABB } from './shapes.js';
 
 const GRAVITY = 30;      // 重力加速度
 const JUMP_V = 8.5;      // 起跳初速度（≈1.2格）
@@ -19,6 +20,13 @@ const TOOL_SPEED = [1, 2, 4, 6, 8];
 const TOOL_FOR = { stone: 'pickaxe', wood: 'axe', dirt: 'shovel' };
 
 const _dir = new THREE.Vector3();
+
+/** 玩家水平朝向 → 0 北 / 1 东 / 2 南 / 3 西 */
+function facingFromYaw(yaw) {
+  const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
+  if (Math.abs(fx) > Math.abs(fz)) return fx > 0 ? 1 : 3;
+  return fz > 0 ? 2 : 0;
+}
 
 export class Player {
   constructor(camera, world, spawn) {
@@ -42,6 +50,11 @@ export class Player {
     this.inventory = null;   // 物品栏（放置时消耗）
     this.onBreak = null;     // 挖掘完成回调 (x, y, z, id)
     this.onUse = null;       // 右键使用方块回调 (target)，返回 true 表示已消费本次右键
+    this.onPlaced = null;    // 放置方块回调 (x, y, z, id, meta)
+    this.onRightClick = null; // 右键钩子（船等实体交互），返回 true 表示已消费
+    this.onLeftClick = null;  // 左键钩子（攻击实体），返回 true 表示已消费
+    this.onVehicleTick = null; // 骑乘更新钩子（船），返回 true 表示本帧由载具接管
+    this.vehicle = null;      // 当前骑乘的载具
     this.mining = null;      // 当前挖掘进度 { x, y, z, progress }
     this._lastPlace = -1e9;
     this._lastPunch = -1e9;
@@ -104,17 +117,12 @@ export class Player {
     this.mouseL = this.mouseR = false;
   }
 
-  /** 玩家碰撞盒是否与实体方块相交 */
+  /** 玩家碰撞盒是否与实体方块相交（支持台阶/楼梯/门等非整方块） */
   _collides() {
-    const p = this.pos, w = this.world;
-    const x0 = Math.floor(p.x - HALF_W), x1 = Math.floor(p.x + HALF_W);
-    const z0 = Math.floor(p.z - HALF_W), z1 = Math.floor(p.z + HALF_W);
-    const y0 = Math.floor(p.y), y1 = Math.floor(p.y + P_HEIGHT - 0.001);
-    for (let y = y0; y <= y1; y++)
-      for (let z = z0; z <= z1; z++)
-        for (let x = x0; x <= x1; x++)
-          if (BLOCKS[w.getBlock(x, y, z)].solid) return true;
-    return false;
+    const p = this.pos;
+    return aabbBlocked(this.world,
+      p.x - HALF_W, p.y, p.z - HALF_W,
+      p.x + HALF_W, p.y + P_HEIGHT, p.z + HALF_W);
   }
 
   /** DDA 体素射线检测：返回视线 5 格内第一个可交互方块及命中面法线 */
@@ -165,9 +173,21 @@ export class Player {
       }
     }
 
+    // 骑乘船：由载具接管移动
+    if (this.vehicle && this.onVehicleTick && this.onVehicleTick(dt)) {
+      this.mining = null;
+      return;
+    }
+
     // 攻击生物（优先于挖掘）
     let punching = false;
-    if (this.mouseL && this.mobs && now - this._lastPunch > 350) {
+    if (this.mouseL && this.onLeftClick && now - this._lastPunch > 350) {
+      if (this.onLeftClick()) {
+        this._lastPunch = now;
+        punching = true;
+      }
+    }
+    if (this.mouseL && !punching && this.mobs && now - this._lastPunch > 350) {
       this.camera.getWorldDirection(_dir);
       const hit = this.mobs.raycast(this.camera.position, _dir, REACH);
       if (hit) {
@@ -310,6 +330,7 @@ export class Player {
     const item = this.inventory.slots[this.slotIndex];
     // 右键交互方块（工作台等）；Shift+右键保留放置行为
     const sneak = !!(this.keys.ShiftLeft || this.keys.ShiftRight);
+    if (!sneak && this.onRightClick && this.onRightClick(t)) return true;
     if (t && !sneak && this.onUse && this.onUse(t)) return true;
     // 空手右键：切换红石灯
     if (!item) {
@@ -377,11 +398,53 @@ export class Player {
     if (!bdef) return false;
     if (!t) return false;
     const bx = t.x + t.face[0], by = t.y + t.face[1], bz = t.z + t.face[2];
+    const yawDir = facingFromYaw(this.yaw);
+    const towardPlayer = (yawDir + 2) & 3;
+
+    // 门：一次放置上下两格，朝向玩家
+    if (item.id === BLOCK.OAK_DOOR) {
+      if (by < 0 || by + 1 >= 64) return false;
+      if (this.world.getBlock(bx, by, bz) !== BLOCK.AIR) return false;
+      if (this.world.getBlock(bx, by + 1, bz) !== BLOCK.AIR) return false;
+      if (!BLOCKS[this.world.getBlock(bx, by - 1, bz)].solid) return false;
+      if (this._intersectsPlayer(bx, by, bz, item.id, towardPlayer)) return false;
+      if (this._intersectsPlayer(bx, by + 1, bz, item.id, towardPlayer | 8)) return false;
+      this.world.setBlock(bx, by, bz, item.id, false, towardPlayer);
+      this.world.setBlock(bx, by + 1, bz, item.id, false, towardPlayer | 8);
+      if (this.onPlaced) this.onPlaced(bx, by, bz, item.id, towardPlayer);
+      item.count--;
+      if (item.count <= 0) this.inventory.slots[this.slotIndex] = null;
+      this.inventory.emitChange();
+      return true;
+    }
+
+    // 其他方块的初始状态（朝向 / 上下半格）
+    let bmeta = 0;
+    switch (item.id) {
+      case BLOCK.OAK_STAIRS:
+      case BLOCK.OAK_FENCE_GATE:
+        bmeta = yawDir;
+        break;
+      case BLOCK.OAK_TRAPDOOR:
+        bmeta = yawDir | (t.face[1] < 0 ? 8 : 0);
+        break;
+      case BLOCK.OAK_SLAB:
+        bmeta = t.face[1] < 0 ? 8 : 0; // 贴天花板放置 → 上半台阶
+        break;
+      case BLOCK.CHEST:
+      case BLOCK.BARREL:
+      case BLOCK.SIGN:
+        bmeta = towardPlayer; // 正面朝向玩家
+        break;
+    }
+    if (item.id === BLOCK.SIGN && !BLOCKS[this.world.getBlock(bx, by - 1, bz)].solid) return false;
+
     const cur = this.world.getBlock(bx, by, bz);
     if (cur !== BLOCK.AIR && cur !== BLOCK.WATER) return false;
-    if (bdef.solid && this._intersectsPlayer(bx, by, bz)) return false;
+    if (bdef.solid && this._intersectsPlayer(bx, by, bz, item.id, bmeta)) return false;
     // 玩家放置的树叶不参与自然凋零（原版 persistent 行为）
-    this.world.setBlock(bx, by, bz, item.id, item.id === BLOCK.LEAVES);
+    this.world.setBlock(bx, by, bz, item.id, item.id === BLOCK.LEAVES, bmeta);
+    if (this.onPlaced) this.onPlaced(bx, by, bz, item.id, bmeta);
     item.count--;
     if (item.count <= 0) this.inventory.slots[this.slotIndex] = null;
     this.inventory.emitChange();
@@ -421,10 +484,16 @@ export class Player {
     this.inventory.emitChange();
   }
 
-  _intersectsPlayer(bx, by, bz) {
+  _intersectsPlayer(bx, by, bz, id = null, meta = 0) {
     const p = this.pos;
-    return bx + 1 > p.x - HALF_W && bx < p.x + HALF_W &&
-      by + 1 > p.y && by < p.y + P_HEIGHT &&
-      bz + 1 > p.z - HALF_W && bz < p.z + HALF_W;
+    const minX = p.x - HALF_W, maxX = p.x + HALF_W;
+    const minY = p.y, maxY = p.y + P_HEIGHT;
+    const minZ = p.z - HALF_W, maxZ = p.z + HALF_W;
+    if (id !== null) {
+      return blockIntersectsAABB(id, meta, this.world, bx, by, bz, minX, minY, minZ, maxX, maxY, maxZ);
+    }
+    return bx + 1 > minX && bx < maxX &&
+      by + 1 > minY && by < maxY &&
+      bz + 1 > minZ && bz < maxZ;
   }
 }

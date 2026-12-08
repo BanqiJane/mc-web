@@ -6,6 +6,7 @@ import {
   BLOCK, BLOCKS, matChunkOpaque, matChunkTrans, TILE_UV,
   LIGHT_OPACITY, LIGHT_EMIT,
 } from './blocks.js';
+import { getShapeBoxes, FACING_DIRS } from './shapes.js';
 import { fbm2D, hash2, hash3, fbm3D } from './noise.js';
 
 export const CHUNK = 16;   // 区块边长（方块数）
@@ -91,6 +92,9 @@ export class World {
     this.renderDist = renderDist;
     this.chunks = new Map();
     this.edits = new Map(); // 玩家改动（存档用）："cx,cz" -> Map("lx,ly,lz" -> id)
+    this.meta = new Map();  // 方块朝向/开关状态："x,y,z" -> 0..15
+    this.containers = new Map(); // 箱子/木桶内容："x,y,z" -> 27 格物品数组
+    this.signs = new Map();      // 告示牌文字："x,y,z" -> "第一行\n第二行…"
     this.persistentLeaves = new Set(); // 玩家放置的树叶坐标：不参与自然凋零
     this.smoothLighting = true;        // 平滑光照（逐顶点插值 + AO）
     this.lightDirty = new Set();       // 待重新传播光照的区块
@@ -659,6 +663,115 @@ export class World {
     }
   }
 
+  // ---------- 方块状态（朝向 / 门开关 / 上下半格） ----------
+  getMeta(wx, wy, wz) {
+    return this.meta.get(wx + ',' + wy + ',' + wz) || 0;
+  }
+
+  setMeta(wx, wy, wz, meta) {
+    const k = wx + ',' + wy + ',' + wz;
+    if (meta) this.meta.set(k, meta & 15);
+    else this.meta.delete(k);
+    this.markMeshDirty(wx >> 4, wz >> 4);
+  }
+
+  serializeMeta() {
+    const out = {};
+    for (const [k, v] of this.meta) {
+      const p = k.split(',');
+      const ck = (p[0] >> 4) + '|' + (p[2] >> 4);
+      if (!out[ck]) out[ck] = {};
+      out[ck][(p[0] & 15) + ',' + p[1] + ',' + (p[2] & 15)] = v;
+    }
+    return out;
+  }
+
+  loadMeta(obj) {
+    this.meta = new Map();
+    for (const ck in obj || {}) {
+      const p = ck.split('|');
+      const bx = (+p[0]) * CHUNK, bz = (+p[1]) * CHUNK;
+      for (const k in obj[ck]) {
+        const q = k.split(',');
+        this.meta.set((bx + (+q[0])) + ',' + (+q[1]) + ',' + (bz + (+q[2])), obj[ck][k]);
+      }
+    }
+  }
+
+  // ---------- 容器（箱子 / 木桶） ----------
+  getContainer(wx, wy, wz, create = true) {
+    const k = wx + ',' + wy + ',' + wz;
+    let arr = this.containers.get(k);
+    if (!arr && create) {
+      arr = new Array(27).fill(null);
+      this.containers.set(k, arr);
+    }
+    return arr || null;
+  }
+
+  takeContainer(wx, wy, wz) {
+    const k = wx + ',' + wy + ',' + wz;
+    const arr = this.containers.get(k) || null;
+    this.containers.delete(k);
+    return arr;
+  }
+
+  serializeContainers() {
+    const out = {};
+    for (const [k, arr] of this.containers) {
+      if (!arr || !arr.some(Boolean)) continue;
+      out[k] = arr.map(s => (s && s.count > 0 ? { id: s.id, count: s.count, ...(s.dur !== undefined ? { dur: s.dur } : {}) } : null));
+    }
+    return out;
+  }
+
+  loadContainers(obj) {
+    this.containers = new Map();
+    for (const k in obj || {}) {
+      const src = obj[k];
+      if (!Array.isArray(src)) continue;
+      const arr = new Array(27).fill(null);
+      for (let i = 0; i < 27 && i < src.length; i++) {
+        const s = src[i];
+        if (s && Number.isFinite(s.id) && s.count > 0) {
+          arr[i] = { id: s.id, count: s.count | 0, ...(Number.isFinite(s.dur) ? { dur: s.dur } : {}) };
+        }
+      }
+      if (arr.some(Boolean)) this.containers.set(k, arr);
+    }
+  }
+
+  // ---------- 告示牌文字 ----------
+  getSign(wx, wy, wz) {
+    return this.signs.get(wx + ',' + wy + ',' + wz) || '';
+  }
+
+  setSign(wx, wy, wz, text) {
+    const k = wx + ',' + wy + ',' + wz;
+    if (text) this.signs.set(k, text);
+    else this.signs.delete(k);
+  }
+
+  takeSign(wx, wy, wz) {
+    const k = wx + ',' + wy + ',' + wz;
+    const t = this.signs.get(k) || '';
+    this.signs.delete(k);
+    return t;
+  }
+
+  serializeSigns() {
+    const out = {};
+    for (const [k, v] of this.signs) if (v) out[k] = v;
+    return out;
+  }
+
+  loadSigns(obj) {
+    this.signs = new Map();
+    for (const k in obj || {}) {
+      if (typeof obj[k] === 'string' && obj[k]) this.signs.set(k, obj[k].slice(0, 80));
+    }
+  }
+
   /** 玩家放置的树叶不会自然凋零（原版 persistent 行为） */
   serializePersistentLeaves() {
     return [...this.persistentLeaves];
@@ -669,13 +782,17 @@ export class World {
   }
 
   /** persistent=true 仅对树叶有意义：标记为玩家放置，不参与凋零 */
-  setBlock(wx, wy, wz, id, persistent = false) {
+  setBlock(wx, wy, wz, id, persistent = false, meta) {
     if (wy < 0 || wy >= HEIGHT) return;
     const cx = wx >> 4, cz = wz >> 4;
     const c = this.ensureChunk(cx, cz);
     const i = (wy * CHUNK + (wz & 15)) * CHUNK + (wx & 15);
     const old = c.data[i];
     c.data[i] = id;
+    // 方块状态：显式传入则写入，否则清除旧状态（避免残留门/箱子朝向）
+    const mk = wx + ',' + wy + ',' + wz;
+    if (meta !== undefined) this.meta.set(mk, meta & 15);
+    else this.meta.delete(mk);
     // 玩家放置的树叶标记为 persistent；被破坏/替换时清除标记
     const leafKey = wx + ',' + wy + ',' + wz;
     if (old === BLOCK.LEAVES && (id !== BLOCK.LEAVES || !persistent)) this.persistentLeaves.delete(leafKey);
@@ -724,6 +841,7 @@ export class World {
           if (!id) continue;
           const def = BLOCKS[id];
           const wx = bx + x, wz = bz + z;
+          const meta = this.getMeta(wx, y, wz);
 
           // 交叉面渲染（作物 / 花草 / 火把）
           if (def.cross) {
@@ -745,6 +863,63 @@ export class World {
             };
             pushQuad(0.12, 0.12, 0.88, 0.88);
             pushQuad(0.12, 0.88, 0.88, 0.12);
+            continue;
+          }
+
+          // 非整方块（台阶/楼梯/栅栏/门/箱子/告示牌…）
+          if (def.shape) {
+            const boxes = getShapeBoxes(id, meta, this, wx, y, wz);
+            if (!boxes) continue;
+            const ci = (y * CHUNK + z) * CHUNK + x;
+            const ls = c.skyLight[ci] / 15;
+            const lb = c.blockLight[ci] / 15;
+            const pos = oPos, uv = oUV, col = oCol, skyArr = oSky, blkArr = oBlk, ind = oInd;
+            const front = FACING_DIRS[meta & 3];
+            for (const box of boxes) {
+              for (let fi = 0; fi < FACES.length; fi++) {
+                if (box.skip && box.skip.includes(fi)) continue;
+                const f = FACES[fi];
+                // 只在与完整不透明方块贴合时剔除；非整方块之间保留面
+                const onBoundary =
+                  (f.dir[0] === -1 && box.x0 <= 1e-6) ||
+                  (f.dir[0] === 1 && box.x1 >= 1 - 1e-6) ||
+                  (f.dir[1] === -1 && box.y0 <= 1e-6) ||
+                  (f.dir[1] === 1 && box.y1 >= 1 + 1e-6) ||
+                  (f.dir[2] === -1 && box.z0 <= 1e-6) ||
+                  (f.dir[2] === 1 && box.z1 >= 1 - 1e-6);
+                if (onBoundary) {
+                  const nb = this.getBlock(wx + f.dir[0], y + f.dir[1], wz + f.dir[2]);
+                  const nd = BLOCKS[nb];
+                  if (nb !== BLOCK.AIR && nd && !nd.transparent) continue;
+                }
+                let tileIndex;
+                if (box.tile) {
+                  tileIndex = def.tiles[box.tile];
+                  if (tileIndex === undefined) tileIndex = def.tiles.side;
+                } else if (def.shape === 'chest' && f.key === 'side') {
+                  tileIndex = (f.dir[0] === front[0] && f.dir[2] === front[2])
+                    ? def.tiles.front : def.tiles.side;
+                } else {
+                  tileIndex = def.tiles[f.key];
+                  if (tileIndex === undefined) tileIndex = def.tiles.side;
+                }
+                const tile = TILE_UV[tileIndex];
+                const n = pos.length / 3;
+                for (const cn of f.corners) {
+                  pos.push(
+                    x + box.x0 + (box.x1 - box.x0) * cn.pos[0],
+                    y + box.y0 + (box.y1 - box.y0) * cn.pos[1],
+                    z + box.z0 + (box.z1 - box.z0) * cn.pos[2]);
+                  uv.push(tile.u0 + (tile.u1 - tile.u0) * cn.uv[0],
+                    tile.v0 + (tile.v1 - tile.v0) * cn.uv[1]);
+                  const v = f.bright;
+                  col.push(v, v, v);
+                  skyArr.push(ls);
+                  blkArr.push(lb);
+                }
+                ind.push(n, n + 1, n + 2, n + 2, n + 1, n + 3);
+              }
+            }
             continue;
           }
 

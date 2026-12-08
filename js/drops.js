@@ -4,6 +4,7 @@
 import * as THREE from 'three';
 import { BLOCKS, TILE_UV, matOpaque, matTrans, ITEMS, getItemIcon } from './blocks.js';
 import { FACES } from './world.js';
+import { getCollisionBoxes } from './shapes.js';
 
 const SIZE = 0.25;                    // 掉落物边长
 const HALF = SIZE / 2 + 0.02;         // 中心到脚底
@@ -128,16 +129,37 @@ export class Drops {
       d.noPickup -= dt;
       if (d.age > 120) { this.removeAt(i); continue; } // 2分钟后消失
 
-      // 简单物理：重力 + 地面碰撞
+      // 简单物理：重力 + 地面碰撞（支持台阶/楼梯/箱子等非整方块顶面）
       d.vy -= 22 * dt;
       const p = d.mesh.position;
       p.x += d.vx * dt;
       p.z += d.vz * dt;
       p.y += d.vy * dt;
-      if (d.vy <= 0 && BLOCKS[this.world.getBlock(Math.floor(p.x), Math.floor(p.y - HALF), Math.floor(p.z))].solid) {
-        p.y = Math.floor(p.y - HALF) + 1 + HALF;
-        d.vy = 0;
-        d.vx *= 0.55; d.vz *= 0.55;
+      if (d.vy <= 0) {
+        const bx = Math.floor(p.x), bz = Math.floor(p.z);
+        const by = Math.floor(p.y - HALF);
+        const id = this.world.getBlock(bx, by, bz);
+        const def = BLOCKS[id];
+        if (def && def.solid) {
+          const boxes = getCollisionBoxes(id, this.world.getMeta(bx, by, bz), this.world, bx, by, bz);
+          let top = null;
+          if (boxes === null) {
+            top = by + 1;
+          } else {
+            for (const b of boxes) {
+              if (p.x >= bx + b.x0 - 0.02 && p.x <= bx + b.x1 + 0.02 &&
+                p.z >= bz + b.z0 - 0.02 && p.z <= bz + b.z1 + 0.02) {
+                const t = by + b.y1;
+                if (top === null || t > top) top = t;
+              }
+            }
+          }
+          if (top !== null && p.y - HALF <= top + 0.02) {
+            p.y = top + HALF;
+            d.vy = 0;
+            d.vx *= 0.55; d.vz *= 0.55;
+          }
+        }
       }
 
       // 磁吸与拾取
