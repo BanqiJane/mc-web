@@ -34,6 +34,10 @@ const T = {
   TORCH: 34, STONE_BRICKS: 35,
   DOOR: 36, TRAPDOOR: 37, CHEST_FRONT: 38, CHEST_SIDE: 39, CHEST_TOP: 40,
   BARREL_SIDE: 41, BARREL_TOP: 42, SIGN: 43, BOOKSHELF: 44,
+  // 大箱子（2 格宽）：左右两半贴图必须位于图集同一行且相邻
+  BIG_CHEST_FRONT_L: 45, BIG_CHEST_FRONT_R: 46,
+  BIG_CHEST_BACK_L: 48, BIG_CHEST_BACK_R: 49,
+  BIG_CHEST_TOP_L: 50, BIG_CHEST_TOP_R: 51,
 };
 
 /** 可复现的小型随机数生成器 */
@@ -613,6 +617,47 @@ function drawChestFace(ti, face) {
 drawChestFace(T.CHEST_FRONT, 0);
 drawChestFace(T.CHEST_SIDE, 1);
 drawChestFace(T.CHEST_TOP, 2);
+// 大箱子（两格宽）：32×16 整图拆成相邻两个图集贴图
+function drawBigChest(kind, tiL, tiR) {
+  const cv = document.createElement('canvas');
+  cv.width = 32; cv.height = 16;
+  const c = cv.getContext('2d');
+  const rng = mulberry32(520 + kind.length);
+  for (let y = 0; y < 16; y++) {
+    for (let x = 0; x < 32; x++) {
+      const n = (rng() - 0.5) * 10;
+      c.fillStyle = `rgb(${156 + n | 0},${116 + n | 0},${64 + n | 0})`;
+      c.fillRect(x, y, 1, 1);
+    }
+  }
+  // 外框
+  c.fillStyle = '#563a1e';
+  c.fillRect(0, 0, 32, 1); c.fillRect(0, 15, 32, 1);
+  c.fillRect(0, 0, 1, 16); c.fillRect(31, 0, 1, 16);
+  if (kind !== 'top') {
+    // 贯穿整只箱子的盖子接缝
+    c.fillStyle = '#604426'; c.fillRect(1, 6, 30, 1);
+    c.fillStyle = '#c4a262'; c.fillRect(1, 7, 30, 1);
+  }
+  if (kind === 'front') {
+    // 锁扣位于两格正中间
+    c.fillStyle = '#5a5a60'; c.fillRect(14, 7, 4, 4);
+    c.fillStyle = '#e0c24c'; c.fillRect(13, 9, 6, 4);
+    c.fillStyle = '#8a6a1e'; c.fillRect(15, 10, 2, 2);
+  }
+  if (kind === 'top') {
+    // 顶面中间木条接缝（外框与盖沿保留）
+    c.fillStyle = 'rgba(86,58,30,.35)';
+    c.fillRect(1, 7, 30, 1);
+  }
+  const [oxL, oyL] = tileOrigin(tiL);
+  const [oxR, oyR] = tileOrigin(tiR);
+  g.drawImage(cv, 0, 0, 16, 16, oxL, oyL, 16, 16);
+  g.drawImage(cv, 16, 0, 16, 16, oxR, oyR, 16, 16);
+}
+drawBigChest('front', T.BIG_CHEST_FRONT_L, T.BIG_CHEST_FRONT_R);
+drawBigChest('back', T.BIG_CHEST_BACK_L, T.BIG_CHEST_BACK_R);
+drawBigChest('top', T.BIG_CHEST_TOP_L, T.BIG_CHEST_TOP_R);
 // 木桶侧面：竖木条 + 两道铁箍
 {
   const [ox, oy] = tileOrigin(T.BARREL_SIDE);
@@ -826,7 +871,12 @@ export const BLOCKS = [
   { name: '橡木活板门', solid: true, transparent: true, partial: true, shape: 'trapdoor',
     tiles: { top: T.TRAPDOOR, side: T.TRAPDOOR, bottom: T.TRAPDOOR }, hard: 2, mat: 'wood' },
   { name: '箱子',     solid: true, transparent: true, partial: true, shape: 'chest',
-    tiles: { top: T.CHEST_TOP, side: T.CHEST_SIDE, front: T.CHEST_FRONT, bottom: T.CHEST_TOP }, hard: 2.5, mat: 'wood' },
+    tiles: {
+      top: T.CHEST_TOP, side: T.CHEST_SIDE, front: T.CHEST_FRONT, bottom: T.CHEST_TOP,
+      bigFront: [T.BIG_CHEST_FRONT_L, T.BIG_CHEST_FRONT_R],
+      bigBack: [T.BIG_CHEST_BACK_L, T.BIG_CHEST_BACK_R],
+      bigTop: [T.BIG_CHEST_TOP_L, T.BIG_CHEST_TOP_R],
+    }, hard: 2.5, mat: 'wood' },
   { name: '木桶',     solid: true, transparent: true, partial: true, shape: 'barrel',
     tiles: { top: T.BARREL_TOP, side: T.BARREL_SIDE, bottom: T.BARREL_TOP }, hard: 2.5, mat: 'wood' },
   { name: '告示牌',   solid: false, transparent: true, partial: true, shape: 'sign',

@@ -124,6 +124,48 @@ function signBoxes(meta) {
   ];
 }
 
+/** 箱子左右两侧（沿局部右方向）是否也是同朝向箱子 */
+function chestNeighborAt(world, wx, wy, wz, dirX, dirZ, facing) {
+  const nx = wx + dirX, nz = wz + dirZ;
+  if (world.getBlock(nx, wy, nz) !== BLOCK.CHEST) return false;
+  return (world.getMeta(nx, wy, nz) & 3) === facing;
+}
+
+/**
+ * 相邻同朝向的两个箱子合成大箱子。
+ * 只有双方都恰好只有一个箱子邻居时才配对，避免三连箱出现重叠配对。
+ * 返回伙伴坐标和相对偏移（局部右方向）。
+ */
+export function getChestPair(world, wx, wy, wz) {
+  if (!world || world.getBlock(wx, wy, wz) !== BLOCK.CHEST) return null;
+  const facing = world.getMeta(wx, wy, wz) & 3;
+  const front = FACING_DIRS[facing];
+  const rx = -front[2], rz = front[0];
+  const neg = chestNeighborAt(world, wx, wy, wz, -rx, -rz, facing);
+  const pos = chestNeighborAt(world, wx, wy, wz, rx, rz, facing);
+  if (neg === pos) return null; // 两侧都没有，或三连箱
+  const sign = pos ? 1 : -1;
+  const px = wx + rx * sign, pz = wz + rz * sign;
+  // 伙伴另一侧还有箱子（三连箱）时，同样不配对，避免半对半错位
+  if (chestNeighborAt(world, px, wy, pz, rx * sign, rz * sign, facing)) return null;
+  return {
+    x: px, y: wy, z: pz,
+    dx: rx * sign, dz: rz * sign, facing,
+  };
+}
+
+function chestBoxes(meta, world, wx, wy, wz) {
+  const b = box(1 / 16, 0, 1 / 16, 15 / 16, 14 / 16, 15 / 16);
+  const pair = getChestPair(world, wx, wy, wz);
+  if (!pair) return [b];
+  // 与伙伴贴合的一侧延伸到方块边界，并跳过内部面
+  if (pair.dx === 1) { b.x1 = 1; b.skip = [1]; }
+  else if (pair.dx === -1) { b.x0 = 0; b.skip = [0]; }
+  else if (pair.dz === 1) { b.z1 = 1; b.skip = [5]; }
+  else if (pair.dz === -1) { b.z0 = 0; b.skip = [4]; }
+  return [b];
+}
+
 /**
  * 返回方块的渲染盒列表。盒坐标均为 0..1 方块空间（栅栏柱可到 1.5）。
  * extra.skip：跳过若干 FACES 索引；extra.tile：覆盖贴图键。
@@ -136,7 +178,7 @@ export function getShapeBoxes(id, meta, world, wx, wy, wz) {
     case 'fenceGate': return gateBoxes(meta, world, wx, wy, wz);
     case 'door': return doorBoxes(meta);
     case 'trapdoor': return trapdoorBoxes(meta);
-    case 'chest': return [box(1 / 16, 0, 1 / 16, 15 / 16, 14 / 16, 15 / 16)];
+    case 'chest': return chestBoxes(meta, world, wx, wy, wz);
     case 'barrel': return [box(1 / 16, 0, 1 / 16, 15 / 16, 1, 15 / 16)];
     case 'sign': return signBoxes(meta);
     default: return null;

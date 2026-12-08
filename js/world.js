@@ -6,7 +6,7 @@ import {
   BLOCK, BLOCKS, matChunkOpaque, matChunkTrans, TILE_UV,
   LIGHT_OPACITY, LIGHT_EMIT,
 } from './blocks.js';
-import { getShapeBoxes, FACING_DIRS } from './shapes.js';
+import { getShapeBoxes, getChestPair, FACING_DIRS } from './shapes.js';
 import { fbm2D, hash2, hash3, fbm3D } from './noise.js';
 
 export const CHUNK = 16;   // 区块边长（方块数）
@@ -58,6 +58,59 @@ for (const f of FACES) {
 }
 // AO 等级(0=全遮挡 3=无遮挡) → 亮度系数
 const AO_F = [0.5, 0.68, 0.84, 1.0];
+
+/** 把两个相邻图集贴图拼成 32×16 的 UV 区域 */
+function spanTileUV(def, key) {
+  const pair = def.tiles && def.tiles[key];
+  if (!pair) return null;
+  const a = TILE_UV[pair[0]], b = TILE_UV[pair[1]];
+  if (!a || !b) return null;
+  return { u0: a.u0, u1: b.u1, v0: a.v0, v1: a.v1, mid: (a.u1 + b.u0) / 2 };
+}
+
+/**
+ * 大箱子正面：根据箱子在配对中的左右位置，取 32×16 大贴图的对应一半。
+ * 面 UV 本身可能是反向的，这里同时处理镜像，保证接缝连续。
+ */
+function bigChestFaceUV(def, face, pair, key) {
+  const span = spanTileUV(def, key);
+  if (!span) return null;
+  const srX = face.dir[2], srZ = -face.dir[0]; // 该面观察者的屏幕右方向
+  const screenLeft = pair.dx * srX + pair.dz * srZ > 0;
+  let leftU = 0, min = Infinity;
+  for (const cn of face.corners) {
+    const d = cn.pos[0] * srX + cn.pos[2] * srZ;
+    if (d < min) { min = d; leftU = cn.uv[0]; }
+  }
+  const start = screenLeft ? span.u0 : span.mid;
+  const end = screenLeft ? span.mid : span.u1;
+  return {
+    u0: leftU === 0 ? start : end,
+    u1: leftU === 0 ? end : start,
+    v0: span.v0, v1: span.v1,
+  };
+}
+
+/**
+ * 大箱子顶面：32×16 贴图的宽度方向对齐两只箱子连线方向。
+ * 逐顶点计算 UV（而不是整体 u0/u1），这样箱子沿 z 轴并排时顶面纹理会旋转 90°。
+ */
+function bigChestTopUV(def, face, pair) {
+  const span = spanTileUV(def, 'bigTop');
+  if (!span) return null;
+  const alongX = pair.dx !== 0;
+  const selfLow = alongX ? pair.dx > 0 : pair.dz > 0;
+  const front = FACING_DIRS[pair.facing];
+  const corners = face.corners.map((cn) => {
+    const along = (alongX ? cn.pos[0] : cn.pos[2]) + (selfLow ? 0 : 1);
+    const across = 0.5 + (cn.pos[0] - 0.5) * front[0] + (cn.pos[2] - 0.5) * front[2];
+    return [
+      span.u0 + (span.u1 - span.u0) * (along / 2),
+      span.v0 + (span.v1 - span.v0) * across,
+    ];
+  });
+  return { corners };
+}
 
 class Chunk {
   constructor(cx, cz) {
@@ -842,6 +895,7 @@ export class World {
           const def = BLOCKS[id];
           const wx = bx + x, wz = bz + z;
           const meta = this.getMeta(wx, y, wz);
+          const chestPair = def.shape === 'chest' ? getChestPair(this, wx, y, wz) : null;
 
           // 交叉面渲染（作物 / 花草 / 火把）
           if (def.cross) {
@@ -892,26 +946,40 @@ export class World {
                   const nd = BLOCKS[nb];
                   if (nb !== BLOCK.AIR && nd && !nd.transparent) continue;
                 }
-                let tileIndex;
+                let tileIndex = -1, tileOverride = null;
                 if (box.tile) {
                   tileIndex = def.tiles[box.tile];
                   if (tileIndex === undefined) tileIndex = def.tiles.side;
                 } else if (def.shape === 'chest' && f.key === 'side') {
-                  tileIndex = (f.dir[0] === front[0] && f.dir[2] === front[2])
-                    ? def.tiles.front : def.tiles.side;
+                  if (f.dir[0] === front[0] && f.dir[2] === front[2]) {
+                    tileOverride = chestPair ? bigChestFaceUV(def, f, chestPair, 'bigFront') : null;
+                    if (!tileOverride) tileIndex = def.tiles.front;
+                  } else if (f.dir[0] === -front[0] && f.dir[2] === -front[2]) {
+                    tileOverride = chestPair ? bigChestFaceUV(def, f, chestPair, 'bigBack') : null;
+                    if (!tileOverride) tileIndex = def.tiles.side;
+                  } else {
+                    tileIndex = def.tiles.side;
+                  }
+                } else if (def.shape === 'chest' && f.key === 'top' && chestPair) {
+                  tileOverride = bigChestTopUV(def, f, chestPair);
+                  if (!tileOverride) tileIndex = def.tiles.top;
                 } else {
                   tileIndex = def.tiles[f.key];
                   if (tileIndex === undefined) tileIndex = def.tiles.side;
                 }
-                const tile = TILE_UV[tileIndex];
+                const tile = tileOverride || TILE_UV[tileIndex];
                 const n = pos.length / 3;
-                for (const cn of f.corners) {
+                for (let ci = 0; ci < f.corners.length; ci++) {
+                  const cn = f.corners[ci];
                   pos.push(
                     x + box.x0 + (box.x1 - box.x0) * cn.pos[0],
                     y + box.y0 + (box.y1 - box.y0) * cn.pos[1],
                     z + box.z0 + (box.z1 - box.z0) * cn.pos[2]);
-                  uv.push(tile.u0 + (tile.u1 - tile.u0) * cn.uv[0],
-                    tile.v0 + (tile.v1 - tile.v0) * cn.uv[1]);
+                  if (tile.corners) uv.push(tile.corners[ci][0], tile.corners[ci][1]);
+                  else {
+                    uv.push(tile.u0 + (tile.u1 - tile.u0) * cn.uv[0],
+                      tile.v0 + (tile.v1 - tile.v0) * cn.uv[1]);
+                  }
                   const v = f.bright;
                   col.push(v, v, v);
                   skyArr.push(ls);

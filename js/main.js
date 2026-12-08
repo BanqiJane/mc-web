@@ -12,6 +12,8 @@ import { ContainerUI } from './container.js';
 import { Boats } from './boats.js';
 import { Drops } from './drops.js';
 import { Mobs } from './mobs.js';
+import { getChestPair } from './shapes.js';
+import { Hand } from './hand.js';
 import { loadSave, writeSave, clearSave } from './save.js';
 
 const RENDER_DIST = 4; // 初始视距（区块数，可在 Esc 菜单调整）
@@ -223,6 +225,7 @@ const containerUI = new ContainerUI(inventory, {
   onClose: () => closeContainer(),
   onLeftover: (id, count) => drops.spawn(id, player.pos.x, player.pos.y + 1.2, player.pos.z, count),
 });
+const hand = new Hand(camera, renderer);
 inventory.onChange = () => { invUI.refresh(); containerUI.refresh(); updateHotbar(); };
 player.inventory = inventory;
 /** 骨粉：催熟树苗/作物，或让草地长出花草 */
@@ -364,7 +367,7 @@ player.onBreak = (x, y, z, id, harvest) => {
   }
   // 树叶：几率掉树苗
   if (id === BLOCK.LEAVES) {
-    if (Math.random() < 0.12) drops.spawn(BLOCK.SAPLING, x + 0.5, y + 0.3, z + 0.5, 1);
+    if (Math.random() < SAPLING_DROP_CHANCE) drops.spawn(BLOCK.SAPLING, x + 0.5, y + 0.3, z + 0.5, 1);
     return;
   }
   // 杂草：几率掉麦种
@@ -480,6 +483,7 @@ const RANDOM_TICK_SPEED = 3;
 const TICK_INTERVAL = 1 / 20;
 const MAX_CATCHUP_TICKS = 4; // 掉帧时最多补 4 tick，避免卡顿后集中生长
 const LEAF_DECAY_DISTANCE = 6; // 原版 Java：树叶距原木最多 6 格（可穿过树叶连接）
+const SAPLING_DROP_CHANCE = 0.15; // 破坏/自然凋零掉树苗概率（自然凋零原先只有 5%，体感几乎不掉）
 const NEIGHBORS = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
 let randomTickAccum = 0;
 let randomTickCount = 0; // 调试用：累计随机刻抽取次数
@@ -512,8 +516,10 @@ function randomTick(x, y, z, id, force = false) {
     // 原版：树叶随机刻时若 6 格内没有原木（可穿过树叶）就凋零
     if (world.persistentLeaves.has(x + ',' + y + ',' + z)) return;
     if (leafConnectedToLog(x, y, z)) return;
-    if (Math.random() < 0.05) drops.spawn(BLOCK.SAPLING, x + 0.5, y + 0.3, z + 0.5, 1);
     world.setBlock(x, y, z, BLOCK.AIR);
+    if (Math.random() < SAPLING_DROP_CHANCE) {
+      drops.spawn(BLOCK.SAPLING, x + 0.5, y + 0.3, z + 0.5, 1);
+    }
   }
   // 树苗被障碍挡住时 growTree 返回 false，下一次随机刻会再试
 }
@@ -735,6 +741,7 @@ function updateHotbar() {
   }
   const s = inventory.slots[player.slotIndex];
   blockName.textContent = s ? nameOf(s.id) : '空手';
+  hand.setItem(s ? s.id : null);
 }
 function selectSlot(i) {
   player.slotIndex = ((i % 9) + 9) % 9;
@@ -862,12 +869,22 @@ function closeInventory() {
 }
 function openContainer(t) {
   const arr = world.getContainer(t.x, t.y, t.z, true);
+  const pair = getChestPair(world, t.x, t.y, t.z);
+  let arrs = [arr];
+  let title = BLOCKS[t.id].name;
+  if (pair) {
+    const partner = world.getContainer(pair.x, pair.y, pair.z, true);
+    // 按世界坐标从左到右排列，保证从任意一侧打开时 54 格顺序一致
+    const selfIsLow = pair.dx > 0 || pair.dz > 0;
+    arrs = selfIsLow ? [arr, partner] : [partner, arr];
+    title = '大箱子';
+  }
   gameState = 'container';
   player.enabled = false;
   player.clearInput();
   uiRoot.classList.add('hidden');
   if (document.pointerLockElement) document.exitPointerLock();
-  containerUI.open(arr, BLOCKS[t.id].name);
+  containerUI.open(arrs, title);
 }
 function closeContainer() {
   containerUI.close();
@@ -1378,7 +1395,10 @@ function loop(now) {
     drawMapComposite();
   }
 
+  hand.setVisible(active);
+  if (active) hand.update(dt, player, world, worldLight);
   renderer.render(scene, camera);
+  hand.render();
 
   frames++;
   if (now - fpsTime > 500) {
@@ -1413,7 +1433,7 @@ requestAnimationFrame(loop);
 if (qs.get('debug')) {
   window.MC = {
     player, world, scene, camera, renderer, BLOCKS, matOpaque, matTrans, lightUniforms, clouds,
-    inventory, drops, invUI, containerUI,
+    inventory, drops, invUI, containerUI, hand,
     signGroup, boats,
     getLight(x, y, z) { return { sky: world.getSkyLight(x, y, z), block: world.getBlockLight(x, y, z) }; },
     get timeOfDay() { return timeOfDay; },

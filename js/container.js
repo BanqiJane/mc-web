@@ -16,6 +16,9 @@ export class ContainerUI {
     this.onClose = onClose || null;
     this.onLeftover = onLeftover || (() => {});
     this.container = null;
+    this.containers = [];
+    this.ctRefs = [];
+    this.ctSize = 27;
     this.title = '箱子';
     this.held = null;
     this.ctEls = [];
@@ -48,7 +51,8 @@ export class ContainerUI {
     this.invGridEl = root.querySelector('#ctInvGrid');
     this.heldEl = root.querySelector('#ctHeld');
 
-    for (let i = 0; i < 27; i++) {
+    // 固定创建 54 格；普通箱子隐藏后 27 格，大箱子全部显示
+    for (let i = 0; i < 54; i++) {
       const s = this._makeSlot('ct', i);
       this.ctGridEl.appendChild(s.el);
       this.ctEls.push(s);
@@ -65,7 +69,7 @@ export class ContainerUI {
       e.preventDefault();
       const area = cell.dataset.area;
       const i = +cell.dataset.i;
-      if (area === 'ct') this._click(this.container, i, area, e.button, e.shiftKey);
+      if (area === 'ct') this._click(null, i, area, e.button, e.shiftKey);
       else if (area === 'inv') this._click(this.inv.slots, i, area, e.button, e.shiftKey);
     });
     root.querySelector('#ctClose').addEventListener('click', () => {
@@ -115,8 +119,17 @@ export class ContainerUI {
     }
   }
 
-  open(container, title) {
-    this.container = container;
+  /** containers: 27 格容器数组，或 [左容器, 右容器]（大箱子） */
+  open(containers, title) {
+    if (!Array.isArray(containers)) containers = [containers];
+    if (containers.length && !Array.isArray(containers[0])) containers = [containers];
+    this.containers = containers.filter(Boolean).slice(0, 2);
+    this.container = this.containers[0] || null;
+    this.ctSize = this.containers.length * 27;
+    this.ctRefs = [];
+    for (let i = 0; i < this.ctSize; i++) {
+      this.ctRefs.push({ arr: this.containers[(i / 27) | 0], i: i % 27 });
+    }
     this.title = title || '箱子';
     this.titleEl.textContent = this.title;
     this.root.classList.remove('hidden');
@@ -132,12 +145,23 @@ export class ContainerUI {
       this.held = null;
     }
     this.container = null;
+    this.containers = [];
+    this.ctRefs = [];
+    this.ctSize = 27;
     this.inv.emitChange();
   }
 
   refresh() {
     if (!this.container) return;
-    for (let i = 0; i < 27; i++) this._paint(this.ctEls[i], this.container[i]);
+    for (let i = 0; i < 54; i++) {
+      const el = this.ctEls[i];
+      const visible = i < this.ctSize;
+      el.el.style.display = visible ? '' : 'none';
+      if (visible) {
+        const ref = this.ctRefs[i];
+        this._paint(el, ref ? ref.arr[ref.i] : null);
+      }
+    }
     for (let i = 0; i < 36; i++) this._paint(this.invEls[i], this.inv.slots[i]);
     this._renderHeld();
   }
@@ -172,14 +196,22 @@ export class ContainerUI {
   }
 
   _click(arr, i, area, button, shift) {
-    if (!arr) return;
-    if (shift && button === 0 && arr[i] && !this.held) {
-      this._quickMove(arr[i], arr, i, area);
+    let target;
+    if (area === 'ct') {
+      const ref = this.ctRefs[i];
+      if (!ref) return;
+      target = { arr: ref.arr, i: ref.i };
+    } else {
+      target = { arr, i };
+    }
+    if (!target.arr) return;
+    if (shift && button === 0 && target.arr[target.i] && !this.held) {
+      this._quickMove(target.arr, target.i, area);
       this.inv.emitChange();
       this.refresh();
       return;
     }
-    this._interact(arr, i, button);
+    this._interact(target.arr, target.i, button);
     this.inv.emitChange();
     this.refresh();
   }
@@ -221,26 +253,28 @@ export class ContainerUI {
     }
   }
 
-  _quickMove(s, arr, i, area) {
-    const dest = area === 'ct'
-      ? this.inv.slots
-      : this.container;
-    const destSize = dest.length;
-    const limit = maxStackSize(s.id);
+  _quickMove(arr, i, area) {
+    const s = arr[i];
+    if (!s) return;
+    const destArrs = area === 'ct' ? [this.inv.slots] : this.containers;
     // 先叠加同类
-    for (let j = 0; j < destSize && s.count > 0; j++) {
-      const t = dest[j];
-      if (t && t.id === s.id && t.count < maxStackSize(t.id)) {
-        const n = Math.min(maxStackSize(t.id) - t.count, s.count);
-        t.count += n;
-        s.count -= n;
+    for (const dest of destArrs) {
+      for (let j = 0; j < dest.length && s.count > 0; j++) {
+        const t = dest[j];
+        if (t && t.id === s.id && t.count < maxStackSize(t.id)) {
+          const n = Math.min(maxStackSize(t.id) - t.count, s.count);
+          t.count += n;
+          s.count -= n;
+        }
       }
     }
-    // 再找空格
-    for (let j = 0; j < destSize && s.count > 0; j++) {
-      if (!dest[j]) {
-        dest[j] = cloneStack(s, s.count);
-        s.count = 0;
+    // 再找空格（大箱子按左→右顺序填充）
+    for (const dest of destArrs) {
+      for (let j = 0; j < dest.length && s.count > 0; j++) {
+        if (!dest[j]) {
+          dest[j] = cloneStack(s, s.count);
+          s.count = 0;
+        }
       }
     }
     if (s.count <= 0) arr[i] = null;
