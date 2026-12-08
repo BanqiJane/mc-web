@@ -7,6 +7,19 @@ import {
   BLOCKS, ITEMS, TILE, COLS, atlasCanvas, getItemIcon,
 } from './blocks.js';
 
+/** 工具手持模型的材质配色：木 / 石 / 铁 / 钻石 */
+const TOOL_MODEL_COLORS = {
+  1: { main: 0x9a7443, light: 0xc39a5e, dark: 0x6b4a26 },
+  2: { main: 0x9c9c9c, light: 0xc8c8c8, dark: 0x5f5f63 },
+  3: { main: 0xd8d8d8, light: 0xf6f6f6, dark: 0x8e8e96 },
+  4: { main: 0x57e2d6, light: 0xa5f7ee, dark: 0x2e9c91 },
+};
+
+// 第一人称比例：手臂整体缩小，物品放大，避免「手大物小」
+const ARM_SCALE = 0.48;     // 手臂 / 拳头相对原尺寸
+const ITEM_SCALE = 1.28;     // 方块类手持物相对原尺寸
+const TOOL_SCALE = 0.92;     // 工具模型整体缩放（模型本身已按加粗尺寸重做）
+const ICON_HELD_SIZE = 0.27; // 普通物品图标握在手里的最长边
 
 
 // 图集贴图按 tile 缓存（不要随物品切换反复创建 GPU 纹理）
@@ -115,29 +128,34 @@ export class Hand {
     this.dir.target = target;
 
     this.rig = new THREE.Group();
-    this.basePos = new THREE.Vector3(0.43, -0.31, -0.12);
-    this.baseRot = new THREE.Euler(-0.06, 0.3, 0.08);
+    this.basePos = new THREE.Vector3(0.4, -0.38, -0.34);
+    this.baseRot = new THREE.Euler(0.3, 0.42, 0.1);
     this.rig.position.copy(this.basePos);
     this.rig.rotation.copy(this.baseRot);
     this.rig.frustumCulled = false;
     this.root.add(this.rig);
 
-    // 手臂：袖子、前臂、拳头、拇指
-    const sleeve = new THREE.Mesh(new THREE.BoxGeometry(0.155, 0.155, 0.3), _sleeveMat);
-    sleeve.position.set(0, 0, -0.12);
-    const cuff = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.17, 0.06), _sleeveMat);
-    cuff.position.set(0, 0, -0.28);
-    const forearm = new THREE.Mesh(new THREE.BoxGeometry(0.135, 0.135, 0.48), _skinMat);
-    forearm.position.set(0, 0, -0.38);
-    const fist = new THREE.Mesh(new THREE.BoxGeometry(0.165, 0.165, 0.18), _skinMat);
-    fist.position.set(0, 0.005, -0.62);
-    const thumb = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.075, 0.12), _skinMat);
-    thumb.position.set(0.085, 0.04, -0.6);
+    // 手臂：袖子、前臂、拳头、拇指（整体缩小并截短，只占屏幕右下角一小块）
+    this.arm = new THREE.Group();
+    this.arm.scale.setScalar(ARM_SCALE);
+    this.arm.frustumCulled = false;
+    this.rig.add(this.arm);
+    const sleeve = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.16, 0.24), _sleeveMat);
+    sleeve.position.set(0, 0, -0.06);
+    const cuff = new THREE.Mesh(new THREE.BoxGeometry(0.175, 0.175, 0.05), _sleeveMat);
+    cuff.position.set(0, 0, -0.2);
+    const forearm = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.14, 0.24), _skinMat);
+    forearm.position.set(0, 0, -0.32);
+    const fist = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.17, 0.17), _skinMat);
+    fist.position.set(0, 0.005, -0.5);
+    const thumb = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.08, 0.12), _skinMat);
+    thumb.position.set(0.088, 0.045, -0.49);
     for (const m of [sleeve, cuff, forearm, fist, thumb]) m.frustumCulled = false;
-    this.rig.add(sleeve, cuff, forearm, fist, thumb);
+    this.arm.add(sleeve, cuff, forearm, fist, thumb);
 
+    // 手持物锚点：贴在缩小后的拳头正前方
     this.itemRoot = new THREE.Group();
-    this.itemRoot.position.set(0, 0.05, -0.5);
+    this.itemRoot.position.set(0, 0.02, -(0.5 + 0.085) * ARM_SCALE - 0.03);
     this.itemRoot.rotation.set(-0.08, 0.2, -0.42);
     this.itemRoot.frustumCulled = false;
     this.rig.add(this.itemRoot);
@@ -200,10 +218,10 @@ export class Hand {
     const bottom = new THREE.MeshLambertMaterial({ map: tileTexture(botTi) });
     // BoxGeometry 材质顺序：+X, -X, +Y, -Y, +Z, -Z
     const mesh = new THREE.Mesh(
-      new THREE.BoxGeometry(0.24, 0.24, 0.24),
+      new THREE.BoxGeometry(0.24 * ITEM_SCALE, 0.24 * ITEM_SCALE, 0.24 * ITEM_SCALE),
       [side, side, top, bottom, side, side],
     );
-    mesh.position.set(0, 0.04, -0.03);
+    mesh.position.set(0, 0.06, -0.04);
     mesh.rotation.set(0.08, 0.35, 0.08);
     mesh.frustumCulled = false;
     return mesh;
@@ -216,8 +234,9 @@ export class Hand {
       map: tileTexture(ti), transparent: true, alphaTest: 0.2,
       side: THREE.DoubleSide,
     });
-    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(0.26, 0.26), mat);
-    mesh.position.set(0, 0.09, -0.02);
+    const s = 0.26 * ITEM_SCALE;
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(s, s), mat);
+    mesh.position.set(0, 0.13, -0.03);
     mesh.rotation.y = 0.15;
     mesh.frustumCulled = false;
     return mesh;
@@ -299,62 +318,124 @@ export class Hand {
     }
 
     // 手持物前移到拳头前方后，缩回原来的视觉大小
-    g.scale.setScalar(0.8);
+    g.scale.setScalar(0.8 * ITEM_SCALE);
     g.rotation.set(0.1, -0.35, 0.06);
+    g.position.set(0, 0.04, -0.03);
     return g;
   }
 
   _makeTool(id) {
-    // 用物品图标直接挤出 16×16 的立体像素模型：
-    // 正面轮廓与物品栏图标完全一致，侧面有真实厚度，且只占一次绘制调用。
-    const icon = getItemIcon(id);
-    const n = icon.width;
-    const data = icon.getContext('2d').getImageData(0, 0, n, n).data;
-    const size = 0.34;
-    const unit = size / n;
-    const depth = 0.04;
-
-    let count = 0;
-    for (let i = 3; i < data.length; i += 4) if (data[i] > 128) count++;
-    if (!count) return this._makeIcon(id);
-
-    const geo = new THREE.BoxGeometry(unit, unit, depth);
-    const mesh = new THREE.InstancedMesh(geo, new THREE.MeshLambertMaterial(), count);
-    mesh.frustumCulled = false;
-
-    const m = new THREE.Matrix4();
-    const col = new THREE.Color();
-    let k = 0;
-    for (let y = 0; y < n; y++) {
-      for (let x = 0; x < n; x++) {
-        const i = (y * n + x) * 4;
-        if (data[i + 3] <= 128) continue;
-        m.makeTranslation(
-          (x + 0.5) * unit - size / 2,
-          size / 2 - (y + 0.5) * unit,
-          0,
-        );
-        mesh.setMatrixAt(k, m);
-        col.setRGB(data[i] / 255, data[i + 1] / 255, data[i + 2] / 255, THREE.SRGBColorSpace);
-        mesh.setColorAt(k, col);
-        k++;
-      }
-    }
-    mesh.instanceMatrix.needsUpdate = true;
-    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-
+    // 真正的低多边形工具：加粗的木柄 + 每种工具独立的大头部，握在手里一眼能认出。
+    // 约定：原点 = 握把中心（拳头位置），工具沿 +Y 伸出。
+    const item = ITEMS[id];
+    const C = TOOL_MODEL_COLORS[item.tier] || TOOL_MODEL_COLORS[2];
     const g = new THREE.Group();
     g.frustumCulled = false;
-    g.add(mesh);
-    // 图标里的木柄是斜的，反向旋回竖直，再叠加手腕的握持角度
-    g.rotation.set(0, -0.32, 0.8);
-    g.position.set(0, 0.04, -0.02);
+    const add = (w, h, d, x, y, z, color, rx = 0, ry = 0, rz = 0) => {
+      const m = new THREE.Mesh(
+        new THREE.BoxGeometry(w, h, d),
+        new THREE.MeshLambertMaterial({ color }),
+      );
+      m.position.set(x, y, z);
+      m.rotation.set(rx, ry, rz);
+      m.frustumCulled = false;
+      g.add(m);
+      return m;
+    };
+    const isSword = item.tool === 'sword';
+
+    // 公共木柄：握把缠带 + 柄尾 + 浅色木纹
+    add(0.052, 0.36, 0.052, 0, 0.11, 0, 0x8a6538);          // 柄身 y -0.07 → 0.29
+    add(0.026, 0.34, 0.054, -0.013, 0.11, 0, 0xb58a50);     // 受光面
+    add(0.066, 0.12, 0.066, 0, 0.0, 0, 0x5c3f1f);           // 握把缠带
+    add(0.06, 0.03, 0.06, 0, -0.085, 0, 0x4a3218);          // 柄尾
+    if (!isSword) add(0.07, 0.03, 0.07, 0, 0.215, 0, C.dark); // 头部金属箍
+
+    if (item.tool === 'pickaxe') {
+      // 镐：横贯的拱形镐头 + 两端下垂的镐尖 + 中心套筒
+      add(0.30, 0.06, 0.058, 0, 0.275, 0, C.main);
+      add(0.11, 0.056, 0.054, -0.175, 0.24, 0, C.main, 0, 0, 0.6);
+      add(0.11, 0.056, 0.054, 0.175, 0.24, 0, C.main, 0, 0, -0.6);
+      add(0.06, 0.05, 0.05, -0.245, 0.185, 0, C.light, 0, 0, 1.05);
+      add(0.06, 0.05, 0.05, 0.245, 0.185, 0, C.light, 0, 0, -1.05);
+      add(0.085, 0.09, 0.075, 0, 0.275, 0, C.dark);
+      add(0.2, 0.02, 0.062, 0, 0.3, 0, C.light);
+    } else if (item.tool === 'axe') {
+      // 斧：宽大的楔形斧刃 + 亮色刃口 + 短斧背（刃口朝左，与物品栏图标一致）
+      const bladeShape = new THREE.Shape();
+      bladeShape.moveTo(0, -0.115);
+      bladeShape.lineTo(-0.11, -0.085);
+      bladeShape.lineTo(-0.175, 0);
+      bladeShape.lineTo(-0.11, 0.085);
+      bladeShape.lineTo(0, 0.115);
+      bladeShape.closePath();
+      const blade = new THREE.Mesh(
+        new THREE.ExtrudeGeometry(bladeShape, { depth: 0.034, bevelEnabled: false }),
+        new THREE.MeshLambertMaterial({ color: C.main }),
+      );
+      blade.position.set(-0.025, 0.255, -0.017);
+      blade.frustumCulled = false;
+      g.add(blade);
+      add(0.022, 0.19, 0.04, -0.205, 0.255, 0, C.light, 0, 0, 0.06);
+      add(0.08, 0.11, 0.075, 0.0, 0.255, 0, C.dark);
+      add(0.06, 0.09, 0.06, 0.055, 0.25, 0, C.dark);
+    } else if (item.tool === 'shovel') {
+      // 铲：宽大铲面 + 收尖铲头 + 两侧卷边 + 中脊
+      add(0.07, 0.06, 0.07, 0, 0.225, 0, C.dark);
+      add(0.2, 0.2, 0.03, 0, 0.33, 0, C.main);
+      add(0.15, 0.045, 0.034, 0, 0.445, 0, C.light);
+      add(0.026, 0.18, 0.036, -0.09, 0.33, 0, C.light);
+      add(0.026, 0.18, 0.036, 0.09, 0.33, 0, C.light);
+      add(0.03, 0.16, 0.038, 0, 0.33, 0, C.dark);
+    } else if (isSword) {
+      // 剑：宽剑身 + 深色中脊 + 明显护手、握柄、柄头
+      add(0.085, 0.42, 0.024, 0, 0.31, 0, C.light);
+      add(0.022, 0.36, 0.03, 0, 0.31, 0, C.main);
+      add(0.055, 0.07, 0.024, 0, 0.545, 0, C.light);
+      add(0.28, 0.05, 0.06, 0, 0.085, 0, C.dark);
+      add(0.05, 0.05, 0.066, -0.14, 0.085, 0, C.main);
+      add(0.05, 0.05, 0.066, 0.14, 0.085, 0, C.main);
+      add(0.075, 0.05, 0.075, 0, -0.105, 0, C.main);
+    } else if (item.tool === 'hoe') {
+      // 锄：横向薄锄板 + 单侧下垂的锄齿 + 短尾（锄齿朝左，与物品栏图标一致）
+      add(0.07, 0.06, 0.07, 0, 0.235, 0, C.dark);
+      add(0.27, 0.07, 0.034, -0.075, 0.285, 0, C.main);
+      add(0.05, 0.1, 0.038, -0.21, 0.265, 0, C.light);
+      add(0.08, 0.05, 0.045, 0.065, 0.285, 0, C.dark);
+    }
+
+    // 剑再倾斜一些，避免看起来像一根竖直木棍
+    g.rotation.set(0.05, -0.15, isSword ? -0.18 : 0.12);
+    g.position.set(0, 0.0, -0.02);
+    g.scale.setScalar(TOOL_SCALE);
     return g;
   }
 
+  // 普通物品（食物 / 材料等）：把 16×16 图标裁到不透明区域后放大，避免小图标握在手里太小
   _makeIcon(id) {
     const cv = getItemIcon(id);
-    const tex = new THREE.CanvasTexture(cv);
+    let x0 = TILE, y0 = TILE, x1 = -1, y1 = -1;
+    const px = cv.getContext('2d').getImageData(0, 0, TILE, TILE).data;
+    for (let y = 0; y < TILE; y++) {
+      for (let x = 0; x < TILE; x++) {
+        if (px[(y * TILE + x) * 4 + 3] > 16) {
+          if (x < x0) x0 = x;
+          if (x > x1) x1 = x;
+          if (y < y0) y0 = y;
+          if (y > y1) y1 = y;
+        }
+      }
+    }
+    if (x1 < 0) { x0 = y0 = 0; x1 = y1 = TILE - 1; }
+    const w = x1 - x0 + 1, h = y1 - y0 + 1;
+    const crop = document.createElement('canvas');
+    crop.width = w;
+    crop.height = h;
+    const cc = crop.getContext('2d');
+    cc.imageSmoothingEnabled = false;
+    cc.drawImage(cv, x0, y0, w, h, 0, 0, w, h);
+
+    const tex = new THREE.CanvasTexture(crop);
     tex.magFilter = THREE.NearestFilter;
     tex.minFilter = THREE.NearestFilter;
     tex.generateMipmaps = false;
@@ -363,8 +444,10 @@ export class Hand {
       map: tex, transparent: true, alphaTest: 0.08,
       side: THREE.DoubleSide, depthWrite: true,
     });
-    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(0.25, 0.25), mat);
-    mesh.position.set(0, 0.1, -0.02);
+    // 最长边统一成 ICON_HELD_SIZE，扁长物品保持比例
+    const k = ICON_HELD_SIZE / Math.max(w, h);
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w * k, h * k), mat);
+    mesh.position.set(0, h * k * 0.5 - 0.07, -0.03);
     mesh.frustumCulled = false;
     return mesh;
   }
@@ -431,14 +514,14 @@ export class Hand {
     const equip = this.equipTime > 0 ? this.equipTime / 0.22 : 0;
 
     this.rig.position.set(
-      this.basePos.x + sway + sw * 0.035,
-      this.basePos.y + bob + idle - sw * 0.13 - equip * 0.2,
-      this.basePos.z - sw * 0.04 - use * 0.05,
+      this.basePos.x + sway - sw * 0.05,
+      this.basePos.y + bob + idle - sw * 0.07 - equip * 0.2,
+      this.basePos.z - sw * 0.06 - use * 0.05,
     );
     this.rig.rotation.set(
-      this.baseRot.x + sw * 0.62 + use * 0.22,
-      this.baseRot.y - sw * 0.08,
-      this.baseRot.z - sw * 0.22,
+      this.baseRot.x + sw * 0.26 + use * 0.14,
+      this.baseRot.y + sw * 0.22 - use * 0.04,
+      this.baseRot.z - sw * 0.24,
     );
     this.itemRoot.rotation.z = -0.42 + sw * 0.18 + use * 0.08;
   }

@@ -996,96 +996,145 @@ const TIER_ICON = {
 const WOOD_ICON = { d: '#6b4a26', m: '#8a6538', l: '#b58a50' };
 const PLANK_ICON = { out: '#3d2a14', d: '#6e4c24', m: '#9a6f3a', l: '#c09457', hi: '#ddb87a' };
 
-/** 工具图标：统一斜木柄 + 各工具独立轮廓（16×16 像素画） */
+/** 工具图标：16×16 像素画，每种工具一张手绘剪影（统一左下→右上的斜木柄）
+ *  图例：. 透明  o 描边  H/h 木柄亮/暗  l/m/d 材质亮/中/暗  g 护手（材质暗部）
+ */
+const TOOL_SPRITES = {
+  // 镐：横贯顶部的拱形镐头 + 两端下垂的尖角，中间镂空
+  pickaxe: [
+    '................',
+    '....ooooooo.....',
+    '...ollllllmo....',
+    '..olmmmmmmmdo...',
+    '..odo..oHhoomdo.',
+    '..odo.oHho.omdo.',
+    '..oo.oHho..omdo.',
+    '....oHho....oooo',
+    '...oHho.........',
+    '..oHho..........',
+    '.oHho...........',
+    'oHho............',
+    'oho.............',
+    'oo..............',
+    '................',
+    '................',
+  ],
+  // 斧：木柄一路通到右上，斧头挂在柄的左上侧，左缘是弧形刃口
+  axe: [
+    '................',
+    '....ooooo.ooo...',
+    '...olllllmooHho.',
+    '..olmmmmmdoHho..',
+    '..olmmmmdoHho...',
+    '..olmmmdoHho....',
+    '..odooooHho.....',
+    '......oHho......',
+    '.....oHho.......',
+    '....oHho........',
+    '...oHho.........',
+    '..oHho..........',
+    '.oHho...........',
+    'oHho............',
+    'oo..............',
+    '................',
+  ],
+  // 铲：柄末端一大块宽铲面（比镐头更方更大，贴在柄的延长线上）
+  shovel: [
+    '................',
+    '...........ooo..',
+    '..........olllo.',
+    '.........olllmo.',
+    '.........olmmmo.',
+    '.........olmddo.',
+    '......oHhoooooo.',
+    '.....oHho.......',
+    '....oHho........',
+    '...oHho.........',
+    '..oHho..........',
+    '.oHho...........',
+    'oHho............',
+    'oho.............',
+    'oo..............',
+    '................',
+  ],
+  // 剑：细长斜剑身 + 十字护手 + 短握柄 + 柄头
+  sword: [
+    '................',
+    '............ooo.',
+    '...........olmo.',
+    '..........olmo..',
+    '......o..olmo...',
+    '.....ogoolmo....',
+    '....ogoglmo.....',
+    '.....ogogo......',
+    '......ogogo.....',
+    '....oHhogoo.....',
+    '...oHho.........',
+    '..oHho..........',
+    '.oHho...........',
+    'oHho............',
+    'ommo............',
+    '.oo.............',
+  ],
+  // 锄：顶部一条横阔的薄锄板 + 左端下垂的小锄齿
+  hoe: [
+    '................',
+    '...ooooooo......',
+    '..ollllllmo.....',
+    '..odmmmmmdo.....',
+    '..odooooooo.....',
+    '..ooo.oHho......',
+    '.....oHho.......',
+    '....oHho........',
+    '...oHho.........',
+    '..oHho..........',
+    '.oHho...........',
+    'oHho............',
+    'oho.............',
+    'oo..............',
+    '................',
+    '................',
+  ],
+};
+
+/** 工具图标：按剪影逐像素上色，再叠一层等级质感（石颗粒 / 铁高光 / 钻石切面） */
 function drawToolIcon(ic, tool, tier) {
-  const F = (x, y, w, h, col) => { ic.fillStyle = col; ic.fillRect(x, y, w, h); };
+  const rows = TOOL_SPRITES[tool];
+  if (!rows) return;
   const C = TIER_ICON[tier] || TIER_ICON[2];
   const W = WOOD_ICON;
+  const pal = { o: ICON_OUT, H: W.l, h: W.m, g: C.d, l: C.l, m: C.m, d: C.d };
+  const rng = mulberry32(tier * 7919 + tool.length * 104729 + tool.charCodeAt(0));
 
-  // 斜木柄：深色描边 + 木质高光，左下 → 右上
-  for (let i = 0; i < 8; i++) F(2 + i, 14 - i, 3, 2, ICON_OUT);
-  for (let i = 0; i < 8; i++) {
-    F(3 + i, 14 - i, 2, 2, W.m);
-    F(3 + i, 14 - i, 1, 1, W.l);
-    F(4 + i, 15 - i, 1, 1, W.d);
-  }
-
-  if (tool === 'pickaxe') {
-    // 镐：宽弧形镐头，两端向下弯
-    F(7, 1, 4, 1, ICON_OUT);
-    F(5, 2, 8, 1, ICON_OUT);
-    F(3, 3, 11, 2, ICON_OUT);
-    F(1, 5, 14, 2, ICON_OUT);
-    F(1, 7, 4, 3, ICON_OUT);
-    F(12, 7, 4, 3, ICON_OUT);
-    F(8, 2, 3, 1, C.l);
-    F(6, 3, 6, 1, C.l);
-    F(4, 4, 10, 1, C.m);
-    F(2, 5, 12, 2, C.m);
-    F(2, 7, 2, 2, C.m);
-    F(13, 7, 2, 2, C.m);
-    F(2, 9, 1, 1, C.d);
-    F(14, 9, 1, 1, C.d);
-    F(7, 3, 2, 1, C.l);
-  } else if (tool === 'axe') {
-    // 斧：左侧竖直宽刃（下缘略外扩）+ 右侧套筒
-    F(3, 1, 3, 11, ICON_OUT);
-    F(2, 8, 1, 3, ICON_OUT);
-    F(6, 5, 3, 4, ICON_OUT);
-    F(9, 3, 2, 7, ICON_OUT);
-    F(3, 2, 1, 9, C.l);
-    F(4, 2, 1, 9, C.m);
-    F(4, 1, 1, 1, C.l);
-    F(4, 11, 1, 1, C.l);
-    F(2, 9, 1, 2, C.l);
-    F(6, 6, 2, 2, C.m);
-    F(9, 4, 1, 5, C.d);
-  } else if (tool === 'shovel') {
-    // 铲：方形铲头 + 收窄铲尖
-    F(6, 0, 5, 1, ICON_OUT);
-    F(4, 1, 9, 1, ICON_OUT);
-    F(3, 2, 11, 1, ICON_OUT);
-    F(3, 3, 11, 6, ICON_OUT);
-    F(4, 9, 9, 1, ICON_OUT);
-    F(5, 10, 7, 1, ICON_OUT);
-    F(6, 11, 5, 1, ICON_OUT);
-    F(7, 12, 3, 1, ICON_OUT);
-    F(6, 1, 5, 1, C.l);
-    F(4, 2, 9, 1, C.l);
-    F(4, 3, 9, 5, C.m);
-    F(4, 3, 1, 5, C.l);
-    F(5, 8, 7, 1, C.m);
-    F(6, 9, 5, 1, C.m);
-    F(7, 10, 3, 1, C.m);
-    F(8, 11, 1, 1, C.d);
-  } else if (tool === 'sword') {
-    // 剑：斜剑身 + 横向护手 + 木柄
-    for (let i = 0; i < 7; i++) F(5 + i, 9 - i, 3, 3, ICON_OUT);
-    for (let i = 0; i < 7; i++) {
-      F(6 + i, 9 - i, 2, 2, C.m);
-      F(7 + i, 8 - i, 1, 1, C.l);
+  for (let y = 0; y < 16; y++) {
+    const row = rows[y];
+    for (let x = 0; x < 16; x++) {
+      const ch = row[x];
+      if (!ch || ch === '.') continue;
+      let col = pal[ch];
+      if (!col) continue;
+      const r = rng();
+      if (tier === 2) {
+        // 石质：零星暗色颗粒
+        if (ch === 'm' && r < 0.24) col = C.d;
+        else if (ch === 'l' && r < 0.12) col = C.m;
+      } else if (tier === 3) {
+        // 铁质：更亮的受光边
+        if (ch === 'l' && r < 0.35) col = '#ffffff';
+        else if (ch === 'm' && r < 0.10) col = C.l;
+      } else if (tier === 4) {
+        // 钻石：切面高光
+        if (ch === 'l' && r < 0.30) col = '#ffffff';
+        else if (ch === 'm' && r < 0.14) col = C.l;
+      } else if (ch === 'm' && r < 0.16) {
+        // 木质：木纹
+        col = C.d;
+      }
+      ic.fillStyle = col;
+      ic.fillRect(x, y, 1, 1);
     }
-    F(11, 1, 3, 3, ICON_OUT);
-    F(12, 2, 1, 1, C.l);
-    F(2, 10, 7, 2, ICON_OUT);
-    F(3, 10, 5, 1, C.d);
-    F(1, 14, 3, 1, ICON_OUT);
-    F(2, 12, 2, 2, W.m);
-    F(3, 11, 2, 2, W.l);
-    F(1, 13, 1, 1, W.d);
-  } else if (tool === 'hoe') {
-    // 锄：顶部横梁 + 左端下垂锄刃
-    F(4, 1, 9, 1, ICON_OUT);
-    F(2, 2, 12, 3, ICON_OUT);
-    F(2, 5, 4, 4, ICON_OUT);
-    F(5, 2, 7, 1, C.l);
-    F(3, 3, 10, 2, C.m);
-    F(3, 4, 2, 4, C.m);
-    F(3, 3, 1, 5, C.l);
-    F(12, 4, 1, 1, C.d);
   }
 }
-
 /** 非整方块图标：用像素画画出可辨认的轮廓（物品栏 / 配方书） */
 function drawBlockShapeIcon(ic, id) {
   const F = (x, y, w, h, col) => { ic.fillStyle = col; ic.fillRect(x, y, w, h); };
