@@ -1,7 +1,10 @@
 // ============================================================
 // ui.js — 原版风格物品栏：2×2 合成 / 工作台 3×3 / 配方书
 // ============================================================
-import { BLOCK, BLOCKS, ITEM, ITEMS, atlasCanvas, TILE, COLS, getItemIcon } from './blocks.js';
+import {
+  BLOCK, BLOCKS, ITEM, ITEMS, atlasCanvas, TILE, COLS, getItemIcon,
+  itemStack, maxStackSize, toolDurability,
+} from './blocks.js';
 import {
   RECIPES, RECIPE_CATEGORIES, findMatchingRecipe,
   recipeFitsGrid, recipeIngredients,
@@ -35,6 +38,12 @@ const LIB_ALIASES = {
   [BLOCK.FARMLAND]: '农田 耕地 田 种田',
   [BLOCK.SNOW]: '雪块',
   [BLOCK.CACTUS]: '仙人掌',
+  [BLOCK.SAPLING]: '树苗 橡树苗 种树 木头',
+  [BLOCK.TALL_GRASS]: '杂草 草丛 野草 草',
+  [BLOCK.FLOWER_YELLOW]: '花朵 蒲公英 黄花 花',
+  [BLOCK.FLOWER_RED]: '花朵 虞美人 红花 花',
+  [BLOCK.TORCH]: '火把 照明 火光 灯',
+  [BLOCK.STONE_BRICKS]: '石砖 砖块 圆石砖 建材',
 };
 
 /** 模糊搜索：空格/标点归一化 */
@@ -105,7 +114,7 @@ export function nameOf(id) {
   return BLOCKS[id] ? BLOCKS[id].name : (ITEMS[id] ? ITEMS[id].name : '未知');
 }
 
-function makeItemIcon(id, count) {
+function makeItemIcon(id, count, dur) {
   const d = document.createElement('div');
   d.className = 'icon';
   const img = new Image();
@@ -118,10 +127,27 @@ function makeItemIcon(id, count) {
     c.textContent = count;
     d.appendChild(c);
   }
+  const max = toolDurability(id);
+  if (max) {
+    const wrap = document.createElement('div');
+    wrap.className = 'dur';
+    const bar = document.createElement('i');
+    setDurBar(wrap, bar, Number.isFinite(dur) ? dur : max, max);
+    wrap.appendChild(bar);
+    d.appendChild(wrap);
+  }
   return d;
 }
 
-/** 创建一个槽位（图标 + 数量） */
+/** 更新耐久条；ratio 越低越红 */
+function setDurBar(wrap, bar, dur, max) {
+  const ratio = max > 0 ? Math.max(0, Math.min(1, dur / max)) : 0;
+  wrap.style.display = 'block';
+  bar.style.width = (ratio * 100).toFixed(1) + '%';
+  bar.classList.toggle('low', ratio <= 0.2);
+}
+
+/** 创建一个槽位（图标 + 数量 + 耐久条） */
 function makeSlot(extra = '') {
   const el = document.createElement('div');
   el.className = 'slot ' + extra;
@@ -130,8 +156,17 @@ function makeSlot(extra = '') {
   img.alt = '';
   const cnt = document.createElement('span');
   cnt.className = 'cnt';
-  el.append(img, cnt);
-  return { el, img, cnt };
+  const dur = document.createElement('div');
+  dur.className = 'dur';
+  const bar = document.createElement('i');
+  dur.appendChild(bar);
+  el.append(img, cnt, dur);
+  return { el, img, cnt, dur, bar };
+}
+
+/** 复制物品堆（保留工具耐久） */
+function cloneStack(s, count = s.count) {
+  return itemStack(s.id, count, s.dur);
 }
 
 // ---------- 装饰用像素图标 ----------
@@ -335,11 +370,11 @@ export class InventoryUI {
 
     // 36 个物品栏槽（0-8 快捷栏，9-35 背包）
     for (let i = 0; i < 36; i++) {
-      const { el, img, cnt } = makeSlot();
+      const { el, img, cnt, dur, bar } = makeSlot();
       el.dataset.area = 'inv';
       el.dataset.i = i;
       (i < 9 ? this.hotGridEl : this.mainGridEl).appendChild(el);
-      this.slotEls.push({ el, img, cnt });
+      this.slotEls.push({ el, img, cnt, dur, bar });
     }
 
     // 装饰用盔甲槽 + 玩家预览
@@ -861,11 +896,11 @@ export class InventoryUI {
     for (let y = 0; y < size; y++) {
       for (let x = 0; x < size; x++) {
         const i = y * 3 + x;
-        const { el, img, cnt } = makeSlot();
+        const { el, img, cnt, dur, bar } = makeSlot();
         el.dataset.area = 'craft';
         el.dataset.i = i;
         this.craftGridEl.appendChild(el);
-        this.craftEls.push({ i, el, img, cnt });
+        this.craftEls.push({ i, el, img, cnt, dur, bar });
       }
     }
   }
@@ -886,7 +921,7 @@ export class InventoryUI {
   _clickCraft(i, button, shift) {
     const s = this.craft[i];
     if (shift && button === 0 && s && !this.held) {
-      const left = this.inv.add(s.id, s.count);
+      const left = this.inv.addStack(s, s.count);
       if (left > 0) s.count = left;
       else this.craft[i] = null;
       this.inv.emitChange();
@@ -907,12 +942,12 @@ export class InventoryUI {
     if (button !== 0) return;
     const out = r.out;
     if (this.held) {
-      if (this.held.id !== out[0] || this.held.count + out[1] > 64) return;
+      if (this.held.id !== out[0] || this.held.count + out[1] > maxStackSize(out[0])) return;
       this._consumeCraftSet();
       this.held.count += out[1];
     } else {
       this._consumeCraftSet();
-      this.held = { id: out[0], count: out[1] };
+      this.held = itemStack(out[0], out[1]);
     }
     this.refresh();
   }
@@ -965,7 +1000,8 @@ export class InventoryUI {
         arr[i] = this.held;
         this.held = null;
       } else if (s.id === this.held.id) {
-        const n = Math.min(64 - s.count, this.held.count);
+        const limit = maxStackSize(s.id);
+        const n = Math.min(limit - s.count, this.held.count);
         s.count += n;
         this.held.count -= n;
         if (this.held.count <= 0) this.held = null;
@@ -976,16 +1012,16 @@ export class InventoryUI {
     } else if (button === 2) { // 右键：取一半 / 放一个
       if (this.held) {
         if (!s) {
-          arr[i] = { id: this.held.id, count: 1 };
+          arr[i] = cloneStack(this.held, 1);
           this.held.count--;
-        } else if (s.id === this.held.id && s.count < 64) {
+        } else if (s.id === this.held.id && s.count < maxStackSize(s.id)) {
           s.count++;
           this.held.count--;
         }
         if (this.held && this.held.count <= 0) this.held = null;
       } else if (s) {
         const half = Math.ceil(s.count / 2);
-        this.held = { id: s.id, count: half };
+        this.held = cloneStack(s, half);
         s.count -= half;
         if (s.count <= 0) arr[i] = null;
       }
@@ -998,15 +1034,15 @@ export class InventoryUI {
     const [from, to] = i < 9 ? [9, 36] : [0, 9];
     for (let j = from; j < to && s.count > 0; j++) {
       const t = this.inv.slots[j];
-      if (t && t.id === s.id && t.count < 64) {
-        const n = Math.min(64 - t.count, s.count);
+      if (t && t.id === s.id && t.count < maxStackSize(t.id)) {
+        const n = Math.min(maxStackSize(t.id) - t.count, s.count);
         t.count += n;
         s.count -= n;
       }
     }
     for (let j = from; j < to && s.count > 0; j++) {
       if (!this.inv.slots[j]) {
-        this.inv.slots[j] = { id: s.id, count: s.count };
+        this.inv.slots[j] = cloneStack(s, s.count);
         s.count = 0;
         break;
       }
@@ -1036,10 +1072,11 @@ export class InventoryUI {
   }
 
   _invCapacity(id) {
+    const limit = maxStackSize(id);
     let cap = 0;
     for (const s of this.inv.slots) {
-      if (!s) cap += 64;
-      else if (s.id === id) cap += 64 - s.count;
+      if (!s) cap += limit;
+      else if (s.id === id) cap += limit - s.count;
     }
     return cap;
   }
@@ -1048,7 +1085,7 @@ export class InventoryUI {
     for (let i = 0; i < 9; i++) {
       const s = this.craft[i];
       if (!s) continue;
-      const left = this.inv.add(s.id, s.count);
+      const left = this.inv.addStack(s);
       if (left > 0) this.onLeftover(s.id, left);
       this.craft[i] = null;
     }
@@ -1073,7 +1110,7 @@ export class InventoryUI {
     this._hideTip();
     this._suspend = true;
     if (this.held) {
-      const left = this.inv.add(this.held.id, this.held.count);
+      const left = this.inv.addStack(this.held);
       if (left > 0) this.onLeftover(this.held.id, left);
       this.held = null;
     }
@@ -1090,15 +1127,15 @@ export class InventoryUI {
     // 背包
     for (let i = 0; i < 36; i++) {
       const s = this.inv.slots[i];
-      const { el, img, cnt } = this.slotEls[i];
-      this._paint(el, img, cnt, s);
+      const { el, img, cnt, dur, bar } = this.slotEls[i];
+      this._paint(el, img, cnt, dur, bar, s);
       el.classList.toggle('sel', i === selected);
     }
 
     // 合成槽
     for (const shell of this.craftEls) {
       const s = this.craft[shell.i];
-      this._paint(shell.el, shell.img, shell.cnt, s);
+      this._paint(shell.el, shell.img, shell.cnt, shell.dur, shell.bar, s);
     }
 
     // 合成结果
@@ -1128,19 +1165,26 @@ export class InventoryUI {
     this._renderHeld();
   }
 
-  _paint(el, img, cnt, s) {
+  _paint(el, img, cnt, durWrap, durBar, s) {
     if (s) {
       img.src = thumbURL(s.id);
       img.style.visibility = 'visible';
       cnt.textContent = s.count > 1 ? s.count : '';
       el.classList.remove('empty');
       el._tip = this._itemTip(s);
+      const max = toolDurability(s.id);
+      if (max) {
+        setDurBar(durWrap, durBar, Number.isFinite(s.dur) ? s.dur : max, max);
+      } else {
+        durWrap.style.display = 'none';
+      }
     } else {
       img.src = EMPTY_PNG;
       img.style.visibility = 'hidden';
       cnt.textContent = '';
       el.classList.add('empty');
       el._tip = null;
+      if (durWrap) durWrap.style.display = 'none';
     }
   }
 
@@ -1156,12 +1200,21 @@ export class InventoryUI {
       else if (item.tool === 'pickaxe') lines.push('适合挖掘石质方块');
       else if (item.tool === 'axe') lines.push('适合砍伐木质方块');
       else if (item.tool === 'shovel') lines.push('适合挖掘泥土/沙子');
+      const max = toolDurability(s.id);
+      const dur = Number.isFinite(s.dur) ? s.dur : max;
+      if (max) {
+        lines.push(`耐久：${dur} / ${max}`);
+        if (dur <= max * 0.2) lines.push('⚠ 耐久度低');
+      }
     } else if (s.id < 100) {
       lines.push('方块');
       if (s.id === BLOCK.FARMLAND) lines.push('用锄头开垦草方块/泥土得到');
     }
     if (item && item.food) lines.push(`食物 +${item.food} 生命`);
     if (s.id === ITEM.SEEDS) lines.push('种在耕地上');
+    if (s.id === BLOCK.SAPLING) lines.push('种在草方块/泥土上，随机刻推进生长（约 2–3 分钟，骨粉可催熟）');
+    if (s.id === ITEM.BONE) lines.push('合成骨粉：1 骨头 → 3 骨粉');
+    if (s.id === ITEM.BONE_MEAL) lines.push('右键树苗/作物催熟，右键草地长出花草');
     if (s.count > 1) lines.push(`数量：${s.count}`);
     return { title: nameOf(s.id), lines };
   }
@@ -1185,7 +1238,7 @@ export class InventoryUI {
     if (this.held && !this.root.classList.contains('hidden')) {
       this.heldEl.style.display = 'block';
       this.heldEl.innerHTML = '';
-      this.heldEl.appendChild(makeItemIcon(this.held.id, this.held.count));
+      this.heldEl.appendChild(makeItemIcon(this.held.id, this.held.count, this.held.dur));
     } else {
       this.heldEl.style.display = 'none';
     }

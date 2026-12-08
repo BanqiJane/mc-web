@@ -7,13 +7,13 @@ import { BLOCK, BLOCKS, ITEM } from './blocks.js';
 
 // —— 生物类型配置 ——
 export const MOB_TYPES = {
-  pig:    { name: '猪',   hp: 8,  speed: 1.7, w: 0.7, h: 0.9,  hostile: false, drops: [[100, 1, 2]],
+  pig:    { name: '猪',   hp: 8,  speed: 1.7, w: 0.7, h: 0.9,  hostile: false, drops: [[100, 1, 2], [ITEM.BONE, 1, 2]],
              colors: { body: 0xf0a5a2, head: 0xf0a5a2, leg: 0xdb8f8c } },
-  sheep:  { name: '羊',   hp: 6,  speed: 1.6, w: 0.7, h: 1.2,  hostile: false, drops: [[ITEM.MUTTON, 1, 2], [BLOCK.WOOL, 1, 2]],
+  sheep:  { name: '羊',   hp: 6,  speed: 1.6, w: 0.7, h: 1.2,  hostile: false, drops: [[ITEM.MUTTON, 1, 2], [BLOCK.WOOL, 1, 2], [ITEM.BONE, 1, 2]],
              colors: { body: 0xe8e8e8, head: 0xd6cfc4, leg: 0xb0a89a } },
-  cow:    { name: '牛',   hp: 10, speed: 1.5, w: 0.75, h: 1.25, hostile: false, drops: [[101, 1, 2]],
+  cow:    { name: '牛',   hp: 10, speed: 1.5, w: 0.75, h: 1.25, hostile: false, drops: [[101, 1, 2], [ITEM.BONE, 1, 2]],
              colors: { body: 0x5b4436, head: 0x5b4436, leg: 0x4a352a } },
-  zombie: { name: '僵尸', hp: 12, speed: 2.3, w: 0.6, h: 1.9,  hostile: true,  drops: [[102, 0, 1]],
+  zombie: { name: '僵尸', hp: 12, speed: 2.3, w: 0.6, h: 1.9,  hostile: true,  drops: [[102, 0, 1], [ITEM.BONE, 1, 2]],
              colors: { body: 0x3a7a3a, head: 0x4a8a4a, leg: 0x34345e } },
 };
 
@@ -342,6 +342,13 @@ export class Mobs {
     const m = new Mob(this.scene, this.world, typeName, x, y, z);
     this.list.push(m);
     return m;
+  }
+
+  /** 立即清除全部生物（不产生掉落） */
+  clear() {
+    for (const m of this.list) m.dispose();
+    this.list.length = 0;
+    this.spawnTimer = 0;
   }
 
   /** 地表 Y（第一个实体方块上方）；列中有水返回 null */

@@ -26,10 +26,13 @@ export const RECIPES = [
   // ---------- 材料 ----------
   { name: '橡木木板', cats: ['材料'], shapeless: [[BLOCK.LOG, 1]], out: [BLOCK.PLANKS, 4] },
   { name: '木棍',     cats: ['材料'], pattern: ['X', 'X'], key: { X: BLOCK.PLANKS }, out: [ITEM.STICK, 4] },
+  { name: '骨粉',     cats: ['材料'], shapeless: [[ITEM.BONE, 1]], out: [ITEM.BONE_MEAL, 3] },
 
   // ---------- 建筑 ----------
   { name: '工作台',   cats: ['建筑'], pattern: ['XX', 'XX'], key: { X: BLOCK.PLANKS }, out: [BLOCK.CRAFTING_TABLE, 1] },
   { name: '熔炉',     cats: ['建筑'], pattern: ['XXX', 'X X', 'XXX'], key: { X: BLOCK.COBBLE }, out: [BLOCK.FURNACE, 1] },
+  { name: '石砖',     cats: ['建筑'], pattern: ['XX', 'XX'], key: { X: BLOCK.COBBLE }, out: [BLOCK.STONE_BRICKS, 4] },
+  { name: '火把',     cats: ['建筑'], pattern: ['C', 'S'], key: { C: ITEM.COAL, S: ITEM.STICK }, out: [BLOCK.TORCH, 4] },
   { name: '红石灯',   cats: ['建筑'], pattern: [' G ', 'GCG', ' G '], key: { G: BLOCK.GLASS, C: ITEM.COAL }, out: [BLOCK.LAMP_OFF, 1] },
 
   // ---------- 食物 ----------

@@ -79,6 +79,17 @@
     font-size: 12px; font-weight: bold; color: #fff;
     text-shadow: 1px 1px 0 #000; pointer-events: none;
   }
+  .slot .dur {
+    display: none;
+    position: absolute; left: 3px; right: 3px; bottom: 2px;
+    height: 3px; background: #000; border-radius: 1px;
+    overflow: hidden; pointer-events: none;
+  }
+  .slot .dur i {
+    display: block; height: 100%; width: 100%;
+    background: #45d845; transition: width 0.12s linear;
+  }
+  .slot .dur i.low { background: #ef3b3b; }
   .slot.empty img { opacity: 0; }
   .slot .num {
     position: absolute; top: 1px; left: 4px;
@@ -251,6 +262,12 @@
     font-size: 13px; font-weight: bold; color: #fff;
     text-shadow: 1px 1px 0 #000;
   }
+  #heldItem .icon .dur {
+    position: absolute; left: 3px; right: 3px; bottom: 2px;
+    height: 3px; background: #000; border-radius: 1px; overflow: hidden;
+  }
+  #heldItem .icon .dur i { display: block; height: 100%; background: #45d845; }
+  #heldItem .icon .dur i.low { background: #ef3b3b; }
   #itemTip {
     position: fixed; z-index: 45; pointer-events: none; display: none;
     min-width: 80px; max-width: 270px; padding: 5px 8px;
@@ -456,7 +473,7 @@
     <div id="blockName"></div>
     <div><canvas id="hearts" width="160" height="12"></canvas></div>
     <div id="hotbar"></div>
-    <div id="version">MineWeb v1.0 · 配方书 · 工作台 · Esc 菜单 · 自动存档</div>
+    <div id="version">MineWeb v1.0 · 配方书 · 工作台 · 动态光照 · 自动存档</div>
   </div>
 
   <div id="overlay">
@@ -508,6 +525,16 @@
       <div class="menuRow">
         <span>灵敏度 <b id="senVal">100</b>%</span>
         <input type="range" id="senRange" min="30" max="200" step="10" value="100">
+      </div>
+
+      <div class="menuSection">光照</div>
+      <div class="menuRow">
+        <span>平滑光照</span>
+        <button id="btnSmoothLight" class="mcBtn small">开</button>
+      </div>
+      <div class="menuRow">
+        <span>亮度 <b id="brightVal">50</b>%</span>
+        <input type="range" id="brightRange" min="0" max="100" step="5" value="50">
       </div>
 
       <div class="menuSection">其他</div>

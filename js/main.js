@@ -2,9 +2,9 @@
 // main.js — 入口：场景、渲染、HUD、物品栏、主循环
 // ============================================================
 import * as THREE from 'three';
-import { World, SEA, BIOME_NAMES } from './world.js';
+import { World, SEA, HEIGHT, CHUNK, BIOME_NAMES, isRandomTickable } from './world.js';
 import { Player } from './player.js';
-import { BLOCK, BLOCKS, ITEM, matOpaque, matTrans, makeCrackTextures } from './blocks.js';
+import { BLOCK, BLOCKS, ITEM, matOpaque, matTrans, lightUniforms, makeCrackTextures, itemStack, maxStackSize, toolDurability } from './blocks.js';
 import { Clouds } from './clouds.js';
 import { Inventory } from './inventory.js';
 import { InventoryUI, thumbURL, nameOf } from './ui.js';
@@ -23,6 +23,8 @@ const settings = {
   fov: 75,                  // 视野角
   renderDist: RENDER_DIST,  // 渲染距离（区块）
   sensitivity: 1,           // 鼠标灵敏度倍率
+  smoothLighting: true,     // 平滑光照（逐顶点光照 + AO）
+  brightness: 0.5,          // 亮度 0..1（洞穴/夜晚最低亮度）
 };
 
 // ---------- 渲染器 ----------
@@ -70,7 +72,11 @@ else seed = (Math.random() * 1e6) | 0;               // 全新随机
 
 const world = new World(scene, seed, RENDER_DIST);
 if (save && save.edits) world.loadEdits(save.edits);
+if (save && save.persistentLeaves) world.loadPersistentLeaves(save.persistentLeaves);
 if (save && save.settings) Object.assign(settings, save.settings); // 读档恢复设置（须在生物初始生成前）
+// 初始区块直接按读档设置构建光照，避免进游戏后整片网格重刷
+world.smoothLighting = settings.smoothLighting;
+lightUniforms.uBrightness.value = settings.brightness;
 
 // 寻找出生点：沿对角线搜索，跳过海面、沙滩、树上和洞穴口
 let sx = 8, sz = 8, sh = 0;
@@ -164,6 +170,7 @@ function updateDayNight(dt) {
   skyColor.lerp(C_SUNSET, Math.min(1, dayF * (1 - dayF) * 4) * 0.5);
   matOpaque.color.setScalar(light);
   matTrans.color.setScalar(light);
+  lightUniforms.uDayLight.value = light;
   clouds.setLight(light);
   if (!underwaterFlag()) scene.fog.color.copy(skyColor);
 
@@ -192,8 +199,12 @@ const inventory = new Inventory(36);
 if (save && Array.isArray(save.inventory)) {
   for (let i = 0; i < inventory.slots.length && i < save.inventory.length; i++) {
     const s = save.inventory[i];
-    if (s && Number.isFinite(s.id) && s.count > 0) inventory.slots[i] = { id: s.id, count: s.count };
+    if (!s || !Number.isFinite(s.id) || !(s.count > 0)) continue;
+    const stack = itemStack(s.id, s.count, s.dur);
+    if (stack.dur !== undefined && stack.dur <= 0) continue;
+    inventory.slots[i] = stack;
   }
+  inventory.normalize(); // 旧存档中可能把工具堆在一起
 }
 const invUI = new InventoryUI(inventory, {
   getSelected: () => player.slotIndex,
@@ -203,14 +214,50 @@ const invUI = new InventoryUI(inventory, {
 });
 inventory.onChange = () => { invUI.refresh(); updateHotbar(); };
 player.inventory = inventory;
+/** 骨粉：催熟树苗/作物，或让草地长出花草 */
+function applyBoneMeal(t) {
+  const held = inventory.slots[player.slotIndex];
+  if (!t || t.face[1] !== 1 || !held || held.id !== ITEM.BONE_MEAL) return false;
+  const { x, y, z, id } = t;
+  if (id === BLOCK.SAPLING) {
+    // 原版：每次 45% 概率成长；空间不足时同样消耗骨粉
+    if (Math.random() < 0.45) growTree(x, y, z);
+  } else if (id === BLOCK.CROP1 || id === BLOCK.CROP2) {
+    // 本作作物只有 3 个阶段：骨粉必定推进一级
+    world.setBlock(x, y, z, id === BLOCK.CROP1 ? BLOCK.CROP2 : BLOCK.CROP3);
+  } else if (id === BLOCK.GRASS) {
+    if (world.getBlock(x, y + 1, z) !== BLOCK.AIR) return false;
+    const r = Math.random();
+    const p = r < 0.95 ? BLOCK.TALL_GRASS : (r < 0.99 ? BLOCK.FLOWER_YELLOW : BLOCK.FLOWER_RED);
+    world.setBlock(x, y + 1, z, p);
+  } else {
+    return false;
+  }
+  held.count--;
+  if (held.count <= 0) inventory.slots[player.slotIndex] = null;
+  inventory.emitChange();
+  return true;
+}
 player.onUse = (t) => {
-  if (t.id === BLOCK.CRAFTING_TABLE) {
+  const held = inventory.slots[player.slotIndex];
+  if (held && held.id === ITEM.BONE_MEAL && applyBoneMeal(t)) return true;
+  if (t && t.id === BLOCK.CRAFTING_TABLE) {
     openCraftingTable();
     return true;
   }
   return false;
 };
 player.onBreak = (x, y, z, id, harvest) => {
+  // 树叶：几率掉树苗
+  if (id === BLOCK.LEAVES) {
+    if (Math.random() < 0.12) drops.spawn(BLOCK.SAPLING, x + 0.5, y + 0.3, z + 0.5, 1);
+    return;
+  }
+  // 杂草：几率掉麦种
+  if (id === BLOCK.TALL_GRASS) {
+    if (Math.random() < 0.6) drops.spawn(ITEM.SEEDS, x + 0.5, y + 0.3, z + 0.5, 1);
+    return;
+  }
   // 作物掉落
   if (id >= BLOCK.CROP1 && id <= BLOCK.CROP3) {
     if (id === BLOCK.CROP3) {
@@ -257,6 +304,11 @@ world.onSetBlock = (x, y, z, id) => {
       world.setBlock(x, y + 1, z, BLOCK.AIR);
       drops.spawn(ITEM.SEEDS, x + 0.5, y + 1.3, z + 0.5, 1);
     }
+    // 火把失去下方支撑 → 掉落
+    if (world.getBlock(x, y + 1, z) === BLOCK.TORCH) {
+      world.setBlock(x, y + 1, z, BLOCK.AIR);
+      drops.spawn(BLOCK.TORCH, x + 0.5, y + 1.3, z + 0.5, 1);
+    }
     // 上方沙子坠落（递归连锁整列）
     if (world.getBlock(x, y + 1, z) === BLOCK.SAND) {
       world.setBlock(x, y + 1, z, BLOCK.AIR);
@@ -293,11 +345,8 @@ world.onSetBlock = (x, y, z, id) => {
       world.setBlock(x, y, z, BLOCK.AIR);
       drops.spawnFalling(BLOCK.SAND, x, y, z);
     }
-  } else if (id === BLOCK.CROP1) {
-    scheduleGrow(x, y, z, BLOCK.CROP2, 25000); // 25秒后进入下一阶段
-  } else if (id === BLOCK.CROP2) {
-    scheduleGrow(x, y, z, BLOCK.CROP3, 25000);
   }
+  // 作物/树苗的生长由随机刻驱动，不再按放置时间排队
 };
 
 function processWaterQueue(now) {
@@ -310,18 +359,130 @@ function processWaterQueue(now) {
   }
 }
 
-// ---------- 作物生长队列 ----------
-const growQueue = [];
-function scheduleGrow(x, y, z, to, delay) {
-  growQueue.push({ x, y, z, to, t: performance.now() + delay });
-}
-function processGrowQueue(now) {
-  while (growQueue.length && growQueue[0].t <= now) {
-    const g = growQueue.shift();
-    const cur = world.getBlock(g.x, g.y, g.z);
-    if (g.to === BLOCK.CROP2 && cur === BLOCK.CROP1) world.setBlock(g.x, g.y, g.z, BLOCK.CROP2);
-    else if (g.to === BLOCK.CROP3 && cur === BLOCK.CROP2) world.setBlock(g.x, g.y, g.z, BLOCK.CROP3);
+// ---------- 随机刻（原版风格：作物 / 树苗生长） ----------
+// 原版 Java：每个 16×16×16 的 section 每 tick 抽 random_tick_speed 次（默认 3），
+// 只处理含可随机刻方块的 section；固定 20 TPS 运行，不受帧率影响。
+const RANDOM_TICK_SPEED = 3;
+const TICK_INTERVAL = 1 / 20;
+const MAX_CATCHUP_TICKS = 4; // 掉帧时最多补 4 tick，避免卡顿后集中生长
+const LEAF_DECAY_DISTANCE = 6; // 原版 Java：树叶距原木最多 6 格（可穿过树叶连接）
+const NEIGHBORS = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+let randomTickAccum = 0;
+let randomTickCount = 0; // 调试用：累计随机刻抽取次数
+
+/** 树叶是否仍通过其他树叶连接到原木（6 格内） */
+function leafConnectedToLog(x, y, z) {
+  const seen = new Set([x + ',' + y + ',' + z]);
+  const queue = [[x, y, z, 0]];
+  for (let head = 0; head < queue.length; head++) {
+    const [cx, cy, cz, d] = queue[head];
+    if (d >= LEAF_DECAY_DISTANCE) continue;
+    for (const [dx, dy, dz] of NEIGHBORS) {
+      const nx = cx + dx, ny = cy + dy, nz = cz + dz;
+      const k = nx + ',' + ny + ',' + nz;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      const nid = world.getBlock(nx, ny, nz);
+      if (nid === BLOCK.LOG) return true;
+      if (nid === BLOCK.LEAVES) queue.push([nx, ny, nz, d + 1]);
+    }
   }
+  return false;
+}
+
+function randomTick(x, y, z, id, force = false) {
+  if (id === BLOCK.CROP1) world.setBlock(x, y, z, BLOCK.CROP2);
+  else if (id === BLOCK.CROP2) world.setBlock(x, y, z, BLOCK.CROP3);
+  else if (id === BLOCK.SAPLING && (force || Math.random() < 0.5)) growTree(x, y, z);
+  else if (id === BLOCK.LEAVES) {
+    // 原版：树叶随机刻时若 6 格内没有原木（可穿过树叶）就凋零
+    if (world.persistentLeaves.has(x + ',' + y + ',' + z)) return;
+    if (leafConnectedToLog(x, y, z)) return;
+    if (Math.random() < 0.05) drops.spawn(BLOCK.SAPLING, x + 0.5, y + 0.3, z + 0.5, 1);
+    world.setBlock(x, y, z, BLOCK.AIR);
+  }
+  // 树苗被障碍挡住时 growTree 返回 false，下一次随机刻会再试
+}
+/** 执行一个游戏 tick 的随机刻 */
+function randomTickPass() {
+  // 快照：树苗长树可能跨区块放置方块，避免边遍历边改 Map
+  const chunks = [...world.chunks.values()];
+  for (const c of chunks) {
+    if (!c.meshed) continue; // 只处理当前加载的区块
+    const counts = c.rtCounts;
+    for (let sec = 0; sec < counts.length; sec++) {
+      if (!counts[sec]) continue; // 原版：section 内没有可随机刻方块则跳过
+      const y0 = sec << 4;
+      for (let i = 0; i < RANDOM_TICK_SPEED; i++) {
+        const lx = (Math.random() * CHUNK) | 0;
+        const ly = y0 + ((Math.random() * CHUNK) | 0);
+        const lz = (Math.random() * CHUNK) | 0;
+        const id = c.data[(ly * CHUNK + lz) * CHUNK + lx];
+        randomTickCount++;
+        if (isRandomTickable(id)) {
+          randomTick(c.cx * CHUNK + lx, ly, c.cz * CHUNK + lz, id);
+        }
+      }
+    }
+  }
+}
+/** 按真实时间累计，固定 20 TPS 执行随机刻 */
+function processRandomTicks(dt) {
+  randomTickAccum = Math.min(randomTickAccum + dt, TICK_INTERVAL * MAX_CATCHUP_TICKS);
+  while (randomTickAccum >= TICK_INTERVAL) {
+    randomTickAccum -= TICK_INTERVAL;
+    randomTickPass();
+  }
+}
+/** 调试：把所有已加载区块中的作物/树苗各推进一次 */
+function pumpGrowthEverywhere() {
+  for (const c of world.chunks.values()) {
+    for (let y = 0; y < HEIGHT; y++) {
+      for (let z = 0; z < 16; z++) {
+        for (let x = 0; x < 16; x++) {
+          const id = c.data[(y * 16 + z) * 16 + x];
+          if (id !== BLOCK.LEAVES && isRandomTickable(id)) {
+            randomTick(c.cx * 16 + x, y, c.cz * 16 + z, id, true);
+          }
+        }
+      }
+    }
+  }
+}
+
+/** 树苗长成橡树：先校验整棵树的空间，有障碍/邻树树冠则生长失败 */
+function growTree(x, y, z) {
+  if (world.getBlock(x, y, z) !== BLOCK.SAPLING) return false;
+  const ground = world.getBlock(x, y - 1, z);
+  if (ground !== BLOCK.GRASS && ground !== BLOCK.DIRT) return false;
+  const t = 4 + ((Math.random() * 3) | 0);
+  if (y + t + 1 >= 64) return false;
+
+  // 收集整棵树要占据的格子
+  const cells = [];
+  for (let dy = 0; dy < t; dy++) cells.push([x, y + dy, z, BLOCK.LOG]);
+  for (let ly = y + t - 2; ly <= y + t - 1; ly++) {
+    for (let dx = -2; dx <= 2; dx++) {
+      for (let dz = -2; dz <= 2; dz++) {
+        if (Math.abs(dx) === 2 && Math.abs(dz) === 2 && Math.random() < 0.5) continue;
+        cells.push([x + dx, ly, z + dz, BLOCK.LEAVES]);
+      }
+    }
+  }
+  for (let dx = -1; dx <= 1; dx++)
+    for (let dz = -1; dz <= 1; dz++) cells.push([x + dx, y + t, z + dz, BLOCK.LEAVES]);
+  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]])
+    cells.push([x + dx, y + t + 1, z + dz, BLOCK.LEAVES]);
+
+  // 空间校验：除树苗自身外必须全是空气；已有树叶也算障碍，避免两棵树互相嵌套
+  for (const [wx, wy, wz] of cells) {
+    if (wy < 0 || wy >= 64) return false;
+    const cur = world.getBlock(wx, wy, wz);
+    const self = wx === x && wy === y && wz === z;
+    if (cur !== BLOCK.AIR && !(self && cur === BLOCK.SAPLING)) return false;
+  }
+  for (const [wx, wy, wz, id] of cells) world.setBlock(wx, wy, wz, id);
+  return true;
 }
 
 // ---------- 熔炉附近判定（熔炼配方条件） ----------
@@ -358,19 +519,26 @@ function updateUnderwaterFrame() {
 // ---------- 自动存档 ----------
 /** 存档用物品栏快照：把合成栏 / 光标上的物品并入空位，避免开着物品栏刷新时丢物品 */
 function inventorySnapshot() {
-  const snap = inventory.slots.map(s => s ? { id: s.id, count: s.count } : null);
+  const snap = inventory.slots.map(s => s ? itemStack(s.id, s.count, s.dur) : null);
   for (const s of [...invUI.craft, invUI.held]) {
     if (!s || s.count <= 0) continue;
+    const limit = maxStackSize(s.id);
     let n = s.count;
-    for (const t of snap) {
-      if (n <= 0) break;
-      if (t && t.id === s.id && t.count < 64) {
-        const k = Math.min(64 - t.count, n);
-        t.count += k; n -= k;
+    if (limit > 1) {
+      for (const t of snap) {
+        if (n <= 0) break;
+        if (t && t.id === s.id && t.count < limit) {
+          const k = Math.min(limit - t.count, n);
+          t.count += k; n -= k;
+        }
       }
     }
     for (let i = 0; i < snap.length && n > 0; i++) {
-      if (!snap[i]) { snap[i] = { id: s.id, count: n }; n = 0; }
+      if (!snap[i]) {
+        const k = Math.min(limit, n);
+        snap[i] = itemStack(s.id, k, s.dur);
+        n -= k;
+      }
     }
   }
   return snap;
@@ -388,6 +556,7 @@ function saveGame() {
     inventory: inventorySnapshot(),
     settings,
     edits: world.serializeEdits(),
+    persistentLeaves: world.serializePersistentLeaves(),
   });
 }
 setInterval(saveGame, 30000); // 每30秒自动存档
@@ -406,7 +575,7 @@ const startBtn = document.getElementById('startBtn');
 const lockHint = document.getElementById('lockHint');
 
 const EMPTY_PNG = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
-const slots = [], slotImgs = [], slotCnts = [];
+const slots = [], slotImgs = [], slotCnts = [], slotDurs = [], slotDurBars = [];
 for (let i = 0; i < 9; i++) {
   const slot = document.createElement('div');
   slot.className = 'slot';
@@ -417,11 +586,17 @@ for (let i = 0; i < 9; i++) {
   img.draggable = false;
   const cnt = document.createElement('span');
   cnt.className = 'cnt';
-  slot.append(num, img, cnt);
+  const dur = document.createElement('div');
+  dur.className = 'dur';
+  const durBar = document.createElement('i');
+  dur.appendChild(durBar);
+  slot.append(num, img, cnt, dur);
   hotbarEl.appendChild(slot);
   slots.push(slot);
   slotImgs.push(img);
   slotCnts.push(cnt);
+  slotDurs.push(dur);
+  slotDurBars.push(durBar);
 }
 function updateHotbar() {
   for (let i = 0; i < 9; i++) {
@@ -429,6 +604,16 @@ function updateHotbar() {
     slots[i].classList.toggle('empty', !s);
     slotImgs[i].src = s ? thumbURL(s.id) : EMPTY_PNG;
     slotCnts[i].textContent = s && s.count > 1 ? s.count : '';
+    const max = s ? toolDurability(s.id) : 0;
+    if (max) {
+      const dur = Number.isFinite(s.dur) ? s.dur : max;
+      const ratio = Math.max(0, Math.min(1, dur / max));
+      slotDurs[i].style.display = 'block';
+      slotDurBars[i].style.width = (ratio * 100).toFixed(1) + '%';
+      slotDurBars[i].classList.toggle('low', ratio <= 0.2);
+    } else {
+      slotDurs[i].style.display = 'none';
+    }
   }
   const s = inventory.slots[player.slotIndex];
   blockName.textContent = s ? nameOf(s.id) : '空手';
@@ -587,6 +772,8 @@ const btnMapMobs = $id('btnMapMobs');
 const fovRange = $id('fovRange'), fovVal = $id('fovVal');
 const rdRange = $id('rdRange'), rdVal = $id('rdVal');
 const senRange = $id('senRange'), senVal = $id('senVal');
+const btnSmoothLight = $id('btnSmoothLight');
+const brightRange = $id('brightRange'), brightVal = $id('brightVal');
 const btnMobSpawn = $id('btnMobSpawn');
 const btnSaveGame = $id('btnSave');
 const btnFull = $id('btnFull');
@@ -603,6 +790,9 @@ function refreshMenuUI() {
   rdVal.textContent = settings.renderDist;
   senRange.value = Math.round(settings.sensitivity * 100);
   senVal.textContent = Math.round(settings.sensitivity * 100) + '%';
+  btnSmoothLight.textContent = settings.smoothLighting ? '开' : '关';
+  brightRange.value = Math.round(settings.brightness * 100);
+  brightVal.textContent = Math.round(settings.brightness * 100);
   btnMobSpawn.textContent = settings.mobSpawn ? '开' : '关';
   menuInfo.textContent =
     `种子 ${seed} · 坐标 ${player.pos.x.toFixed(0)}, ${player.pos.y.toFixed(0)}, ${player.pos.z.toFixed(0)}`;
@@ -643,6 +833,16 @@ senRange.addEventListener('input', () => {
   applySettings();
   senVal.textContent = senRange.value + '%';
 });
+btnSmoothLight.addEventListener('click', () => {
+  settings.smoothLighting = !settings.smoothLighting;
+  applySettings();
+  refreshMenuUI();
+});
+brightRange.addEventListener('input', () => {
+  settings.brightness = +brightRange.value / 100;
+  applySettings();
+  brightVal.textContent = brightRange.value;
+});
 btnSaveGame.addEventListener('click', () => {
   saveGame();
   btnSaveGame.textContent = '已保存 ✓';
@@ -671,6 +871,9 @@ function applySettings() {
   world.renderDist = settings.renderDist;
   player.sensitivity = settings.sensitivity;
   mobs.spawning = settings.mobSpawn;
+  if (!settings.mobSpawn) mobs.clear(); // 关闭生成时立即清除现有生物
+  world.setSmoothLighting(settings.smoothLighting);
+  lightUniforms.uBrightness.value = settings.brightness;
   recomputeFog();
   document.getElementById('mapWrap').classList.toggle('hidden', !settings.minimap);
 }
@@ -701,6 +904,9 @@ const MAP_COLORS = [];
   C(BLOCK.CROP2, 90, 140, 50); C(BLOCK.CROP3, 200, 170, 70);
   C(BLOCK.SNOW, 235, 238, 246); C(BLOCK.CACTUS, 70, 130, 50);
   C(BLOCK.CRAFTING_TABLE, 166, 130, 76); C(BLOCK.FARMLAND, 110, 72, 44);
+  C(BLOCK.SAPLING, 58, 132, 40); C(BLOCK.TALL_GRASS, 88, 158, 54);
+  C(BLOCK.FLOWER_YELLOW, 232, 200, 70); C(BLOCK.FLOWER_RED, 206, 70, 70);
+  C(BLOCK.TORCH, 250, 172, 66); C(BLOCK.STONE_BRICKS, 138, 138, 138);
 }
 
 let mapTimer = 0, mapLastX = 1e9, mapLastZ = 1e9;
@@ -874,7 +1080,7 @@ function loop(now) {
   updateDayNight(dt);
   clouds.update(dt, player.pos.x, player.pos.z);
   processWaterQueue(now);
-  processGrowQueue(now);
+  processRandomTicks(dt);
   updateUnderwaterFrame();
   if (active) {
     drops.update(dt, player, inventory);
@@ -935,8 +1141,9 @@ requestAnimationFrame(loop);
 // 调试钩子：?debug=1 时暴露内部对象，便于在控制台/自动化中检查游戏状态
 if (qs.get('debug')) {
   window.MC = {
-    player, world, scene, camera, renderer, BLOCKS, matOpaque, matTrans, clouds,
+    player, world, scene, camera, renderer, BLOCKS, matOpaque, matTrans, lightUniforms, clouds,
     inventory, drops, invUI,
+    getLight(x, y, z) { return { sky: world.getSkyLight(x, y, z), block: world.getBlockLight(x, y, z) }; },
     get timeOfDay() { return timeOfDay; },
     setTime(t) { timeOfDay = ((t % 1) + 1) % 1; },
     tickDayNight(dt) { updateDayNight(dt); },
@@ -949,7 +1156,10 @@ if (qs.get('debug')) {
     mobs,
     setHp(n) { player.hp = Math.max(0, Math.min(20, n)); drawHearts(); },
     pumpWater() { processWaterQueue(Infinity); },
-    pumpGrow() { processGrowQueue(Infinity); },
+    pumpGrow() { pumpGrowthEverywhere(); },
+    tickRandom(n = 1) { for (let i = 0; i < n; i++) randomTickPass(); },
+    get randomTickAccum() { return randomTickAccum; },
+    get randomTickCount() { return randomTickCount; },
     tickUnderwater() { updateUnderwaterFrame(); },
     get waterQueueLength() { return waterQueue.length; },
     save: saveGame,

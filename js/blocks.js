@@ -10,6 +10,8 @@ export const BLOCK = {
   COAL_ORE: 12, IRON_ORE: 13, GOLD_ORE: 14, DIAMOND_ORE: 15, WOOL: 16,
   FURNACE: 17, LAMP_OFF: 18, LAMP_ON: 19, CROP1: 20, CROP2: 21, CROP3: 22,
   SNOW: 23, CACTUS: 24, CRAFTING_TABLE: 25, FARMLAND: 26,
+  SAPLING: 27, TALL_GRASS: 28, FLOWER_YELLOW: 29, FLOWER_RED: 30,
+  TORCH: 31, STONE_BRICKS: 32,
 };
 
 /** 图集尺寸：8x8 个 16px 贴图 */
@@ -25,6 +27,8 @@ const T = {
   FURNACE_TOP: 18, FURNACE_SIDE: 19, LAMP_OFF: 20, LAMP_ON: 21,
   CROP1: 22, CROP2: 23, CROP3: 24, SNOW: 25, CACTUS: 26,
   CRAFTING_TOP: 27, CRAFTING_SIDE: 28, FARMLAND: 29,
+  SAPLING: 30, TALL_GRASS: 31, FLOWER_YELLOW: 32, FLOWER_RED: 33,
+  TORCH: 34, STONE_BRICKS: 35,
 };
 
 /** 可复现的小型随机数生成器 */
@@ -141,6 +145,36 @@ drawOre(T.DIAMOND_ORE, [98, 231, 216], 117);
 }
 // 沙子
 speckle(T.SAND, [219, 207, 160], 10, 106);
+// 石砖：规整砖块 + 深色灰缝
+{
+  const [ox, oy] = tileOrigin(T.STONE_BRICKS);
+  const rng = mulberry32(133);
+  for (let y = 0; y < TILE; y++)
+    for (let x = 0; x < TILE; x++) {
+      const n = (rng() - 0.5) * 18;
+      px(ox, oy, x, y, 132 + n, 132 + n, 132 + n);
+    }
+  // 横向砖缝（每 4 像素）
+  for (const y of [0, 4, 8, 12]) {
+    for (let x = 0; x < TILE; x++) px(ox, oy, x, y, 82, 82, 82);
+  }
+  // 竖向砖缝：隔行错开
+  for (let row = 0; row < 4; row++) {
+    const y0 = row * 4 + 1;
+    const offset = row % 2 === 0 ? 0 : 4;
+    for (let x = offset; x < TILE; x += 8) {
+      for (let y = y0; y < y0 + 3; y++) px(ox, oy, x, y, 82, 82, 82);
+    }
+  }
+  // 砖面高光
+  for (let row = 0; row < 4; row++) {
+    const y0 = row * 4 + 1;
+    const offset = row % 2 === 0 ? 0 : 4;
+    for (let x = offset + 1; x < TILE; x += 8) {
+      for (let y = y0; y < y0 + 2; y++) px(ox, oy, x, y, 158, 158, 158);
+    }
+  }
+}
 // 原木侧面：竖向条纹
 {
   const [ox, oy] = tileOrigin(T.LOG_SIDE);
@@ -362,6 +396,73 @@ drawCrop(T.CROP3, 3);
     }
   }
 }
+// 树苗 / 杂草 / 花朵（透明底，交叉面渲染）
+function plantPixel(ti, x, y, r, gr, b) {
+  const [ox, oy] = tileOrigin(ti);
+  px(ox, oy, x, y, r, gr, b);
+}
+{
+  // 橡树树苗：短木茎 + 层叠绿叶
+  const stem = [[7, 15], [7, 14], [8, 14], [8, 13], [7, 12], [8, 11]];
+  for (const [x, y] of stem) plantPixel(T.SAPLING, x, y, 96, 66, 34);
+  const leaves = [
+    [5, 11], [6, 11], [7, 11], [8, 11], [9, 11], [10, 11],
+    [4, 12], [5, 12], [6, 12], [9, 12], [10, 12], [11, 12],
+    [5, 9], [6, 9], [7, 9], [8, 9], [9, 9], [10, 9],
+    [6, 8], [7, 8], [8, 8], [9, 8], [7, 7], [8, 7],
+  ];
+  leaves.forEach(([x, y], i) => {
+    const c = i % 3 === 0 ? [46, 108, 34] : i % 3 === 1 ? [64, 140, 46] : [36, 86, 28];
+    plantPixel(T.SAPLING, x, y, ...c);
+  });
+}
+{
+  // 杂草：几簇高低错落的草叶
+  const rng = mulberry32(216);
+  for (const x of [2, 4, 6, 8, 10, 12, 14]) {
+    const h = 5 + ((rng() * 5) | 0);
+    for (let y = 0; y < h; y++) {
+      const c = y > h - 3 ? [96, 178, 58] : [52, 124, 40];
+      plantPixel(T.TALL_GRASS, x + (y > h / 2 ? 1 : 0), 15 - y, ...c);
+    }
+  }
+}
+function drawFlower(ti, petal, center) {
+  for (let y = 9; y < 15; y++) {
+    plantPixel(ti, 7, y, 44, 118, 38);
+    plantPixel(ti, 8, y, 62, 142, 46);
+  }
+  plantPixel(ti, 5, 11, 52, 132, 42); plantPixel(ti, 6, 11, 68, 152, 48);
+  plantPixel(ti, 9, 12, 52, 132, 42); plantPixel(ti, 10, 12, 68, 152, 48);
+  const petals = [[7, 5], [8, 5], [5, 6], [6, 6], [9, 6], [10, 6],
+    [5, 7], [6, 7], [9, 7], [10, 7], [7, 8], [8, 8]];
+  for (const [x, y] of petals) plantPixel(ti, x, y, ...petal);
+  plantPixel(ti, 7, 6, ...center); plantPixel(ti, 8, 6, ...center);
+  plantPixel(ti, 7, 7, ...center); plantPixel(ti, 8, 7, ...center);
+}
+drawFlower(T.FLOWER_YELLOW, [244, 206, 62], [166, 116, 36]);
+drawFlower(T.FLOWER_RED, [206, 58, 58], [92, 42, 32]);
+// 火把：木柄 + 顶部火焰（透明底，交叉面渲染）
+{
+  const [ox, oy] = tileOrigin(T.TORCH);
+  for (let y = 6; y < 16; y++) {
+    px(ox, oy, 7, y, 126, 86, 46);
+    px(ox, oy, 8, y, 88, 58, 30);
+  }
+  // 火焰外焰
+  for (let y = 2; y < 7; y++) {
+    for (let x = 6; x <= 9; x++) {
+      if ((x === 6 || x === 9) && (y === 2 || y === 6)) continue;
+      px(ox, oy, x, y, 236, 122, 28);
+    }
+  }
+  // 内焰
+  px(ox, oy, 7, 4, 255, 214, 84); px(ox, oy, 8, 4, 255, 190, 54);
+  px(ox, oy, 7, 5, 255, 236, 140); px(ox, oy, 8, 5, 255, 214, 84);
+  px(ox, oy, 7, 3, 255, 246, 176); px(ox, oy, 8, 3, 255, 220, 100);
+  px(ox, oy, 6, 7, 255, 176, 44); px(ox, oy, 9, 7, 255, 150, 32);
+  px(ox, oy, 8, 1, 255, 240, 170);
+}
 // 工作台顶面：木板底 + 深色边框 + 3x3 合成网格刻线
 {
   const [ox, oy] = tileOrigin(T.CRAFTING_TOP);
@@ -451,14 +552,67 @@ for (let ti = 0; ti < COLS * COLS; ti++) {
   });
 }
 
-/** 不透明方块材质（光照烘焙进顶点色） */
+/** 不透明方块材质（光照烘焙进顶点色；掉落物等不使用动态光照的物件） */
 export const matOpaque = new THREE.MeshBasicMaterial({ map: texture, vertexColors: true });
 
-/** 半透明方块材质（水 / 玻璃） */
+/** 半透明方块材质（水 / 玻璃；掉落物等不使用动态光照的物件） */
 export const matTrans = new THREE.MeshBasicMaterial({
   map: texture, vertexColors: true,
   transparent: true, depthWrite: false, side: THREE.DoubleSide,
 });
+
+// ---------- 动态光照材质（天空光 + 方块光） ----------
+/** 全局光照 uniform：昼夜天空亮度 / 玩家亮度设置 */
+export const lightUniforms = {
+  uDayLight: { value: 1 },
+  uBrightness: { value: 0.5 },
+};
+
+/**
+ * 区块网格专用材质：在标准 MeshBasicMaterial 上注入逐顶点光照。
+ * 顶点颜色继续承担面明暗与 AO；aLightSky / aLightBlock 为 0..1 的光照强度。
+ */
+function makeChunkMaterial(transparent) {
+  const m = new THREE.MeshBasicMaterial({
+    map: texture, vertexColors: true,
+    ...(transparent ? { transparent: true, depthWrite: false, side: THREE.DoubleSide } : {}),
+  });
+  m.onBeforeCompile = (shader) => {
+    shader.uniforms.uDayLight = lightUniforms.uDayLight;
+    shader.uniforms.uBrightness = lightUniforms.uBrightness;
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>
+attribute float aLightSky;
+attribute float aLightBlock;
+varying float vLightSky;
+varying float vLightBlock;`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>
+vLightSky = aLightSky;
+vLightBlock = aLightBlock;`);
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>
+varying float vLightSky;
+varying float vLightBlock;
+uniform float uDayLight;
+uniform float uBrightness;`)
+      .replace('#include <color_fragment>', `#include <color_fragment>
+// 原版风格：天空光受昼夜影响，方块光（火把）恒定；取两者较亮值
+float lightFloor = mix(0.02, 0.20, uBrightness);
+float lightCurve = mix(1.9, 1.15, uBrightness);
+float skyLevel = lightFloor + (1.0 - lightFloor) * pow(vLightSky, lightCurve);
+float blockLevel = lightFloor + (1.0 - lightFloor) * pow(vLightBlock, lightCurve);
+float lightLevel = max(skyLevel * uDayLight, blockLevel);
+diffuseColor.rgb *= lightLevel;`);
+  };
+  m.customProgramCacheKey = () => transparent ? 'mineweb-light-trans' : 'mineweb-light-opaque';
+  return m;
+}
+
+/** 不透明区块材质（带动态光照） */
+export const matChunkOpaque = makeChunkMaterial(false);
+
+/** 半透明区块材质（带动态光照） */
+export const matChunkTrans = makeChunkMaterial(true);
 
 // ---------- 方块注册表 ----------
 // solid: 碰撞　transparent: 邻面剔除　cross: 交叉面渲染（作物）
@@ -472,10 +626,10 @@ export const BLOCKS = [
   { name: '圆石',     solid: true,  transparent: false, tiles: { top: T.COBBLE, side: T.COBBLE, bottom: T.COBBLE }, hard: 3.5, mat: 'stone', minTier: 1 },
   { name: '沙子',     solid: true,  transparent: false, tiles: { top: T.SAND, side: T.SAND, bottom: T.SAND }, hard: 0.75, mat: 'dirt' },
   { name: '橡木原木', solid: true,  transparent: false, tiles: { top: T.LOG_TOP, side: T.LOG_SIDE, bottom: T.LOG_TOP }, hard: 3, mat: 'wood' },
-  { name: '橡树树叶', solid: true,  transparent: false, tiles: { top: T.LEAVES, side: T.LEAVES, bottom: T.LEAVES }, hard: 0.35 },
+  { name: '橡树树叶', solid: true,  transparent: false, tiles: { top: T.LEAVES, side: T.LEAVES, bottom: T.LEAVES }, hard: 0.35, opacity: 1 },
   { name: '橡木木板', solid: true,  transparent: false, tiles: { top: T.PLANKS, side: T.PLANKS, bottom: T.PLANKS }, hard: 3, mat: 'wood' },
   { name: '玻璃',     solid: true,  transparent: true,  tiles: { top: T.GLASS, side: T.GLASS, bottom: T.GLASS }, hard: 0.5 },
-  { name: '水',       solid: false, transparent: true,  tiles: { top: T.WATER, side: T.WATER, bottom: T.WATER }, hard: Infinity, drop: 0 },
+  { name: '水',       solid: false, transparent: true,  tiles: { top: T.WATER, side: T.WATER, bottom: T.WATER }, hard: Infinity, drop: 0, opacity: 1 },
   { name: '基岩',     solid: true,  transparent: false, tiles: { top: T.BEDROCK, side: T.BEDROCK, bottom: T.BEDROCK }, hard: Infinity },
   { name: '煤矿石',   solid: true,  transparent: false, tiles: { top: T.COAL_ORE, side: T.COAL_ORE, bottom: T.COAL_ORE }, hard: 4, drop: 104, mat: 'stone', minTier: 1 },
   { name: '铁矿石',   solid: true,  transparent: false, tiles: { top: T.IRON_ORE, side: T.IRON_ORE, bottom: T.IRON_ORE }, hard: 4.5, mat: 'stone', minTier: 2 },
@@ -484,7 +638,7 @@ export const BLOCKS = [
   { name: '羊毛',     solid: true,  transparent: false, tiles: { top: T.WOOL, side: T.WOOL, bottom: T.WOOL }, hard: 0.8 },
   { name: '熔炉',     solid: true,  transparent: false, tiles: { top: T.FURNACE_TOP, side: T.FURNACE_SIDE, bottom: T.FURNACE_TOP }, hard: 3.5, mat: 'stone', minTier: 1 },
   { name: '红石灯',   solid: true,  transparent: false, tiles: { top: T.LAMP_OFF, side: T.LAMP_OFF, bottom: T.LAMP_OFF }, hard: 0.8 },
-  { name: '红石灯(亮)', solid: true, transparent: false, tiles: { top: T.LAMP_ON, side: T.LAMP_ON, bottom: T.LAMP_ON }, hard: 0.8, drop: BLOCK.LAMP_OFF },
+  { name: '红石灯(亮)', solid: true, transparent: false, tiles: { top: T.LAMP_ON, side: T.LAMP_ON, bottom: T.LAMP_ON }, hard: 0.8, drop: BLOCK.LAMP_OFF, light: 15 },
   { name: '小麦苗',   solid: false, transparent: true,  tiles: { top: T.CROP1, side: T.CROP1, bottom: T.CROP1 }, hard: 0.05, drop: 0, cross: true },
   { name: '小麦',     solid: false, transparent: true,  tiles: { top: T.CROP2, side: T.CROP2, bottom: T.CROP2 }, hard: 0.05, drop: 0, cross: true },
   { name: '成熟小麦', solid: false, transparent: true,  tiles: { top: T.CROP3, side: T.CROP3, bottom: T.CROP3 }, hard: 0.05, drop: 0, cross: true },
@@ -492,7 +646,25 @@ export const BLOCKS = [
   { name: '仙人掌',   solid: true,  transparent: true,  tiles: { top: T.CACTUS, side: T.CACTUS, bottom: T.CACTUS }, hard: 0.4, cross: true },
   { name: '工作台',   solid: true,  transparent: false, tiles: { top: T.CRAFTING_TOP, side: T.CRAFTING_SIDE, bottom: T.PLANKS }, hard: 2.5, mat: 'wood' },
   { name: '耕地',     solid: true,  transparent: false, tiles: { top: T.FARMLAND, side: T.DIRT, bottom: T.DIRT }, hard: 0.6, drop: BLOCK.DIRT, mat: 'dirt' },
+  { name: '橡树树苗', solid: false, transparent: true,  tiles: { top: T.SAPLING, side: T.SAPLING, bottom: T.SAPLING }, hard: 0.1, cross: true, crossHeight: 0.55 },
+  { name: '杂草',     solid: false, transparent: true,  tiles: { top: T.TALL_GRASS, side: T.TALL_GRASS, bottom: T.TALL_GRASS }, hard: 0.02, cross: true, crossHeight: 0.7, drop: 0 },
+  { name: '蒲公英',   solid: false, transparent: true,  tiles: { top: T.FLOWER_YELLOW, side: T.FLOWER_YELLOW, bottom: T.FLOWER_YELLOW }, hard: 0.02, cross: true, crossHeight: 0.75 },
+  { name: '虞美人',   solid: false, transparent: true,  tiles: { top: T.FLOWER_RED, side: T.FLOWER_RED, bottom: T.FLOWER_RED }, hard: 0.02, cross: true, crossHeight: 0.75 },
+  { name: '火把',     solid: false, transparent: true,  tiles: { top: T.TORCH, side: T.TORCH, bottom: T.TORCH }, hard: 0.1, cross: true, crossHeight: 0.7, light: 14 },
+  { name: '石砖',     solid: true,  transparent: false, tiles: { top: T.STONE_BRICKS, side: T.STONE_BRICKS, bottom: T.STONE_BRICKS }, hard: 3.5, mat: 'stone', minTier: 1 },
 ];
+
+// ---------- 光照属性表 ----------
+// 15 = 完全不透光；0 = 完全透明；1 = 树叶/水等额外衰减 1 级
+export const LIGHT_OPACITY = new Uint8Array(BLOCKS.length);
+// 方块自身发光等级（火把 14、亮着的红石灯 15）
+export const LIGHT_EMIT = new Uint8Array(BLOCKS.length);
+for (let i = 0; i < BLOCKS.length; i++) {
+  const def = BLOCKS[i];
+  if (!def) continue;
+  LIGHT_OPACITY[i] = def.opacity !== undefined ? def.opacity : (def.transparent ? 0 : 15);
+  LIGHT_EMIT[i] = def.light || 0;
+}
 
 // ---------- 非方块物品（食物 / 材料 / 工具 / 麦种） ----------
 /** 物品 ID（>=100 的都不是方块） */
@@ -508,6 +680,7 @@ export const ITEM = {
   MUTTON: 127, COOKED_MUTTON: 128,
   WOOD_SWORD: 129, STONE_SWORD: 130, IRON_SWORD: 131, DIAMOND_SWORD: 132,
   WOOD_HOE: 133, STONE_HOE: 134, IRON_HOE: 135, DIAMOND_HOE: 136,
+  BONE: 137, BONE_MEAL: 138,
 };
 
 export const ITEMS = {
@@ -546,7 +719,33 @@ export const ITEMS = {
   [ITEM.STONE_HOE]: { name: '石锄', tool: 'hoe', tier: 2 },
   [ITEM.IRON_HOE]: { name: '铁锄', tool: 'hoe', tier: 3 },
   [ITEM.DIAMOND_HOE]: { name: '钻石锄', tool: 'hoe', tier: 4 },
+  [ITEM.BONE]: { name: '骨头' },
+  [ITEM.BONE_MEAL]: { name: '骨粉' },
 };
+
+/** 工具耐久上限（按材质等级：木 / 石 / 铁 / 钻石） */
+const TOOL_DURABILITY = [0, 59, 131, 250, 1561];
+for (const item of Object.values(ITEMS)) {
+  if (item.tool) item.durability = TOOL_DURABILITY[item.tier] || 1;
+}
+
+/** 物品堆叠上限（工具不可堆叠） */
+export function maxStackSize(id) {
+  return ITEMS[id] && ITEMS[id].tool ? 1 : 64;
+}
+
+/** 物品耐久上限；非工具返回 0 */
+export function toolDurability(id) {
+  return ITEMS[id] ? (ITEMS[id].durability || 0) : 0;
+}
+
+/** 创建物品堆；工具自动带满耐久（也可传入已有耐久） */
+export function itemStack(id, count = 1, dur) {
+  const s = { id, count };
+  const max = toolDurability(id);
+  if (max) s.dur = Number.isFinite(dur) ? Math.max(0, Math.min(max, dur)) : max;
+  return s;
+}
 
 const _itemIcons = new Map();
 /** 物品像素图标画布（缓存） */
@@ -602,6 +801,19 @@ export function getItemIcon(id) {
   } else if (id === ITEM.BREAD) {
     F(2, 6, 12, 5, '#b07f3e'); F(3, 5, 10, 2, '#d8a45e'); F(2, 6, 12, 1, '#caa06a');
     F(4, 8, 2, 1, '#8a5f2c'); F(8, 8, 2, 1, '#8a5f2c');
+  } else if (id === ITEM.BONE) {
+    // 骨头：斜置骨干 + 两端骨节
+    for (let i = 0; i < 8; i++) F(3 + i, 12 - i, 3, 3, '#e8e6dc');
+    F(2, 10, 3, 3, '#f6f4ea'); F(4, 8, 3, 3, '#f6f4ea');
+    F(9, 5, 4, 3, '#f6f4ea'); F(11, 3, 3, 4, '#f6f4ea');
+    F(5, 10, 1, 1, '#bdbbb0'); F(10, 5, 1, 1, '#bdbbb0');
+  } else if (id === ITEM.BONE_MEAL) {
+    // 骨粉：一小堆白色粉末
+    for (const [x, y] of [[5, 12], [6, 12], [7, 12], [8, 12], [9, 12],
+      [4, 11], [5, 11], [6, 11], [7, 11], [8, 11], [9, 11], [10, 11],
+      [5, 10], [6, 10], [7, 10], [8, 10], [9, 10],
+      [6, 9], [7, 9], [8, 9]]) F(x, y, 1, 1, '#f2f2ec');
+    F(7, 8, 1, 1, '#ffffff');
   } else {
     // 肉类（生 / 熟）
     const palettes = {

@@ -175,6 +175,7 @@ export class Player {
         const heldItem = held && ITEMS[held.id];
         const dmg = heldItem && heldItem.tool === 'sword' ? (heldItem.damage || 4) : 3;
         hit.mob.hurt(dmg, this.pos);
+        this._damageHeldTool(1);
         this._lastPunch = now;
         punching = true;
       }
@@ -208,6 +209,7 @@ export class Player {
           this.world.setBlock(t.x, t.y, t.z, BLOCK.AIR);
           if (this.onBreak) this.onBreak(t.x, t.y, t.z, t.id, harvest);
           this.mining = null;
+          this._damageHeldTool(1);
         }
       } else {
         this.mining = null;
@@ -336,6 +338,18 @@ export class Player {
       if (t.id !== BLOCK.GRASS && t.id !== BLOCK.DIRT) return false;
       if (this.world.getBlock(t.x, t.y + 1, t.z) !== BLOCK.AIR) return false;
       this.world.setBlock(t.x, t.y, t.z, BLOCK.FARMLAND);
+      this._damageHeldTool(1);
+      return true;
+    }
+    // 树苗：种在草方块/泥土顶面（会从树叶掉落）
+    if (item.id === BLOCK.SAPLING) {
+      if (!t || t.face[1] !== 1) return false;
+      if (t.id !== BLOCK.GRASS && t.id !== BLOCK.DIRT) return false;
+      if (this.world.getBlock(t.x, t.y + 1, t.z) !== BLOCK.AIR) return false;
+      this.world.setBlock(t.x, t.y + 1, t.z, BLOCK.SAPLING);
+      item.count--;
+      if (item.count <= 0) this.inventory.slots[this.slotIndex] = null;
+      this.inventory.emitChange();
       return true;
     }
     // 麦种：种在耕地顶面
@@ -349,6 +363,16 @@ export class Player {
       this.inventory.emitChange();
       return true;
     }
+    // 火把：只能放在实体方块顶面（避免悬空）
+    if (item.id === BLOCK.TORCH) {
+      if (!t || t.face[1] !== 1 || !BLOCKS[t.id].solid) return false;
+      if (this.world.getBlock(t.x, t.y + 1, t.z) !== BLOCK.AIR) return false;
+      this.world.setBlock(t.x, t.y + 1, t.z, BLOCK.TORCH);
+      item.count--;
+      if (item.count <= 0) this.inventory.slots[this.slotIndex] = null;
+      this.inventory.emitChange();
+      return true;
+    }
     const bdef = BLOCKS[item.id];
     if (!bdef) return false;
     if (!t) return false;
@@ -356,7 +380,8 @@ export class Player {
     const cur = this.world.getBlock(bx, by, bz);
     if (cur !== BLOCK.AIR && cur !== BLOCK.WATER) return false;
     if (bdef.solid && this._intersectsPlayer(bx, by, bz)) return false;
-    this.world.setBlock(bx, by, bz, item.id);
+    // 玩家放置的树叶不参与自然凋零（原版 persistent 行为）
+    this.world.setBlock(bx, by, bz, item.id, item.id === BLOCK.LEAVES);
     item.count--;
     if (item.count <= 0) this.inventory.slots[this.slotIndex] = null;
     this.inventory.emitChange();
@@ -378,6 +403,22 @@ export class Player {
     if (this.onDamaged) this.onDamaged();
     if (this.onHpChange) this.onHpChange();
     if (this.hp <= 0 && this.onDeath) this.onDeath();
+  }
+
+  /** 消耗手持工具耐久；耗尽后移除并通知 */
+  _damageHeldTool(n = 1) {
+    if (!this.inventory) return;
+    const slot = this.inventory.slots[this.slotIndex];
+    if (!slot) return;
+    const item = ITEMS[slot.id];
+    if (!item || !item.tool || !item.durability) return;
+    if (!Number.isFinite(slot.dur)) slot.dur = item.durability;
+    slot.dur = Math.max(0, slot.dur - n);
+    if (slot.dur <= 0) {
+      this.inventory.slots[this.slotIndex] = null;
+      if (this.onToolBreak) this.onToolBreak(slot.id);
+    }
+    this.inventory.emitChange();
   }
 
   _intersectsPlayer(bx, by, bz) {
