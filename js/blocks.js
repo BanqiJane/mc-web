@@ -984,6 +984,230 @@ export function itemStack(id, count = 1, dur) {
 }
 
 const _itemIcons = new Map();
+
+// ---------- 图标绘制：工具 / 非整方块 ----------
+const ICON_OUT = '#352716';
+const TIER_ICON = {
+  1: { d: '#6b4a22', m: '#b08a52', l: '#d8b478' },
+  2: { d: '#5f5f63', m: '#9c9c9c', l: '#d2d2d2' },
+  3: { d: '#9c9ca2', m: '#d8d8d8', l: '#f6f6f6' },
+  4: { d: '#2e9c91', m: '#57e2d6', l: '#a5f7ee' },
+};
+const WOOD_ICON = { d: '#6b4a26', m: '#8a6538', l: '#b58a50' };
+const PLANK_ICON = { out: '#3d2a14', d: '#6e4c24', m: '#9a6f3a', l: '#c09457', hi: '#ddb87a' };
+
+/** 工具图标：统一斜木柄 + 各工具独立轮廓（16×16 像素画） */
+function drawToolIcon(ic, tool, tier) {
+  const F = (x, y, w, h, col) => { ic.fillStyle = col; ic.fillRect(x, y, w, h); };
+  const C = TIER_ICON[tier] || TIER_ICON[2];
+  const W = WOOD_ICON;
+
+  // 斜木柄：深色描边 + 木质高光，左下 → 右上
+  for (let i = 0; i < 8; i++) F(2 + i, 14 - i, 3, 2, ICON_OUT);
+  for (let i = 0; i < 8; i++) {
+    F(3 + i, 14 - i, 2, 2, W.m);
+    F(3 + i, 14 - i, 1, 1, W.l);
+    F(4 + i, 15 - i, 1, 1, W.d);
+  }
+
+  if (tool === 'pickaxe') {
+    // 镐：宽弧形镐头，两端向下弯
+    F(7, 1, 4, 1, ICON_OUT);
+    F(5, 2, 8, 1, ICON_OUT);
+    F(3, 3, 11, 2, ICON_OUT);
+    F(1, 5, 14, 2, ICON_OUT);
+    F(1, 7, 4, 3, ICON_OUT);
+    F(12, 7, 4, 3, ICON_OUT);
+    F(8, 2, 3, 1, C.l);
+    F(6, 3, 6, 1, C.l);
+    F(4, 4, 10, 1, C.m);
+    F(2, 5, 12, 2, C.m);
+    F(2, 7, 2, 2, C.m);
+    F(13, 7, 2, 2, C.m);
+    F(2, 9, 1, 1, C.d);
+    F(14, 9, 1, 1, C.d);
+    F(7, 3, 2, 1, C.l);
+  } else if (tool === 'axe') {
+    // 斧：左侧竖直宽刃（下缘略外扩）+ 右侧套筒
+    F(3, 1, 3, 11, ICON_OUT);
+    F(2, 8, 1, 3, ICON_OUT);
+    F(6, 5, 3, 4, ICON_OUT);
+    F(9, 3, 2, 7, ICON_OUT);
+    F(3, 2, 1, 9, C.l);
+    F(4, 2, 1, 9, C.m);
+    F(4, 1, 1, 1, C.l);
+    F(4, 11, 1, 1, C.l);
+    F(2, 9, 1, 2, C.l);
+    F(6, 6, 2, 2, C.m);
+    F(9, 4, 1, 5, C.d);
+  } else if (tool === 'shovel') {
+    // 铲：方形铲头 + 收窄铲尖
+    F(6, 0, 5, 1, ICON_OUT);
+    F(4, 1, 9, 1, ICON_OUT);
+    F(3, 2, 11, 1, ICON_OUT);
+    F(3, 3, 11, 6, ICON_OUT);
+    F(4, 9, 9, 1, ICON_OUT);
+    F(5, 10, 7, 1, ICON_OUT);
+    F(6, 11, 5, 1, ICON_OUT);
+    F(7, 12, 3, 1, ICON_OUT);
+    F(6, 1, 5, 1, C.l);
+    F(4, 2, 9, 1, C.l);
+    F(4, 3, 9, 5, C.m);
+    F(4, 3, 1, 5, C.l);
+    F(5, 8, 7, 1, C.m);
+    F(6, 9, 5, 1, C.m);
+    F(7, 10, 3, 1, C.m);
+    F(8, 11, 1, 1, C.d);
+  } else if (tool === 'sword') {
+    // 剑：斜剑身 + 横向护手 + 木柄
+    for (let i = 0; i < 7; i++) F(5 + i, 9 - i, 3, 3, ICON_OUT);
+    for (let i = 0; i < 7; i++) {
+      F(6 + i, 9 - i, 2, 2, C.m);
+      F(7 + i, 8 - i, 1, 1, C.l);
+    }
+    F(11, 1, 3, 3, ICON_OUT);
+    F(12, 2, 1, 1, C.l);
+    F(2, 10, 7, 2, ICON_OUT);
+    F(3, 10, 5, 1, C.d);
+    F(1, 14, 3, 1, ICON_OUT);
+    F(2, 12, 2, 2, W.m);
+    F(3, 11, 2, 2, W.l);
+    F(1, 13, 1, 1, W.d);
+  } else if (tool === 'hoe') {
+    // 锄：顶部横梁 + 左端下垂锄刃
+    F(4, 1, 9, 1, ICON_OUT);
+    F(2, 2, 12, 3, ICON_OUT);
+    F(2, 5, 4, 4, ICON_OUT);
+    F(5, 2, 7, 1, C.l);
+    F(3, 3, 10, 2, C.m);
+    F(3, 4, 2, 4, C.m);
+    F(3, 3, 1, 5, C.l);
+    F(12, 4, 1, 1, C.d);
+  }
+}
+
+/** 非整方块图标：用像素画画出可辨认的轮廓（物品栏 / 配方书） */
+function drawBlockShapeIcon(ic, id) {
+  const F = (x, y, w, h, col) => { ic.fillStyle = col; ic.fillRect(x, y, w, h); };
+  const P = PLANK_ICON;
+
+  if (id === BLOCK.OAK_SLAB) {
+    // 台阶：低矮的木板半砖
+    F(2, 5, 12, 1, P.out);
+    F(3, 6, 10, 1, P.hi);
+    F(2, 6, 12, 6, P.m);
+    F(2, 6, 1, 6, P.d);
+    F(13, 6, 1, 6, P.d);
+    F(3, 7, 10, 1, P.l);
+    F(3, 9, 10, 1, P.d);
+    F(3, 11, 10, 1, P.out);
+  } else if (id === BLOCK.OAK_STAIRS) {
+    // 楼梯：三级向上的阶梯侧影
+    for (const [x, y] of [[2, 10], [6, 7], [10, 4]]) {
+      F(x, y, 4, 14 - y, P.out);
+      F(x + 1, y + 1, 2, 13 - y, P.m);
+      F(x + 1, y + 1, 2, 1, P.l);
+      F(x + 2, y + 2, 1, 12 - y, P.d);
+    }
+    F(3, 12, 10, 1, P.d);
+  } else if (id === BLOCK.OAK_FENCE) {
+    // 栅栏：两根立柱 + 两道横杆
+    for (const y of [6, 10]) {
+      F(1, y, 14, 3, P.out);
+      F(2, y + 1, 12, 1, P.m);
+      F(2, y + 1, 12, 1, P.l);
+      F(2, y + 2, 12, 1, P.d);
+    }
+    for (const x of [3, 10]) {
+      F(x, 3, 3, 11, P.out);
+      F(x + 1, 4, 1, 9, P.m);
+      F(x + 1, 4, 1, 1, P.l);
+    }
+  } else if (id === BLOCK.OAK_FENCE_GATE) {
+    // 栅栏门：外框 + 交叉斜撑
+    F(2, 3, 12, 11, P.out);
+    F(3, 4, 10, 9, P.d);
+    F(3, 4, 10, 2, P.m);
+    F(3, 11, 10, 2, P.m);
+    F(3, 4, 2, 9, P.m);
+    F(11, 4, 2, 9, P.m);
+    F(3, 4, 10, 1, P.l);
+    F(3, 4, 1, 9, P.l);
+    for (let i = 0; i < 8; i++) F(5 + i, 10 - i, 2, 2, P.m);
+    for (let i = 0; i < 8; i++) F(11 - i, 10 - i, 2, 2, P.m);
+  } else if (id === BLOCK.OAK_DOOR) {
+    // 门：长条门板 + 两块内凹面板 + 门把手
+    F(3, 1, 10, 14, P.out);
+    F(4, 2, 8, 12, P.m);
+    F(4, 2, 8, 1, P.l);
+    F(5, 3, 6, 5, P.d);
+    F(5, 4, 6, 3, '#7a5630');
+    F(5, 9, 6, 4, P.d);
+    F(5, 10, 6, 2, '#7a5630');
+    F(6, 4, 4, 1, P.l);
+    F(6, 10, 4, 1, P.l);
+    F(10, 8, 1, 2, '#e0c24c');
+  } else if (id === BLOCK.OAK_TRAPDOOR) {
+    // 活板门：方形门板 + 斜撑 + 铰链
+    F(2, 3, 12, 10, P.out);
+    F(3, 4, 10, 8, P.m);
+    F(3, 4, 10, 1, P.l);
+    F(3, 11, 10, 1, P.d);
+    F(3, 4, 1, 8, P.l);
+    F(12, 4, 1, 8, P.d);
+    for (let i = 0; i < 7; i++) F(4 + i, 10 - i, 2, 2, P.d);
+    F(4, 5, 2, 2, '#7a7a82');
+    F(4, 9, 2, 2, '#7a7a82');
+  } else if (id === BLOCK.CHEST) {
+    // 箱子：拱形盖 + 箱体 + 金色锁扣
+    F(2, 3, 12, 2, '#4a3016');
+    F(3, 4, 10, 2, '#c08a44');
+    F(1, 6, 14, 8, '#4a3016');
+    F(2, 7, 12, 6, '#a87034');
+    F(2, 6, 12, 1, '#e0b06a');
+    F(2, 7, 1, 6, '#7a4c20');
+    F(13, 7, 1, 6, '#7a4c20');
+    F(3, 8, 3, 1, '#8a5a28');
+    F(10, 9, 3, 1, '#8a5a28');
+    F(7, 7, 2, 4, '#8a8a92');
+    F(6, 9, 4, 3, '#e0c24c');
+    F(7, 10, 2, 1, '#8a6a1e');
+  } else if (id === BLOCK.BARREL) {
+    // 木桶：竖木条 + 两道铁箍
+    F(4, 2, 8, 12, '#4a3016');
+    F(3, 4, 10, 8, '#4a3016');
+    F(5, 3, 6, 10, P.m);
+    F(4, 5, 8, 6, P.m);
+    F(4, 3, 8, 1, P.l);
+    F(4, 4, 8, 1, P.d);
+    F(6, 4, 1, 9, P.d);
+    F(9, 4, 1, 9, P.d);
+    F(4, 5, 8, 1, '#8a8a92');
+    F(4, 10, 8, 1, '#8a8a92');
+    F(5, 12, 6, 1, P.d);
+  } else if (id === BLOCK.SIGN) {
+    // 告示牌：木板 + 木柱
+    F(2, 2, 12, 8, '#4a3016');
+    F(3, 3, 10, 6, P.l);
+    F(3, 3, 10, 1, P.hi);
+    F(4, 5, 8, 1, P.d);
+    F(4, 7, 6, 1, P.d);
+    F(7, 10, 2, 5, '#4a3016');
+    F(8, 11, 1, 4, P.m);
+  }
+}
+
+/** 把图集中的一个 tile 原样画到图标画布 */
+function drawTileIcon(ic, ti) {
+  if (ti === undefined || ti === null) return;
+  ic.imageSmoothingEnabled = false;
+  ic.drawImage(
+    atlas,
+    (ti % COLS) * TILE, ((ti / COLS) | 0) * TILE, TILE, TILE,
+    0, 0, TILE, TILE,
+  );
+}
+
 /** 物品像素图标画布（缓存） */
 export function getItemIcon(id) {
   if (_itemIcons.has(id)) return _itemIcons.get(id);
@@ -993,27 +1217,13 @@ export function getItemIcon(id) {
   const F = (x, y, w, h, col) => { ic.fillStyle = col; ic.fillRect(x, y, w, h); };
   const item = ITEMS[id];
 
-  if (item && item.tool) {
-    // 工具：木柄对角线 + 材质头部
-    for (let i = 0; i < 8; i++) F(2 + i, 13 - i, 2, 2, '#7a5a33');
-    const tierCol = { 1: '#9a7443', 2: '#9c9c9c', 3: '#d8d8d8', 4: '#57e2d6' }[item.tier];
-    if (item.tool === 'pickaxe') {
-      const arc = [[2, 7], [3, 5], [4, 4], [5, 3], [6, 2], [7, 2], [8, 2], [9, 2], [10, 3], [11, 4], [12, 5], [13, 7]];
-      for (const [hx, hy] of arc) F(hx, hy, 2, 2, tierCol);
-    } else if (item.tool === 'axe') {
-      F(8, 1, 5, 3, tierCol); F(7, 3, 3, 3, tierCol); F(8, 6, 2, 2, tierCol);
-    } else if (item.tool === 'sword') {
-      // 剑：短木柄 + 护手 + 斜向剑身
-      for (let i = 0; i < 3; i++) F(2 + i, 13 - i, 2, 2, '#6b4a2a');
-      F(4, 9, 4, 2, '#8a6a3f');
-      for (let i = 0; i < 6; i++) F(6 + i, 8 - i, 2, 2, tierCol);
-      F(8, 5, 1, 3, '#ffffff');
-    } else if (item.tool === 'hoe') {
-      // 锄：木柄 + 顶部横向锄刃
-      F(7, 1, 6, 2, tierCol); F(6, 2, 2, 2, tierCol); F(11, 3, 2, 3, tierCol);
-    } else { // shovel
-      F(9, 1, 4, 4, tierCol); F(10, 5, 2, 2, tierCol);
-    }
+  if (id < 100) {
+    // 方块物品：非整方块画专属轮廓，其余直接取图集侧面
+    const def = BLOCKS[id];
+    if (def && def.shape) drawBlockShapeIcon(ic, id);
+    else if (def && def.tiles) drawTileIcon(ic, def.tiles.side ?? def.tiles.top);
+  } else if (item && item.tool) {
+    drawToolIcon(ic, item.tool, item.tier);
   } else if (id === ITEM.COAL) {
     F(4, 4, 5, 5, '#26262a'); F(8, 7, 4, 4, '#33333a'); F(3, 9, 3, 3, '#1c1c22');
     F(5, 5, 2, 1, '#4a4a55');

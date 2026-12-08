@@ -106,7 +106,10 @@ export function blockThumbURL(id) {
 
 /** 方块/物品统一缩略图 */
 export function thumbURL(id) {
-  return id >= 100 ? getItemIcon(id).toDataURL() : blockThumbURL(id);
+  if (id >= 100) return getItemIcon(id).toDataURL();
+  const def = BLOCKS[id];
+  if (def && def.shape) return getItemIcon(id).toDataURL();
+  return blockThumbURL(id);
 }
 
 /** 方块/物品名称 */

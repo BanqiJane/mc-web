@@ -7,8 +7,7 @@ import {
   BLOCKS, ITEMS, TILE, COLS, atlasCanvas, getItemIcon,
 } from './blocks.js';
 
-const TIER_COLOR = { 1: 0x9a7443, 2: 0x9c9c9c, 3: 0xd8d8d8, 4: 0x57e2d6 };
-const HANDLE = 0x7a5a33;
+
 
 // 图集贴图按 tile 缓存（不要随物品切换反复创建 GPU 纹理）
 function noiseTexture(r, g, b, seed, amp = 5) {
@@ -76,6 +75,7 @@ function clearGroup(group) {
   for (let i = group.children.length - 1; i >= 0; i--) {
     const obj = group.children[i];
     obj.traverse((o) => {
+      if (o.isInstancedMesh) o.dispose();
       if (o.geometry) o.geometry.dispose();
       if (o.material) {
         if (Array.isArray(o.material)) {
@@ -137,7 +137,7 @@ export class Hand {
     this.rig.add(sleeve, cuff, forearm, fist, thumb);
 
     this.itemRoot = new THREE.Group();
-    this.itemRoot.position.set(0, 0.02, -0.66);
+    this.itemRoot.position.set(0, 0.05, -0.5);
     this.itemRoot.rotation.set(-0.08, 0.2, -0.42);
     this.itemRoot.frustumCulled = false;
     this.rig.add(this.itemRoot);
@@ -166,11 +166,19 @@ export class Hand {
     clearGroup(this.itemRoot);
     if (id === null) return;
     if (id < 100) {
-      const block = this._makeBlock(id);
-      if (block) this.itemRoot.add(block);
+      const def = BLOCKS[id];
+      if (def && def.shape) {
+        const shaped = this._makeShape(def);
+        if (shaped) this.itemRoot.add(shaped);
+      } else if (def && def.cross && !def.solid) {
+        this.itemRoot.add(this._makeBlockSprite(def));
+      } else {
+        const block = this._makeBlock(id);
+        if (block) this.itemRoot.add(block);
+      }
     } else {
       const item = ITEMS[id];
-      if (item && item.tool) this.itemRoot.add(this._makeTool(id, item));
+      if (item && item.tool) this.itemRoot.add(this._makeTool(id));
       else this.itemRoot.add(this._makeIcon(id));
     }
   }
@@ -201,59 +209,146 @@ export class Hand {
     return mesh;
   }
 
-  _makeTool(id, item) {
+  // 树苗 / 花 / 火把等交叉面方块：用带透明通道的贴图平面
+  _makeBlockSprite(def) {
+    const ti = def.tiles.side ?? def.tiles.top;
+    const mat = new THREE.MeshLambertMaterial({
+      map: tileTexture(ti), transparent: true, alphaTest: 0.2,
+      side: THREE.DoubleSide,
+    });
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(0.26, 0.26), mat);
+    mesh.position.set(0, 0.09, -0.02);
+    mesh.rotation.y = 0.15;
+    mesh.frustumCulled = false;
+    return mesh;
+  }
+
+  // 非整方块的手持模型：台阶 / 楼梯 / 栅栏 / 门 / 箱子 / 木桶 / 告示牌等
+  _makeShape(def) {
+    const sideTi = def.tiles.side ?? def.tiles.top;
+    const topTi = def.tiles.top ?? sideTi;
+    const botTi = def.tiles.bottom ?? topTi;
+    const side = new THREE.MeshLambertMaterial({ map: tileTexture(sideTi) });
+    const top = new THREE.MeshLambertMaterial({ map: tileTexture(topTi) });
+    const bottom = new THREE.MeshLambertMaterial({ map: tileTexture(botTi) });
+    const full = [side, side, top, bottom, side, side];
+
     const g = new THREE.Group();
     g.frustumCulled = false;
-    const col = TIER_COLOR[item.tier] ?? 0x9c9c9c;
-    const handle = part(0.035, 0.32, 0.035, HANDLE);
-    handle.position.y = 0.11;
-    g.add(handle);
+    const box = (w, h, d, mats, x = 0, y = 0, z = 0) => {
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mats);
+      mesh.position.set(x, y, z);
+      mesh.frustumCulled = false;
+      g.add(mesh);
+      return mesh;
+    };
 
-    if (item.tool === 'pickaxe') {
-      const head = part(0.2, 0.045, 0.045, col);
-      head.position.y = 0.27;
-      g.add(head);
-      for (const s of [-1, 1]) {
-        const tip = part(0.07, 0.035, 0.04, col);
-        tip.position.set(0.105 * s, 0.262, 0);
-        tip.rotation.z = -0.5 * s;
-        g.add(tip);
+    switch (def.shape) {
+      case 'slab':
+        box(0.27, 0.095, 0.27, full, 0, -0.03, 0);
+        break;
+      case 'stairs':
+        box(0.27, 0.095, 0.27, full, 0, -0.075, 0);
+        box(0.27, 0.095, 0.135, full, 0, 0.015, -0.0675);
+        break;
+      case 'fence':
+        for (const x of [-0.09, 0.09]) box(0.055, 0.34, 0.055, full, x, 0.02, 0);
+        for (const y of [-0.02, 0.1]) box(0.25, 0.045, 0.045, full, 0, y, 0);
+        break;
+      case 'fenceGate': {
+        for (const x of [-0.11, 0.11]) box(0.055, 0.32, 0.055, full, x, 0.01, 0);
+        for (const y of [-0.06, 0.08]) box(0.28, 0.05, 0.05, full, 0, y, 0);
+        const brace = box(0.29, 0.05, 0.05, full);
+        brace.rotation.z = 0.55;
+        break;
       }
-    } else if (item.tool === 'axe') {
-      const head = part(0.11, 0.11, 0.055, col);
-      head.position.set(0.06, 0.25, 0);
-      g.add(head);
-      const blade = part(0.04, 0.13, 0.045, col);
-      blade.position.set(0.115, 0.235, 0);
-      g.add(blade);
-    } else if (item.tool === 'shovel') {
-      const head = part(0.1, 0.13, 0.035, col);
-      head.position.y = 0.295;
-      g.add(head);
-    } else if (item.tool === 'sword') {
-      handle.geometry.dispose();
-      handle.geometry = new THREE.BoxGeometry(0.035, 0.16, 0.035);
-      handle.position.y = 0.02;
-      const guard = part(0.145, 0.03, 0.04, 0x8a6a3f);
-      guard.position.y = 0.12;
-      const blade = part(0.055, 0.29, 0.026, col);
-      blade.position.y = 0.275;
-      const tip = part(0.03, 0.035, 0.026, col);
-      tip.position.y = 0.427;
-      g.add(guard, blade, tip);
-    } else if (item.tool === 'hoe') {
-      const head = part(0.16, 0.035, 0.035, col);
-      head.position.set(0.045, 0.27, 0);
-      const tooth = part(0.035, 0.07, 0.035, col);
-      tooth.position.set(0.115, 0.25, 0);
-      g.add(head, tooth);
-    } else {
-      // 未覆盖的工具类型：至少给一个短刃
-      const head = part(0.11, 0.1, 0.04, col);
-      head.position.y = 0.27;
-      g.add(head);
+      case 'door': {
+        box(0.27, 0.43, 0.05, [side, side, top, bottom, side, side], 0, 0.03, 0);
+        const knob = part(0.03, 0.03, 0.02, 0xd8b34a);
+        knob.position.set(0.085, 0.01, 0.035);
+        knob.frustumCulled = false;
+        g.add(knob);
+        break;
+      }
+      case 'trapdoor':
+        box(0.29, 0.055, 0.29, [side, side, top, bottom, side, side], 0, 0, 0);
+        break;
+      case 'chest': {
+        const front = new THREE.MeshLambertMaterial({ map: tileTexture(def.tiles.front) });
+        box(0.25, 0.16, 0.18, [side, side, top, bottom, front, side], 0, -0.06, 0);
+        box(0.27, 0.07, 0.195, [side, side, top, side, front, side], 0, 0.045, 0);
+        const latch = part(0.04, 0.05, 0.02, 0xe0c24c);
+        latch.position.set(0, -0.005, 0.1);
+        latch.frustumCulled = false;
+        g.add(latch);
+        break;
+      }
+      case 'barrel': {
+        box(0.21, 0.3, 0.21, full, 0, 0, 0);
+        const hoopMat = new THREE.MeshLambertMaterial({ color: 0x77777f });
+        for (const y of [-0.09, 0.09]) box(0.225, 0.022, 0.225, hoopMat, 0, y, 0);
+        break;
+      }
+      case 'sign':
+        box(0.28, 0.16, 0.04, [side, side, side, side, side, side], 0, 0.08, 0);
+        box(0.045, 0.2, 0.045, [top, top, top, top, top, top], 0, -0.12, 0);
+        break;
+      default:
+        box(0.24, 0.24, 0.24, full, 0, 0, 0);
+        break;
     }
-    g.rotation.set(-0.05, 0.1, -0.12);
+
+    // 手持物前移到拳头前方后，缩回原来的视觉大小
+    g.scale.setScalar(0.8);
+    g.rotation.set(0.1, -0.35, 0.06);
+    return g;
+  }
+
+  _makeTool(id) {
+    // 用物品图标直接挤出 16×16 的立体像素模型：
+    // 正面轮廓与物品栏图标完全一致，侧面有真实厚度，且只占一次绘制调用。
+    const icon = getItemIcon(id);
+    const n = icon.width;
+    const data = icon.getContext('2d').getImageData(0, 0, n, n).data;
+    const size = 0.34;
+    const unit = size / n;
+    const depth = 0.04;
+
+    let count = 0;
+    for (let i = 3; i < data.length; i += 4) if (data[i] > 128) count++;
+    if (!count) return this._makeIcon(id);
+
+    const geo = new THREE.BoxGeometry(unit, unit, depth);
+    const mesh = new THREE.InstancedMesh(geo, new THREE.MeshLambertMaterial(), count);
+    mesh.frustumCulled = false;
+
+    const m = new THREE.Matrix4();
+    const col = new THREE.Color();
+    let k = 0;
+    for (let y = 0; y < n; y++) {
+      for (let x = 0; x < n; x++) {
+        const i = (y * n + x) * 4;
+        if (data[i + 3] <= 128) continue;
+        m.makeTranslation(
+          (x + 0.5) * unit - size / 2,
+          size / 2 - (y + 0.5) * unit,
+          0,
+        );
+        mesh.setMatrixAt(k, m);
+        col.setRGB(data[i] / 255, data[i + 1] / 255, data[i + 2] / 255, THREE.SRGBColorSpace);
+        mesh.setColorAt(k, col);
+        k++;
+      }
+    }
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+
+    const g = new THREE.Group();
+    g.frustumCulled = false;
+    g.add(mesh);
+    // 图标里的木柄是斜的，反向旋回竖直，再叠加手腕的握持角度
+    g.rotation.set(0, -0.32, 0.8);
+    g.position.set(0, 0.04, -0.02);
     return g;
   }
 
