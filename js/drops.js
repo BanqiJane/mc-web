@@ -6,6 +6,7 @@ import { BLOCKS, TILE_UV, matOpaque, matTrans, ITEMS, getItemIcon } from './bloc
 import { getToolGeometry } from './tool-model.js';
 import { FACES } from './world.js';
 import { getCollisionBoxes } from './shapes.js';
+import { waterHeightAt, waterCurrent } from './water.js';
 
 const SIZE = 0.25;                    // 掉落物边长
 const HALF = SIZE / 2 + 0.02;         // 中心到脚底
@@ -136,9 +137,26 @@ export class Drops {
       d.noPickup -= dt;
       if (d.age > 120) { this.removeAt(i); continue; } // 2分钟后消失
 
-      // 简单物理：重力 + 地面碰撞（支持台阶/楼梯/箱子等非整方块顶面）
-      d.vy -= 22 * dt;
+      // 简单物理：重力 / 水中浮力与水流 + 地面碰撞（支持非整方块顶面）
       const p = d.mesh.position;
+      const bx = Math.floor(p.x), bz = Math.floor(p.z);
+      const by = Math.floor(p.y - HALF);
+      const wh = waterHeightAt(this.world, bx, by, bz);
+      const inWater = wh !== null && p.y - HALF < by + wh;
+      if (inWater) {
+        // 掉落物在水中浮到水面，并随水流漂动
+        d.vy += 20 * dt;
+        if (d.vy > 2.2) d.vy = 2.2;
+        d.vx *= Math.exp(-2.5 * dt);
+        d.vz *= Math.exp(-2.5 * dt);
+        const cur = waterCurrent(this.world, bx, by, bz);
+        if (cur) {
+          p.x += cur.x * 1.4 * dt;
+          p.z += cur.z * 1.4 * dt;
+        }
+      } else {
+        d.vy -= 22 * dt;
+      }
       p.x += d.vx * dt;
       p.z += d.vz * dt;
       p.y += d.vy * dt;

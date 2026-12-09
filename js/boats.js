@@ -3,6 +3,7 @@
 // ============================================================
 import * as THREE from 'three';
 import { BLOCK, ITEM } from './blocks.js';
+import { waterHeightAt } from './water.js';
 
 const BOAT_HULL = 0xb0824f;
 const BOAT_TRIM = 0x7c5733;
@@ -53,12 +54,13 @@ export class Boats {
     this.mountCooldown = 0;
   }
 
-  /** 找到 (x,z) 附近水面的水位线（水方块顶部），没有水则返回 null */
+  /** 找到 (x,z) 附近水面的水位线（水方块顶部高度），没有水则返回 null */
   waterSurface(x, z, refY) {
     const bx = Math.floor(x), bz = Math.floor(z);
     const start = Math.floor((refY ?? 0) + 1.5);
     for (let y = start; y >= start - 5; y--) {
-      if (this.world.getBlock(bx, y, bz) === BLOCK.WATER) return y + 1;
+      const h = waterHeightAt(this.world, bx, y, bz);
+      if (h !== null) return y + h;
     }
     return null;
   }
@@ -147,7 +149,7 @@ export class Boats {
       const nz = boat.z - Math.cos(boat.yaw) * boat.speed * dt;
       const surf = this.waterSurface(nx, nz, boat.y);
       if (surf !== null && Math.abs(surf - boat.y) <= 1.05 &&
-        this.world.getBlock(Math.floor(nx), Math.floor(surf), Math.floor(nz)) === BLOCK.AIR) {
+        this.world.getBlock(Math.floor(nx), Math.ceil(surf), Math.floor(nz)) === BLOCK.AIR) {
         boat.x = nx;
         boat.z = nz;
         boat.y += (surf - boat.y) * Math.min(1, 8 * dt);

@@ -14,6 +14,7 @@ import { Drops } from './drops.js';
 import { Mobs } from './mobs.js';
 import { getChestPair } from './shapes.js';
 import { Hand } from './hand.js';
+import { WaterSim, waterHeightAt } from './water.js';
 import { loadSave, writeSave, clearSave } from './save.js';
 
 const RENDER_DIST = 4; // 初始视距（区块数，可在 Esc 菜单调整）
@@ -101,6 +102,7 @@ if (save && save.player) {
   player.yaw = Number.isFinite(sp.yaw) ? sp.yaw : player.yaw;
   player.pitch = Number.isFinite(sp.pitch) ? sp.pitch : player.pitch;
   player.hp = Number.isFinite(sp.hp) ? Math.max(1, sp.hp) : 20;
+  player.air = Number.isFinite(sp.air) ? Math.max(0, Math.min(15, sp.air)) : 15;
   player.vel.set(0, 0, 0);
 }
 world.buildInitial(player.pos.x, player.pos.z);
@@ -343,7 +345,9 @@ player.onRightClick = (t) => {
   let wy = waterY;
   while (wy < HEIGHT - 1 && world.getBlock(waterX, wy, waterZ) === BLOCK.WATER) wy++;
   if (world.getBlock(waterX, wy, waterZ) !== BLOCK.AIR) return false;
-  boats.place(waterX + 0.5, wy, waterZ + 0.5, player.yaw);
+  const top = wy - 1;
+  const surface = top + (waterHeightAt(world, waterX, top, waterZ) ?? 1);
+  boats.place(waterX + 0.5, surface, waterZ + 0.5, player.yaw);
   held.count--;
   if (held.count <= 0) inventory.slots[player.slotIndex] = null;
   inventory.emitChange();
@@ -415,18 +419,32 @@ player.mobs = mobs;
 if (settings.mobSpawn) mobs.initialSpawn(player);
 
 // ---------- 沙子坠落 / 水流扩散（世界更新钩子） ----------
-const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]];
-const waterQueue = [];         // 待扩散水 { x, y, z, level, t }
-const waterLevels = new Map(); // "x,y,z" → 扩散等级（源头默认0）
-const WATER_MAX_LEVEL = 3;
-const wkey = (x, y, z) => x + ',' + y + ',' + z;
-const getWaterLevel = (x, y, z) => waterLevels.get(wkey(x, y, z)) ?? 0;
-
-function scheduleWater(x, y, z, level, delay) {
-  waterQueue.push({ x, y, z, level, t: performance.now() + delay });
+/** 水冲走植物 / 火把时的掉落 */
+function washAwayLoot(x, y, z, id) {
+  if (id === BLOCK.TALL_GRASS) {
+    if (Math.random() < 0.6) drops.spawn(ITEM.SEEDS, x + 0.5, y + 0.3, z + 0.5, 1);
+    return;
+  }
+  if (id >= BLOCK.CROP1 && id <= BLOCK.CROP3) {
+    if (id === BLOCK.CROP3) {
+      drops.spawn(ITEM.WHEAT, x + 0.5, y + 0.3, z + 0.5, 1);
+      drops.spawn(ITEM.SEEDS, x + 0.5, y + 0.3, z + 0.5, Math.random() < 0.5 ? 2 : 1);
+    } else {
+      drops.spawn(ITEM.SEEDS, x + 0.5, y + 0.3, z + 0.5, 1);
+    }
+    return;
+  }
+  const def = BLOCKS[id];
+  if (!def) return;
+  const dropId = def.drop === undefined ? id : def.drop;
+  if (dropId) drops.spawn(dropId, x + 0.5, y + 0.3, z + 0.5, 1);
 }
 
-world.onSetBlock = (x, y, z, id) => {
+const water = new WaterSim(world, { onWash: washAwayLoot });
+
+world.onSetBlock = (x, y, z, id, old) => {
+  // 水流等级/扩散（含冲走植物、瀑布、无限水源）
+  water.onBlockChange(x, y, z, id, old);
   if (id === BLOCK.AIR) {
     // 上方作物失去支撑 → 连带破坏
     const above = world.getBlock(x, y + 1, z);
@@ -444,31 +462,6 @@ world.onSetBlock = (x, y, z, id) => {
       world.setBlock(x, y + 1, z, BLOCK.AIR);
       drops.spawnFalling(BLOCK.SAND, x, y + 1, z);
     }
-    // 邻水流入：上方来水直落；侧邻水源（其下有支撑）横向扩散
-    if (world.getBlock(x, y + 1, z) === BLOCK.WATER) {
-      scheduleWater(x, y, z, 0, 180);
-    } else {
-      for (const [dx, dz] of SIDES) {
-        if (world.getBlock(x + dx, y, z + dz) === BLOCK.WATER
-          && BLOCKS[world.getBlock(x + dx, y - 1, z + dz)].solid) {
-          scheduleWater(x, y, z, getWaterLevel(x + dx, y, z + dz) + 1, 240);
-          break;
-        }
-      }
-    }
-  } else if (id === BLOCK.WATER) {
-    // 新生成的水继续扩散：向下优先，横向最多3格
-    const lv = getWaterLevel(x, y, z);
-    if (world.getBlock(x, y - 1, z) === BLOCK.AIR) {
-      scheduleWater(x, y - 1, z, 0, 160);
-    }
-    if (lv < WATER_MAX_LEVEL && BLOCKS[world.getBlock(x, y - 1, z)].solid) {
-      for (const [dx, dz] of SIDES) {
-        if (world.getBlock(x + dx, y, z + dz) === BLOCK.AIR) {
-          scheduleWater(x + dx, y, z + dz, lv + 1, 300);
-        }
-      }
-    }
   } else if (id === BLOCK.SAND) {
     // 放置的沙子悬空 → 立即下落
     if (!BLOCKS[world.getBlock(x, y - 1, z)].solid) {
@@ -480,13 +473,7 @@ world.onSetBlock = (x, y, z, id) => {
 };
 
 function processWaterQueue(now) {
-  while (waterQueue.length && waterQueue[0].t <= now) {
-    const w = waterQueue.shift();
-    if (world.getBlock(w.x, w.y, w.z) === BLOCK.AIR) {
-      waterLevels.set(wkey(w.x, w.y, w.z), w.level);
-      world.setBlock(w.x, w.y, w.z, BLOCK.WATER);
-    }
-  }
+  water.process(now);
 }
 
 // ---------- 随机刻（原版风格：作物 / 树苗生长） ----------
@@ -634,7 +621,9 @@ const waterOverlay = document.getElementById('waterOverlay');
 const underwaterFlag = () => underwater;
 function updateUnderwaterFrame() {
   const cp = camera.position;
-  const eyeIn = world.getBlock(Math.floor(cp.x), Math.floor(cp.y), Math.floor(cp.z)) === BLOCK.WATER;
+  const bx = Math.floor(cp.x), by = Math.floor(cp.y), bz = Math.floor(cp.z);
+  const wh = waterHeightAt(world, bx, by, bz);
+  const eyeIn = wh !== null && cp.y < by + wh;
   if (eyeIn !== underwater) {
     underwater = eyeIn;
     waterOverlay.classList.toggle('hidden', !underwater);
@@ -684,7 +673,7 @@ function saveGame() {
     time: timeOfDay,
     player: {
       x: player.pos.x, y: player.pos.y, z: player.pos.z,
-      yaw: player.yaw, pitch: player.pitch, hp: player.hp,
+      yaw: player.yaw, pitch: player.pitch, hp: player.hp, air: player.air,
     },
     inventory: inventorySnapshot(),
     armor: inventory.armor.map(s => s ? itemStack(s.id, 1, s.dur) : null),
@@ -790,6 +779,26 @@ function drawHearts() {
 drawHearts();
 player.onHpChange = drawHearts;
 
+// ---------- 氧气泡 UI（水下 15 秒，之后每秒 2 点溺水伤害） ----------
+const bubblesCv = document.getElementById('bubbles');
+const bctx = bubblesCv.getContext('2d');
+const BUBBLE_PATTERN = ['.XXX.', 'XXXXX', 'XXXXX', '.XXX.'];
+function drawAir() {
+  bctx.clearRect(0, 0, 160, 12);
+  if (!player.eyeInWater && player.air >= player.airMax - 0.01) return;
+  const filled = Math.ceil((player.air / player.airMax) * 10);
+  for (let i = 0; i < 10; i++) {
+    const on = i < filled;
+    for (let y = 0; y < BUBBLE_PATTERN.length; y++) {
+      for (let x = 0; x < BUBBLE_PATTERN[y].length; x++) {
+        if (BUBBLE_PATTERN[y][x] !== 'X') continue;
+        bctx.fillStyle = on ? (y === 0 ? '#d8f4ff' : '#65c8ff') : '#243747';
+        bctx.fillRect(i * 16 + 4 + x * 2, y * 2 + 2, 2, 2);
+      }
+    }
+  }
+}
+
 // 受伤红闪
 const hurtEl = document.getElementById('hurtFlash');
 let hurtTimer = null;
@@ -817,10 +826,14 @@ player.onDeath = () => {
   inventory.clear();
   inventory.armor.fill(null);
   player.hp = 20;
+  player.air = player.airMax;
+  player.drownTimer = 0;
+  player.eyeInWater = false;
   player.pos.copy(spawn);
   player.vel.set(0, 0, 0);
   player.invuln = 1.5;
   drawHearts();
+  drawAir();
   deathEl.classList.remove('hidden');
   setTimeout(() => deathEl.classList.add('hidden'), 2500);
 };
@@ -1380,6 +1393,7 @@ function loop(now) {
   processWaterQueue(now);
   processRandomTicks(dt);
   updateUnderwaterFrame();
+  drawAir();
   if (active) {
     drops.update(dt, player, inventory);
     boats.update(dt);
@@ -1445,6 +1459,13 @@ for (const k of world.signs.keys()) {
   refreshSignMesh(sx, sy, sz);
 }
 
+// 读档后让未完成的流水继续模拟（水源 meta=0 不进存档，无需排队）
+for (const [k, v] of world.meta) {
+  if (!v) continue;
+  const [mx, my, mz] = k.split(',').map(Number);
+  if (world.getBlock(mx, my, mz) === BLOCK.WATER) water.schedule(mx, my, mz, 50);
+}
+
 requestAnimationFrame(loop);
 
 // 调试钩子：?debug=1 时暴露内部对象，便于在控制台/自动化中检查游戏状态
@@ -1454,6 +1475,7 @@ if (qs.get('debug')) {
     inventory, drops, invUI, containerUI, hand,
     signGroup, boats,
     getLight(x, y, z) { return { sky: world.getSkyLight(x, y, z), block: world.getBlockLight(x, y, z) }; },
+    water,
     get timeOfDay() { return timeOfDay; },
     setTime(t) { timeOfDay = ((t % 1) + 1) % 1; },
     tickDayNight(dt) { updateDayNight(dt); },
@@ -1470,13 +1492,14 @@ if (qs.get('debug')) {
     refreshSignMesh,
     mobs,
     setHp(n) { player.hp = Math.max(0, Math.min(20, n)); drawHearts(); },
-    pumpWater() { processWaterQueue(Infinity); },
+    pumpWater() { water.pump(); },
     pumpGrow() { pumpGrowthEverywhere(); },
     tickRandom(n = 1) { for (let i = 0; i < n; i++) randomTickPass(); },
     get randomTickAccum() { return randomTickAccum; },
     get randomTickCount() { return randomTickCount; },
     tickUnderwater() { updateUnderwaterFrame(); },
-    get waterQueueLength() { return waterQueue.length; },
+    drawAir() { drawAir(); },
+    get waterQueueLength() { return water.queueLength; },
     save: saveGame,
     drawMap() { drawMapComposite(); },
   };

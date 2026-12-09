@@ -4,6 +4,7 @@
 import * as THREE from 'three';
 import { BLOCK, BLOCKS, ITEMS, ITEM, itemStack } from './blocks.js';
 import { aabbBlocked, blockIntersectsAABB } from './shapes.js';
+import { isWaterReplaceable, waterHeightAt, waterCurrent } from './water.js';
 
 const GRAVITY = 30;      // 重力加速度
 const JUMP_V = 8.5;      // 起跳初速度（≈1.2格）
@@ -62,6 +63,10 @@ export class Player {
     this.hp = 20;
     this.invuln = 0;
     this.regenTimer = 0;
+    this.airMax = 15;        // 原版水下呼吸 15 秒
+    this.air = this.airMax;
+    this.drownTimer = 0;
+    this.eyeInWater = false;
     this.mobs = null;        // 生物管理器（攻击判定）
     this.onHpChange = null;
     this.onDamaged = null;
@@ -125,6 +130,14 @@ export class Player {
       p.x + HALF_W, p.y + P_HEIGHT, p.z + HALF_W);
   }
 
+  /** 眼睛是否在水面以下（用于溺水 / 水下雾 / 挖掘减速） */
+  _isEyeInWater() {
+    const eyeY = this.pos.y + EYE;
+    const x = Math.floor(this.pos.x), y = Math.floor(eyeY), z = Math.floor(this.pos.z);
+    const h = waterHeightAt(this.world, x, y, z);
+    return h !== null && eyeY < y + h;
+  }
+
   /** DDA 体素射线检测：返回视线 5 格内第一个可交互方块及命中面法线 */
   getTarget() {
     const cam = this.camera;
@@ -178,15 +191,24 @@ export class Player {
     if (!def.bucket) return false;
     if (def.bucketWater) {
       if (!t) return false;
-      const bx = t.x + t.face[0], by = t.y + t.face[1], bz = t.z + t.face[2];
+      let bx = t.x + t.face[0], by = t.y + t.face[1], bz = t.z + t.face[2];
       if (by < 0 || by >= 64) return false;
-      if (this.world.getBlock(bx, by, bz) !== BLOCK.AIR) return false;
-      this.world.setBlock(bx, by, bz, BLOCK.WATER);
+      // 原版：水桶可以倒进空气，也会冲掉花草/火把等可替换方块
+      if (!isWaterReplaceable(this.world.getBlock(bx, by, bz))) {
+        if (isWaterReplaceable(t.id)) {
+          bx = t.x; by = t.y; bz = t.z;
+        } else {
+          return false;
+        }
+      }
+      this.world.setBlock(bx, by, bz, BLOCK.WATER, false, 0); // 桶倒出的是水源
       this._replaceHeldBucket(stack, def.bucketOther);
       return true;
     }
     const w = this._findWaterRay();
     if (!w) return false;
+    // 原版桶只能舀水源，流水/落水无法装进桶
+    if ((this.world.getMeta(w.x, w.y, w.z) & 15) !== 0) return false;
     this.world.setBlock(w.x, w.y, w.z, BLOCK.AIR);
     this._replaceHeldBucket(stack, def.bucketOther);
     return true;
@@ -212,6 +234,27 @@ export class Player {
         this.hp = Math.min(20, this.hp + 1);
         if (this.onHpChange) this.onHpChange();
       }
+    }
+
+    // 水下呼吸：15 秒后每秒 2 点溺水伤害（无视盔甲）
+    this.eyeInWater = this._isEyeInWater();
+    if (this.eyeInWater) {
+      const airBefore = this.air;
+      this.air = Math.max(0, this.air - dt);
+      if (this.air <= 0) {
+        // 只把氧气耗尽后的那部分时间计入溺水
+        this.drownTimer += Math.max(0, dt - airBefore);
+        while (this.drownTimer >= 1) {
+          this.drownTimer -= 1;
+          this.damage(2, null, true);
+          if (this.hp <= 0) break;
+        }
+      } else {
+        this.drownTimer = 0;
+      }
+    } else {
+      this.drownTimer = 0;
+      this.air = Math.min(this.airMax, this.air + dt * 4);
     }
 
     // 骑乘船：由载具接管移动
@@ -265,7 +308,9 @@ export class Player {
         } else if (def.mat && tool && TOOL_FOR[def.mat] === tool.tool) {
           mult = TOOL_SPEED[tool.tier];
         }
-        this.mining.progress += (dt * mult) / (def.hard || 1);
+        // 原版水下挖掘：站在地面 5 倍耗时，悬空 25 倍
+        const submerged = this.eyeInWater ? (this.onGround ? 0.2 : 0.04) : 1;
+        this.mining.progress += (dt * mult * submerged) / (def.hard || 1);
         if (this.mining.progress >= 1) {
           this.world.setBlock(t.x, t.y, t.z, BLOCK.AIR);
           if (this.onBreak) this.onBreak(t.x, t.y, t.z, t.id, harvest);
@@ -313,15 +358,22 @@ export class Player {
       this.vel.z = wz * FLY_SPEED;
       this.vel.y = ((k.Space ? 1 : 0) - (k.ShiftLeft || k.ShiftRight ? 1 : 0)) * FLY_VSPEED;
     } else {
-      const inWater = this.world.getBlock(
-        Math.floor(this.pos.x), Math.floor(this.pos.y + 0.1), Math.floor(this.pos.z)
-      ) === BLOCK.WATER;
+      const fx = Math.floor(this.pos.x);
+      const fy = Math.floor(this.pos.y + 0.1);
+      const fz = Math.floor(this.pos.z);
+      const inWater = this.world.getBlock(fx, fy, fz) === BLOCK.WATER;
       const sp = inWater ? 3.2 : WALK;
       const accel = this.onGround ? 12 : (inWater ? 5 : 2.5);
       const a = 1 - Math.exp(-accel * h);
       this.vel.x += (wx * sp - this.vel.x) * a;
       this.vel.z += (wz * sp - this.vel.z) * a;
       if (inWater) {
+        // 原版水流推力（约 1.4 m/s）
+        const cur = waterCurrent(this.world, fx, fy, fz);
+        if (cur) {
+          this.vel.x += cur.x * 9 * h;
+          this.vel.z += cur.z * 9 * h;
+        }
         this.vel.y -= 14 * h;
         if (k.Space) this.vel.y += 44 * h;
         if (this.vel.y < -3) this.vel.y = -3;
@@ -350,9 +402,13 @@ export class Player {
     if (this._collides()) {
       if (this.vel.y < 0) {
         this.onGround = true;
+        // 原版：落入水中不受到摔落伤害
+        const feetWater = waterHeightAt(
+          this.world, Math.floor(this.pos.x), Math.floor(this.pos.y), Math.floor(this.pos.z)
+        ) !== null;
         // 摔落伤害：从超过 3 格高度开始
         const impact = (this.vel.y * this.vel.y) / 60 - 3;
-        if (impact > 0.5) this.damage(Math.floor(impact));
+        if (!feetWater && impact > 0.5) this.damage(Math.floor(impact));
       }
       this.pos.y = o;
       this.vel.y = 0;
@@ -497,10 +553,10 @@ export class Player {
   }
 
   /** 受伤：无敌帧 + 击退 + 通知回调（伤害/死亡） */
-  damage(n, fromPos) {
+  damage(n, fromPos, bypassArmor = false) {
     if (this.invuln > 0 || this.hp <= 0) return;
     let dmg = n;
-    const points = this._armorPoints();
+    const points = bypassArmor ? 0 : this._armorPoints();
     if (points > 0) {
       dmg = Math.max(1, Math.round(n * (1 - Math.min(0.8, points * 0.04))));
       this._damageArmor();

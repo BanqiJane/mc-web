@@ -8,6 +8,7 @@ import {
 } from './blocks.js';
 import { getShapeBoxes, getChestPair, FACING_DIRS } from './shapes.js';
 import { fbm2D, hash2, hash3, fbm3D } from './noise.js';
+import { waterCornerHeights } from './water.js';
 
 export const CHUNK = 16;   // 区块边长（方块数）
 export const HEIGHT = 64;  // 世界高度
@@ -868,7 +869,7 @@ export class World {
     if (lz === 0) this.markMeshDirty(cx, cz - 1);
     if (lz === 15) this.markMeshDirty(cx, cz + 1);
     // 方块更新钩子（沙子坠落 / 水流扩散等由 main 注册）
-    if (this.onSetBlock) this.onSetBlock(wx, wy, wz, id);
+    if (this.onSetBlock) this.onSetBlock(wx, wy, wz, id, old);
   }
 
   markMeshDirty(cx, cz) {
@@ -991,6 +992,7 @@ export class World {
             continue;
           }
 
+          let wcorners = null;
           for (const f of FACES) {
             const nb = this.getBlock(wx + f.dir[0], y + f.dir[1], wz + f.dir[2]);
             if (nb !== BLOCK.AIR) {
@@ -1045,10 +1047,18 @@ export class World {
               }
             }
 
+            if (id === BLOCK.WATER && !wcorners) {
+              wcorners = waterCornerHeights(this, wx, y, wz);
+            }
             const n = pos.length / 3;
             for (let ci = 0; ci < 4; ci++) {
               const cn = f.corners[ci];
-              pos.push(x + cn.pos[0], y + cn.pos[1], z + cn.pos[2]);
+              let vy = y + cn.pos[1];
+              if (wcorners && cn.pos[1] === 1) {
+                // 水面四角高度平滑，避免相邻等级之间出现缝隙/台阶感
+                vy = y + wcorners[cn.pos[2] * 2 + cn.pos[0]];
+              }
+              pos.push(x + cn.pos[0], vy, z + cn.pos[2]);
               uv.push(tile.u0 + (tile.u1 - tile.u0) * cn.uv[0],
                 tile.v0 + (tile.v1 - tile.v0) * cn.uv[1]);
               const v = f.bright * (smooth ? AO_F[ao[ci]] : 1);

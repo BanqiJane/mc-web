@@ -51,6 +51,11 @@
     width: 160px; height: 12px; image-rendering: pixelated;
   }
 
+  #bubbles {
+    position: absolute; bottom: 82px; left: 50%; transform: translateX(-50%);
+    width: 160px; height: 12px; image-rendering: pixelated;
+  }
+
   #hurtFlash { position: absolute; inset: 0; background: rgba(200, 0, 0, 0.4); opacity: 0; }
 
   #deathMsg {
@@ -571,6 +576,7 @@
     <div id="crosshair"></div>
     <div id="deathMsg" class="hidden">你死了！物品已掉落 · 已在出生点重生</div>
     <div id="blockName"></div>
+    <div><canvas id="bubbles" width="160" height="12"></canvas></div>
     <div><canvas id="hearts" width="160" height="12"></canvas></div>
     <div id="hotbar"></div>
     <div id="version">MineWeb v1.0 · 配方书 · 工作台 · 动态光照 · 自动存档</div>
