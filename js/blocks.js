@@ -986,155 +986,125 @@ export function itemStack(id, count = 1, dur) {
 const _itemIcons = new Map();
 
 // ---------- 图标绘制：工具 / 非整方块 ----------
-const ICON_OUT = '#352716';
-const TIER_ICON = {
-  1: { d: '#6b4a22', m: '#b08a52', l: '#d8b478' },
-  2: { d: '#5f5f63', m: '#9c9c9c', l: '#d2d2d2' },
-  3: { d: '#9c9ca2', m: '#d8d8d8', l: '#f6f6f6' },
-  4: { d: '#2e9c91', m: '#57e2d6', l: '#a5f7ee' },
-};
-const WOOD_ICON = { d: '#6b4a26', m: '#8a6538', l: '#b58a50' };
 const PLANK_ICON = { out: '#3d2a14', d: '#6e4c24', m: '#9a6f3a', l: '#c09457', hi: '#ddb87a' };
 
-/** 工具图标：16×16 像素画，每种工具一张手绘剪影（统一左下→右上的斜木柄）
- *  图例：. 透明  o 描边  H/h 木柄亮/暗  l/m/d 材质亮/中/暗  g 护手（材质暗部）
- */
+// k/b/w/p 是木柄的轮廓、阴影、木纹和亮面。刃部的 o/d/m/l/h 从暗到亮。
+const HAFT_COLORS = { k: '#4b351b', b: '#715224', w: '#99713a', p: '#b48b48' };
+const TOOL_HEAD_COLORS = {
+  1: { o: '#523820', d: '#856033', m: '#b38a50', l: '#d3ac6b', h: '#edca89' },
+  2: { o: '#37383b', d: '#626365', m: '#888988', l: '#a7a8a2', h: '#c2c3ba' },
+  3: { o: '#494b53', d: '#858993', m: '#b9bdc2', l: '#e0e3e1', h: '#f9fcf8' },
+  4: { o: '#10433e', d: '#157e76', m: '#22baa9', l: '#50dfc7', h: '#9ff6dc' },
+};
+
 const TOOL_SPRITES = {
-  // 镐：横贯顶部的拱形镐头 + 两端下垂的尖角，中间镂空
   pickaxe: [
     '................',
-    '....ooooooo.....',
-    '...ollllllmo....',
-    '..olmmmmmmmdo...',
-    '..odo..oHhoomdo.',
-    '..odo.oHho.omdo.',
-    '..oo.oHho..omdo.',
-    '....oHho....oooo',
-    '...oHho.........',
-    '..oHho..........',
-    '.oHho...........',
-    'oHho............',
-    'oho.............',
-    'oo..............',
     '................',
+    '......ooooo.....',
+    '....omlhllmook..',
+    '.....oddmmlmdwk.',
+    '..........wmlmo.',
+    '.........wbodmo.',
+    '........bwk.olo.',
+    '.......wbk..olo.',
+    '......pwk...omo.',
+    '.....wbk....odo.',
+    '....wbk......o..',
+    '...bwk..........',
+    '..pwk...........',
+    '.bkk............',
     '................',
   ],
-  // 斧：木柄一路通到右上，斧头挂在柄的左上侧，左缘是弧形刃口
   axe: [
     '................',
-    '....ooooo.ooo...',
-    '...olllllmooHho.',
-    '..olmmmmmdoHho..',
-    '..olmmmmdoHho...',
-    '..olmmmdoHho....',
-    '..odooooHho.....',
-    '......oHho......',
-    '.....oHho.......',
-    '....oHho........',
-    '...oHho.........',
-    '..oHho..........',
-    '.oHho...........',
-    'oHho............',
-    'oo..............',
+    '.........ooo....',
+    '........olhmo...',
+    '.......ollmmo...',
+    '......ohlmmdok..',
+    '......olmmmmdmo.',
+    '......ommdomlmo.',
+    '.......oododdmo.',
+    '.......wbk.ooo..',
+    '......pwk.......',
+    '.....wbk........',
+    '....wbk.........',
+    '...bwk..........',
+    '..pwk...........',
+    '.bkk............',
     '................',
   ],
-  // 铲：柄末端一大块宽铲面（比镐头更方更大，贴在柄的延长线上）
   shovel: [
     '................',
-    '...........ooo..',
-    '..........olllo.',
-    '.........olllmo.',
-    '.........olmmmo.',
-    '.........olmddo.',
-    '......oHhoooooo.',
-    '.....oHho.......',
-    '....oHho........',
-    '...oHho.........',
-    '..oHho..........',
-    '.oHho...........',
-    'oHho............',
-    'oho.............',
-    'oo..............',
-    '................',
-  ],
-  // 剑：细长斜剑身 + 十字护手 + 短握柄 + 柄头
-  sword: [
-    '................',
     '............ooo.',
-    '...........olmo.',
-    '..........olmo..',
-    '......o..olmo...',
-    '.....ogoolmo....',
-    '....ogoglmo.....',
-    '.....ogogo......',
-    '......ogogo.....',
-    '....oHhogoo.....',
-    '...oHho.........',
-    '..oHho..........',
-    '.oHho...........',
-    'oHho............',
-    'ommo............',
-    '.oo.............',
+    '..........olhlo.',
+    '.........olhlmo.',
+    '.........olmldo.',
+    '........olmlmdo.',
+    '.......odlmdoo..',
+    '........odmdo...',
+    '.......wbkoo....',
+    '......pwk.......',
+    '.....wbk........',
+    '....wbk.........',
+    '...bwk..........',
+    '..pwk...........',
+    '.bkk............',
+    '................',
   ],
-  // 锄：顶部一条横阔的薄锄板 + 左端下垂的小锄齿
+  sword: [
+    '.............ooo',
+    '............ohlo',
+    '............olmo',
+    '...........olhdo',
+    '..........olmdo.',
+    '.........olmdo..',
+    '..oo....olhdo...',
+    '..odo..olmdo....',
+    '...omoolmdo.....',
+    '....olmodo......',
+    '.....odmo.......',
+    '....wbodmo......',
+    '...bwk.odlo.....',
+    '.oook...ooo.....',
+    'olmo............',
+    'odo.............',
+  ],
   hoe: [
     '................',
-    '...ooooooo......',
-    '..ollllllmo.....',
-    '..odmmmmmdo.....',
-    '..odooooooo.....',
-    '..ooo.oHho......',
-    '.....oHho.......',
-    '....oHho........',
-    '...oHho.........',
-    '..oHho..........',
-    '.oHho...........',
-    'oHho............',
-    'oho.............',
-    'oo..............',
-    '................',
+    '.......ooo......',
+    '......olhloo....',
+    '.....omddlmook..',
+    '.....oo...odmwk.',
+    '..........wdmdo.',
+    '.........wbooo..',
+    '........bwk.....',
+    '.......wbk......',
+    '......pwk.......',
+    '.....wbk........',
+    '....wbk.........',
+    '...bwk..........',
+    '..pwk...........',
+    '.bkk............',
     '................',
   ],
 };
 
-/** 工具图标：按剪影逐像素上色，再叠一层等级质感（石颗粒 / 铁高光 / 钻石切面） */
-function drawToolIcon(ic, tool, tier) {
+function drawToolIcon(ctx, tool, tier) {
   const rows = TOOL_SPRITES[tool];
   if (!rows) return;
-  const C = TIER_ICON[tier] || TIER_ICON[2];
-  const W = WOOD_ICON;
-  const pal = { o: ICON_OUT, H: W.l, h: W.m, g: C.d, l: C.l, m: C.m, d: C.d };
-  const rng = mulberry32(tier * 7919 + tool.length * 104729 + tool.charCodeAt(0));
-
-  for (let y = 0; y < 16; y++) {
-    const row = rows[y];
-    for (let x = 0; x < 16; x++) {
-      const ch = row[x];
-      if (!ch || ch === '.') continue;
-      let col = pal[ch];
-      if (!col) continue;
-      const r = rng();
-      if (tier === 2) {
-        // 石质：零星暗色颗粒
-        if (ch === 'm' && r < 0.24) col = C.d;
-        else if (ch === 'l' && r < 0.12) col = C.m;
-      } else if (tier === 3) {
-        // 铁质：更亮的受光边
-        if (ch === 'l' && r < 0.35) col = '#ffffff';
-        else if (ch === 'm' && r < 0.10) col = C.l;
-      } else if (tier === 4) {
-        // 钻石：切面高光
-        if (ch === 'l' && r < 0.30) col = '#ffffff';
-        else if (ch === 'm' && r < 0.14) col = C.l;
-      } else if (ch === 'm' && r < 0.16) {
-        // 木质：木纹
-        col = C.d;
-      }
-      ic.fillStyle = col;
-      ic.fillRect(x, y, 1, 1);
+  const headColors = TOOL_HEAD_COLORS[tier] ?? TOOL_HEAD_COLORS[2];
+  const palette = { ...HAFT_COLORS, ...headColors };
+  for (let y = 0; y < rows.length; y++) {
+    for (let x = 0; x < rows[y].length; x++) {
+      const pixel = rows[y][x];
+      if (pixel === '.') continue;
+      ctx.fillStyle = palette[pixel];
+      ctx.fillRect(x, y, 1, 1);
     }
   }
 }
+
 /** 非整方块图标：用像素画画出可辨认的轮廓（物品栏 / 配方书） */
 function drawBlockShapeIcon(ic, id) {
   const F = (x, y, w, h, col) => { ic.fillStyle = col; ic.fillRect(x, y, w, h); };

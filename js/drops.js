@@ -3,6 +3,7 @@
 // ============================================================
 import * as THREE from 'three';
 import { BLOCKS, TILE_UV, matOpaque, matTrans, ITEMS, getItemIcon } from './blocks.js';
+import { getToolGeometry } from './tool-model.js';
 import { FACES } from './world.js';
 import { getCollisionBoxes } from './shapes.js';
 
@@ -39,8 +40,14 @@ function blockGeometry(id) {
 
 const _itemGeoCache = new Map();
 const _itemMatCache = new Map();
-/** 物品掉落物网格（双面小平面 + 像素图标） */
+const toolDropMaterial = new THREE.MeshBasicMaterial({ vertexColors: true });
+
 function itemDropMesh(id) {
+  if (ITEMS[id].tool) {
+    const mesh = new THREE.Mesh(getToolGeometry(id), toolDropMaterial);
+    mesh.scale.setScalar(0.3);
+    return mesh;
+  }
   if (!_itemGeoCache.has(id)) {
     const geo = new THREE.PlaneGeometry(0.3, 0.3);
     const tex = new THREE.CanvasTexture(getItemIcon(id));
