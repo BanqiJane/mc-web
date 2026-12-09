@@ -36,13 +36,14 @@ function box(x0, y0, z0, x1, y1, z1, extra) {
   return { x0, y0, z0, x1, y1, z1, ...(extra || {}) };
 }
 
-/** 栅栏连接判定：实体方块 / 栅栏 / 栅栏门 */
+/** 栅栏连接判定：实体方块 / 栅栏 / 栅栏门 / 铁栏杆 */
 function canConnect(world, x, y, z) {
   if (!world) return false;
   const id = world.getBlock(x, y, z);
   if (id === BLOCK.AIR || id === BLOCK.WATER) return false;
   const def = BLOCKS[id];
-  return !!def && (def.solid || def.shape === 'fence' || def.shape === 'fenceGate' || def.shape === 'door');
+  return !!def && (def.solid || def.shape === 'fence' || def.shape === 'fenceGate'
+    || def.shape === 'door' || def.shape === 'bars');
 }
 
 function fenceBoxes(world, wx, wy, wz) {
@@ -116,6 +117,23 @@ function slabBoxes(meta) {
   return [top ? box(0, 0.5, 0, 1, 1, 1) : box(0, 0, 0, 1, 0.5, 1)];
 }
 
+/** 铁栏杆：中央立柱 + 朝相邻实体方块/栏杆伸出的上下两道金属杆 */
+function barsBoxes(world, wx, wy, wz) {
+  const out = [box(7 / 16, 0, 7 / 16, 9 / 16, 1, 9 / 16)];
+  const dirs = [
+    { dx: 0, dz: -1, b: box(7 / 16, 4 / 16, 0, 9 / 16, 6 / 16, 7 / 16) },
+    { dx: 1, dz: 0, b: box(9 / 16, 4 / 16, 7 / 16, 1, 6 / 16, 9 / 16) },
+    { dx: 0, dz: 1, b: box(7 / 16, 4 / 16, 9 / 16, 9 / 16, 6 / 16, 1) },
+    { dx: -1, dz: 0, b: box(0, 4 / 16, 7 / 16, 7 / 16, 6 / 16, 9 / 16) },
+  ];
+  for (const d of dirs) {
+    if (!canConnect(world, wx + d.dx, wy, wz + d.dz)) continue;
+    out.push({ ...d.b });
+    out.push({ ...d.b, y0: 10 / 16, y1: 12 / 16 });
+  }
+  return out;
+}
+
 function signBoxes(meta) {
   const rot = meta & 3;
   return [
@@ -180,6 +198,7 @@ export function getShapeBoxes(id, meta, world, wx, wy, wz) {
     case 'trapdoor': return trapdoorBoxes(meta);
     case 'chest': return chestBoxes(meta, world, wx, wy, wz);
     case 'barrel': return [box(1 / 16, 0, 1 / 16, 15 / 16, 1, 15 / 16)];
+    case 'bars': return barsBoxes(world, wx, wy, wz);
     case 'sign': return signBoxes(meta);
     default: return null;
   }

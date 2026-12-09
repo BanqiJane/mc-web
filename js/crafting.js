@@ -4,7 +4,7 @@
 import { BLOCK, ITEM } from './blocks.js';
 
 /** 配方书分类页签 */
-export const RECIPE_CATEGORIES = ['全部', '建筑', '工具', '食物', '材料', '熔炼'];
+export const RECIPE_CATEGORIES = ['全部', '建筑', '工具', '装备', '食物', '材料', '熔炼'];
 
 /** 工具材质 → 三件套 */
 const TOOL_MATS = [
@@ -43,12 +43,28 @@ export const RECIPES = [
   { name: '橡木门',   cats: ['建筑'], pattern: ['XX', 'XX', 'XX'], key: { X: BLOCK.PLANKS }, out: [BLOCK.OAK_DOOR, 3] },
   { name: '橡木活板门', cats: ['建筑'], pattern: ['XXX', 'XXX'], key: { X: BLOCK.PLANKS }, out: [BLOCK.OAK_TRAPDOOR, 2] },
   { name: '箱子',     cats: ['建筑'], pattern: ['XXX', 'X X', 'XXX'], key: { X: BLOCK.PLANKS }, out: [BLOCK.CHEST, 1] },
-  { name: '木桶',     cats: ['建筑'], pattern: ['XSX', 'X X', 'XSX'], key: { X: BLOCK.PLANKS, S: BLOCK.OAK_SLAB }, out: [BLOCK.BARREL, 1] },
+  { name: '橡木桶',   cats: ['建筑'], pattern: ['XSX', 'X X', 'XSX'], key: { X: BLOCK.PLANKS, S: BLOCK.OAK_SLAB }, out: [BLOCK.BARREL, 1] },
   { name: '告示牌',   cats: ['建筑'], pattern: ['XXX', 'XXX', ' S '], key: { X: BLOCK.PLANKS, S: ITEM.STICK }, out: [BLOCK.SIGN, 3] },
   { name: '书架',     cats: ['建筑'], pattern: ['XXX', 'BBB', 'XXX'], key: { X: BLOCK.PLANKS, B: ITEM.BOOK }, out: [BLOCK.BOOKSHELF, 1] },
-  { name: '木碗',     cats: ['材料'], pattern: ['X X', ' X '], key: { X: BLOCK.PLANKS }, out: [ITEM.BOWL, 4] },
+  // 木桶与木碗在原版里是同一形状；木桶用三块木板（用户配方），木碗改为无序配方以免冲突
+  { name: '木桶',     cats: ['工具'], pattern: ['   ', 'X X', ' X '], key: { X: BLOCK.PLANKS }, out: [ITEM.WOOD_BUCKET, 1] },
+  { name: '木碗',     cats: ['材料'], shapeless: [[BLOCK.PLANKS, 3]], out: [ITEM.BOWL, 4] },
   { name: '书',       cats: ['材料'], shapeless: [[ITEM.LEATHER, 1], [BLOCK.PLANKS, 3]], out: [ITEM.BOOK, 1] },
   { name: '橡木船',   cats: ['工具'], pattern: ['X X', 'XXX'], key: { X: BLOCK.PLANKS }, out: [ITEM.BOAT, 1] },
+
+  // ---------- 铁制建筑 / 装备（与原版形状和数量一致） ----------
+  { name: '铁块',     cats: ['建筑', '材料'], pattern: ['XXX', 'XXX', 'XXX'], key: { X: ITEM.IRON_INGOT }, out: [BLOCK.IRON_BLOCK, 1] },
+  { name: '铁锭',     cats: ['材料'], shapeless: [[BLOCK.IRON_BLOCK, 1]], out: [ITEM.IRON_INGOT, 9] },
+  { name: '铁栏杆',   cats: ['建筑'], pattern: ['XXX', 'XXX'], key: { X: ITEM.IRON_INGOT }, out: [BLOCK.IRON_BARS, 16] },
+  { name: '铁门',     cats: ['建筑'], pattern: ['XX', 'XX', 'XX'], key: { X: ITEM.IRON_INGOT }, out: [BLOCK.IRON_DOOR, 3] },
+  { name: '铁活板门', cats: ['建筑'], pattern: ['XX', 'XX'], key: { X: ITEM.IRON_INGOT }, out: [BLOCK.IRON_TRAPDOOR, 1] },
+  { name: '铁桶',     cats: ['工具'], pattern: ['   ', 'X X', ' X '], key: { X: ITEM.IRON_INGOT }, out: [ITEM.IRON_BUCKET, 1] },
+  { name: '铁粒',     cats: ['材料'], shapeless: [[ITEM.IRON_INGOT, 1]], out: [ITEM.IRON_NUGGET, 9] },
+  { name: '铁锭',     cats: ['材料'], shapeless: [[ITEM.IRON_NUGGET, 9]], out: [ITEM.IRON_INGOT, 1] },
+  { name: '铁头盔',   cats: ['装备'], pattern: ['XXX', 'X X'], key: { X: ITEM.IRON_INGOT }, out: [ITEM.IRON_HELMET, 1] },
+  { name: '铁胸甲',   cats: ['装备'], pattern: ['X X', 'XXX', 'XXX'], key: { X: ITEM.IRON_INGOT }, out: [ITEM.IRON_CHESTPLATE, 1] },
+  { name: '铁护腿',   cats: ['装备'], pattern: ['XXX', 'X X', 'X X'], key: { X: ITEM.IRON_INGOT }, out: [ITEM.IRON_LEGGINGS, 1] },
+  { name: '铁靴子',   cats: ['装备'], pattern: ['X X', 'X X'], key: { X: ITEM.IRON_INGOT }, out: [ITEM.IRON_BOOTS, 1] },
 
   // ---------- 食物 ----------
   { name: '面包',     cats: ['食物'], shapeless: [[ITEM.WHEAT, 3]], out: [ITEM.BREAD, 1] },

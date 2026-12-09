@@ -44,7 +44,39 @@ const LIB_ALIASES = {
   [BLOCK.FLOWER_RED]: '花朵 虞美人 红花 花',
   [BLOCK.TORCH]: '火把 照明 火光 灯',
   [BLOCK.STONE_BRICKS]: '石砖 砖块 圆石砖 建材',
+  [BLOCK.IRON_BLOCK]: '铁块 铁 金属 铁砖',
+  [BLOCK.IRON_BARS]: '铁栏杆 铁栅栏 铁栏 金属',
+  [BLOCK.IRON_DOOR]: '铁门 铁门板 金属',
+  [BLOCK.IRON_TRAPDOOR]: '铁活板门 铁踏板 金属',
+  [BLOCK.BARREL]: '橡木桶 木桶 储物桶 容器',
+  [ITEM.WOOD_BUCKET]: '木桶 水桶 装水 舀水 桶',
+  [ITEM.WOOD_BUCKET_WATER]: '木桶 水桶 装水 水 桶',
+  [ITEM.IRON_BUCKET]: '铁桶 水桶 装水 舀水 桶',
+  [ITEM.IRON_BUCKET_WATER]: '铁桶 水桶 装水 水 桶',
+  [ITEM.IRON_NUGGET]: '铁粒 铁碎片 铁屑',
+  [ITEM.IRON_HELMET]: '铁头盔 头盔 盔甲 防具',
+  [ITEM.IRON_CHESTPLATE]: '铁胸甲 胸甲 盔甲 防具',
+  [ITEM.IRON_LEGGINGS]: '铁护腿 护腿 盔甲 防具',
+  [ITEM.IRON_BOOTS]: '铁靴子 靴子 盔甲 防具',
 };
+
+/** 物品库“木头 / 铁”材质筛选 */
+const WOOD_LIB_IDS = new Set([
+  BLOCK.LOG, BLOCK.LEAVES, BLOCK.PLANKS, BLOCK.CRAFTING_TABLE, BLOCK.OAK_SLAB,
+  BLOCK.OAK_STAIRS, BLOCK.OAK_FENCE, BLOCK.OAK_FENCE_GATE, BLOCK.OAK_DOOR,
+  BLOCK.OAK_TRAPDOOR, BLOCK.CHEST, BLOCK.BARREL, BLOCK.SIGN, BLOCK.BOOKSHELF,
+  BLOCK.SAPLING,
+  ITEM.STICK, ITEM.WOOD_PICKAXE, ITEM.WOOD_AXE, ITEM.WOOD_SHOVEL,
+  ITEM.WOOD_SWORD, ITEM.WOOD_HOE, ITEM.BOAT, ITEM.BOWL,
+  ITEM.WOOD_BUCKET, ITEM.WOOD_BUCKET_WATER,
+]);
+const IRON_LIB_IDS = new Set([
+  BLOCK.IRON_ORE, BLOCK.IRON_BLOCK, BLOCK.IRON_BARS, BLOCK.IRON_DOOR,
+  BLOCK.IRON_TRAPDOOR,
+  ITEM.IRON_INGOT, ITEM.IRON_NUGGET, ITEM.IRON_BUCKET, ITEM.IRON_BUCKET_WATER,
+  ITEM.IRON_PICKAXE, ITEM.IRON_AXE, ITEM.IRON_SHOVEL, ITEM.IRON_SWORD, ITEM.IRON_HOE,
+  ITEM.IRON_HELMET, ITEM.IRON_CHESTPLATE, ITEM.IRON_LEGGINGS, ITEM.IRON_BOOTS,
+]);
 
 /** 模糊搜索：空格/标点归一化 */
 function normSearch(s) {
@@ -259,6 +291,7 @@ export class InventoryUI {
     this.size = 2;                 // 2×2 / 3×3
     this.craft = new Array(9).fill(null); // 固定 3×3 存储，2×2 用 0,1,3,4
     this.slotEls = [];             // 36 个背包槽
+    this.armorEls = [];            // 4 个盔甲槽
     this.craftEls = [];            // 当前显示的合成槽
     this.resultRecipe = null;
     this.sidePanel = 'book';          // book | library | null
@@ -380,18 +413,25 @@ export class InventoryUI {
       this.slotEls.push({ el, img, cnt, dur, bar });
     }
 
-    // 装饰用盔甲槽 + 玩家预览
+    // 可装备的盔甲槽 + 玩家预览
     const armorCol = root.querySelector('.armorCol');
-    for (const [kind, tip] of [
+    const armorDefs = [
       ['helmet', '头盔槽'], ['chest', '胸甲槽'], ['legs', '护腿槽'], ['boots', '靴子槽'],
-    ]) {
+    ];
+    for (let i = 0; i < armorDefs.length; i++) {
+      const [kind, tip] = armorDefs[i];
       const s = makeSlot('armorSlot');
-      const im = new Image();
-      im.src = armorIconURL(kind);
-      im.draggable = false;
-      s.el.appendChild(im);
-      s.el._tip = { title: tip, lines: ['装备系统暂未开放'] };
+      s.el.dataset.area = 'armor';
+      s.el.dataset.i = i;
+      s.el._bgImage = armorIconURL(kind);
+      s.el.style.backgroundImage = `url(${s.el._bgImage})`;
+      s.el.style.backgroundPosition = 'center';
+      s.el.style.backgroundRepeat = 'no-repeat';
+      s.el.style.backgroundSize = '20px 20px';
+      s.el._tip = { title: tip, lines: ['将对应盔甲拖入此槽即可穿戴'] };
+      s.el._emptyTip = s.el._tip;
       armorCol.appendChild(s.el);
+      this.armorEls.push({ ...s, kind });
     }
     const preview = root.querySelector('.playerPreview canvas');
     drawPlayerPreview(preview);
@@ -407,6 +447,7 @@ export class InventoryUI {
       e.preventDefault();
       const area = cell.dataset.area;
       if (area === 'inv') this._clickInv(+cell.dataset.i, e.button, e.shiftKey);
+      else if (area === 'armor') this._clickArmor(+cell.dataset.i, e.button, e.shiftKey);
       else if (area === 'craft') this._clickCraft(+cell.dataset.i, e.button, e.shiftKey);
       else if (area === 'result') this._clickResult(e.button, e.shiftKey);
     });
@@ -629,7 +670,7 @@ export class InventoryUI {
   // ---------- 物品库 ----------
   _buildLibraryTabs() {
     this.libTabsEl.innerHTML = '';
-    for (const cat of ['全部', '方块', '工具', '食物', '材料']) {
+    for (const cat of ['全部', '方块', '工具', '装备', '食物', '材料', '木头', '铁']) {
       const b = document.createElement('button');
       b.type = 'button';
       b.className = 'rbTab';
@@ -666,32 +707,40 @@ export class InventoryUI {
       entries.push({
         id, name: def.name, cat: '方块', kind: 'block',
         alias: LIB_ALIASES[id] || '',
+        material: WOOD_LIB_IDS.has(id) ? 'wood' : (IRON_LIB_IDS.has(id) ? 'iron' : ''),
       });
     }
     for (const key of Object.keys(ITEMS)) {
       const id = +key;
       const item = ITEMS[id];
-      const cat = item.tool ? '工具' : item.food ? '食物' : '材料';
+      const cat = item.armor ? '装备' : (item.tool || item.bucket) ? '工具' : item.food ? '食物' : '材料';
       const alias = [
         LIB_ALIASES[id],
         item.tool ? TOOL_ALIASES[item.tool] : '',
         item.tool ? TIER_NAMES[item.tier] : '',
         item.food ? '食物 吃' : '',
+        item.bucket ? '装水 舀水 水桶 桶' : '',
+        item.armor ? '装备 防具 盔甲' : '',
       ].filter(Boolean).join(' ');
-      entries.push({ id, name: item.name, cat, kind: 'item', item, alias });
+      entries.push({
+        id, name: item.name, cat, kind: 'item', item, alias,
+        material: WOOD_LIB_IDS.has(id) ? 'wood' : (IRON_LIB_IDS.has(id) ? 'iron' : ''),
+      });
     }
     this._libEntries = entries;
   }
 
   _libraryMeta(entry) {
-    if (entry.kind === 'block') return '方块';
+    if (entry.kind === 'block') return entry.material === 'iron' ? '铁制方块' : '方块';
     const item = entry.item;
     if (item.tool) {
       if (item.tool === 'sword') return `武器 · 伤害 ${item.damage}`;
       if (item.tool === 'hoe') return '工具 · 可耕地';
       return '工具 · 采集';
     }
+    if (item.armor) return `装备 · 防御 +${item.defense}`;
     if (item.food) return `食物 +${item.food}`;
+    if (item.bucket) return item.bucketWater ? '水容器 · 已装水' : '水容器 · 可装水';
     return '材料';
   }
 
@@ -708,7 +757,10 @@ export class InventoryUI {
 
   _filteredLibrary() {
     if (!this._libEntries) this._buildLibraryIndex();
-    const list = this._libEntries.filter(e => this.libTab === '全部' || e.cat === this.libTab);
+    let list;
+    if (this.libTab === '木头') list = this._libEntries.filter(e => e.material === 'wood');
+    else if (this.libTab === '铁') list = this._libEntries.filter(e => e.material === 'iron');
+    else list = this._libEntries.filter(e => this.libTab === '全部' || e.cat === this.libTab);
     const q = normSearch(this.libQuery);
     if (!q) return list;
 
@@ -834,9 +886,10 @@ export class InventoryUI {
   /** 按配方放入一组材料（调用前需确认合成栏为空且材料足够） */
   _placeOneSet(r) {
     if (r.shapeless) {
+      // 按列摆放（而不是横排），避免 3 块木板这类无序配方意外摆成其他有序配方的形状
       const cells = [];
-      for (let y = 0; y < this.size; y++)
-        for (let x = 0; x < this.size; x++) cells.push(y * 3 + x);
+      for (let x = 0; x < this.size; x++)
+        for (let y = 0; y < this.size; y++) cells.push(y * 3 + x);
       let k = 0;
       for (const [id, n] of r.shapeless) {
         for (let j = 0; j < n; j++) {
@@ -986,10 +1039,56 @@ export class InventoryUI {
   _clickInv(i, button, shift) {
     const s = this.inv.slots[i];
     if (shift && button === 0 && s && !this.held) {
+      // 盔甲 Shift+左键：优先穿到空盔甲槽
+      const kind = ITEMS[s.id] && ITEMS[s.id].armor;
+      if (kind) {
+        const ai = ['helmet', 'chest', 'legs', 'boots'].indexOf(kind);
+        if (ai >= 0 && !this.inv.armor[ai]) {
+          this.inv.armor[ai] = cloneStack(s, 1);
+          s.count--;
+          if (s.count <= 0) this.inv.slots[i] = null;
+          this.inv.emitChange();
+          this.refresh();
+          return;
+        }
+      }
       this._quickMove(i);
       return;
     }
     this._interact(this.inv.slots, i, button);
+    this.inv.emitChange();
+    this.refresh();
+  }
+
+  /** 盔甲槽：左键拿起/交换/装备，右键单件装备/卸下，Shift+左键放回背包 */
+  _clickArmor(i, button, shift) {
+    const kind = ['helmet', 'chest', 'legs', 'boots'][i];
+    const cur = this.inv.armor[i];
+    const heldKind = this.held && ITEMS[this.held.id] ? ITEMS[this.held.id].armor : null;
+    if (shift && button === 0 && cur && !this.held) {
+      const left = this.inv.addStack(cur);
+      if (left === 0) this.inv.armor[i] = null;
+      else { cur.count = left; } // 盔甲不可堆叠，正常不会出现
+      this.inv.emitChange();
+      this.refresh();
+      return;
+    }
+    if (button === 0) {
+      if (!this.held) {
+        if (cur) { this.held = cur; this.inv.armor[i] = null; }
+      } else if (heldKind === kind) {
+        this.inv.armor[i] = this.held;
+        this.held = cur || null;
+      }
+    } else if (button === 2) {
+      if (this.held && heldKind === kind && !cur) {
+        this.inv.armor[i] = this.held;
+        this.held = null;
+      } else if (!this.held && cur) {
+        this.held = cur;
+        this.inv.armor[i] = null;
+      }
+    }
     this.inv.emitChange();
     this.refresh();
   }
@@ -1135,6 +1234,13 @@ export class InventoryUI {
       el.classList.toggle('sel', i === selected);
     }
 
+    // 盔甲槽
+    for (let i = 0; i < this.armorEls.length; i++) {
+      const s = this.inv.armor[i];
+      const { el, img, cnt, dur, bar } = this.armorEls[i];
+      this._paint(el, img, cnt, dur, bar, s);
+    }
+
     // 合成槽
     for (const shell of this.craftEls) {
       const s = this.craft[shell.i];
@@ -1175,6 +1281,8 @@ export class InventoryUI {
       cnt.textContent = s.count > 1 ? s.count : '';
       el.classList.remove('empty');
       el._tip = this._itemTip(s);
+      // 装备后隐藏槽位底的盔甲剪影
+      if (el._bgImage) el.style.backgroundImage = 'none';
       const max = toolDurability(s.id);
       if (max) {
         setDurBar(durWrap, durBar, Number.isFinite(s.dur) ? s.dur : max, max);
@@ -1186,7 +1294,8 @@ export class InventoryUI {
       img.style.visibility = 'hidden';
       cnt.textContent = '';
       el.classList.add('empty');
-      el._tip = null;
+      el._tip = el._emptyTip || null;
+      if (el._bgImage) el.style.backgroundImage = `url(${el._bgImage})`;
       if (durWrap) durWrap.style.display = 'none';
     }
   }
@@ -1212,6 +1321,19 @@ export class InventoryUI {
     } else if (s.id < 100) {
       lines.push('方块');
       if (s.id === BLOCK.FARMLAND) lines.push('用锄头开垦草方块/泥土得到');
+    }
+    if (item && item.armor) {
+      const armorNames = { helmet: '头盔', chest: '胸甲', legs: '护腿', boots: '靴子' };
+      lines.push(`装备部位：${armorNames[item.armor] || '盔甲'}`);
+      lines.push(`防御力：+${item.defense}`);
+      const max = toolDurability(s.id);
+      const dur = Number.isFinite(s.dur) ? s.dur : max;
+      if (max) lines.push(`耐久：${dur} / ${max}`);
+      lines.push('在物品栏中拖入对应盔甲槽穿戴');
+    }
+    if (item && item.bucket) {
+      lines.push(item.bucketWater ? '右键方块倒出水' : '右键水面舀水');
+      lines.push('容量：1 格水');
     }
     if (item && item.food) lines.push(`食物 +${item.food} 生命`);
     if (s.id === ITEM.SEEDS) lines.push('种在耕地上');

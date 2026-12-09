@@ -275,7 +275,7 @@ export class Hand {
       }
       case 'door': {
         box(0.27, 0.43, 0.05, [side, side, top, bottom, side, side], 0, 0.03, 0);
-        const knob = part(0.03, 0.03, 0.02, 0xd8b34a);
+        const knob = part(0.03, 0.03, 0.02, def.knobColor || 0xd8b34a);
         knob.position.set(0.085, 0.01, 0.035);
         knob.frustumCulled = false;
         g.add(knob);
@@ -298,6 +298,11 @@ export class Hand {
         box(0.21, 0.3, 0.21, full, 0, 0, 0);
         const hoopMat = new THREE.MeshLambertMaterial({ color: 0x77777f });
         for (const y of [-0.09, 0.09]) box(0.225, 0.022, 0.225, hoopMat, 0, y, 0);
+        break;
+      }
+      case 'bars': {
+        for (const x of [-0.1, 0.1]) box(0.035, 0.34, 0.035, full, x, 0.02, 0);
+        for (const y of [-0.06, 0.1]) box(0.26, 0.035, 0.035, full, 0, y, 0);
         break;
       }
       case 'sign':

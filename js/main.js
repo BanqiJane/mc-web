@@ -4,7 +4,7 @@
 import * as THREE from 'three';
 import { World, SEA, HEIGHT, CHUNK, BIOME_NAMES, isRandomTickable } from './world.js';
 import { Player } from './player.js';
-import { BLOCK, BLOCKS, ITEM, matOpaque, matTrans, lightUniforms, makeCrackTextures, itemStack, maxStackSize, toolDurability } from './blocks.js';
+import { BLOCK, BLOCKS, ITEM, ITEMS, matOpaque, matTrans, lightUniforms, makeCrackTextures, itemStack, maxStackSize, toolDurability } from './blocks.js';
 import { Clouds } from './clouds.js';
 import { Inventory } from './inventory.js';
 import { InventoryUI, thumbURL, nameOf } from './ui.js';
@@ -215,6 +215,17 @@ if (save && Array.isArray(save.inventory)) {
   }
   inventory.normalize(); // 旧存档中可能把工具堆在一起
 }
+// 读档：恢复盔甲槽
+if (save && Array.isArray(save.armor)) {
+  for (let i = 0; i < inventory.armor.length && i < save.armor.length; i++) {
+    const s = save.armor[i];
+    if (!s || !Number.isFinite(s.id) || !(s.count > 0)) continue;
+    if (!ITEMS[s.id] || !ITEMS[s.id].armor) continue;
+    const stack = itemStack(s.id, 1, s.dur);
+    if (stack.dur !== undefined && stack.dur <= 0) continue;
+    inventory.armor[i] = stack;
+  }
+}
 const invUI = new InventoryUI(inventory, {
   getSelected: () => player.slotIndex,
   isNearFurnace: () => nearFurnace(),
@@ -260,7 +271,8 @@ function toggleDoor(t) {
   meta ^= 4;
   world.setMeta(x, y, z, meta);
   const oy = y + (upper ? -1 : 1);
-  if (world.getBlock(x, oy, z) === BLOCK.OAK_DOOR) {
+  const doorId = world.getBlock(x, y, z);
+  if (world.getBlock(x, oy, z) === doorId) {
     world.setMeta(x, oy, z, upper ? (meta & ~8) : (meta | 8));
   }
 }
@@ -273,8 +285,9 @@ player.onUse = (t) => {
     openCraftingTable();
     return true;
   }
-  if (t.id === BLOCK.OAK_DOOR) { toggleDoor(t); return true; }
-  if (t.id === BLOCK.OAK_TRAPDOOR || t.id === BLOCK.OAK_FENCE_GATE) {
+  const tdef = BLOCKS[t.id];
+  if (tdef && tdef.shape === 'door') { toggleDoor(t); return true; }
+  if (tdef && (tdef.shape === 'trapdoor' || tdef.shape === 'fenceGate')) {
     world.setMeta(t.x, t.y, t.z, world.getMeta(t.x, t.y, t.z) ^ 4);
     return true;
   }
@@ -343,11 +356,11 @@ player.onLeftClick = () => {
 };
 player.onVehicleTick = (dt) => boats.updateRidden(dt, player);
 player.onBreak = (x, y, z, id, harvest) => {
-  // 门：上下两格一起移除，只掉一扇门
-  if (id === BLOCK.OAK_DOOR) {
-    if (world.getBlock(x, y - 1, z) === BLOCK.OAK_DOOR) world.setBlock(x, y - 1, z, BLOCK.AIR);
-    if (world.getBlock(x, y + 1, z) === BLOCK.OAK_DOOR) world.setBlock(x, y + 1, z, BLOCK.AIR);
-    drops.spawn(BLOCK.OAK_DOOR, x + 0.5, y + 0.3, z + 0.5, 1);
+  // 门（木门 / 铁门）：上下两格一起移除，只掉一扇门
+  if (BLOCKS[id] && BLOCKS[id].shape === 'door') {
+    if (world.getBlock(x, y - 1, z) === id) world.setBlock(x, y - 1, z, BLOCK.AIR);
+    if (world.getBlock(x, y + 1, z) === id) world.setBlock(x, y + 1, z, BLOCK.AIR);
+    if (harvest !== false) drops.spawn(id, x + 0.5, y + 0.3, z + 0.5, 1);
     return;
   }
   // 箱子/木桶：先把内容物撒出来，再走正常掉落
@@ -674,6 +687,7 @@ function saveGame() {
       yaw: player.yaw, pitch: player.pitch, hp: player.hp,
     },
     inventory: inventorySnapshot(),
+    armor: inventory.armor.map(s => s ? itemStack(s.id, 1, s.dur) : null),
     settings,
     edits: world.serializeEdits(),
     meta: world.serializeMeta(),
@@ -797,7 +811,11 @@ player.onDeath = () => {
   for (const s of inventory.slots) {
     if (s) drops.spawn(s.id, player.pos.x, player.pos.y + 1, player.pos.z, s.count);
   }
+  for (const s of inventory.armor) {
+    if (s) drops.spawn(s.id, player.pos.x, player.pos.y + 1, player.pos.z, 1);
+  }
   inventory.clear();
+  inventory.armor.fill(null);
   player.hp = 20;
   player.pos.copy(spawn);
   player.vel.set(0, 0, 0);

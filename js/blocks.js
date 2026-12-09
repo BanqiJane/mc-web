@@ -15,6 +15,7 @@ export const BLOCK = {
   OAK_SLAB: 33, OAK_STAIRS: 34, OAK_FENCE: 35, OAK_FENCE_GATE: 36,
   OAK_DOOR: 37, OAK_TRAPDOOR: 38, CHEST: 39, BARREL: 40,
   SIGN: 41, BOOKSHELF: 42,
+  IRON_BLOCK: 43, IRON_BARS: 44, IRON_DOOR: 45, IRON_TRAPDOOR: 46,
 };
 
 /** 图集尺寸：8x8 个 16px 贴图 */
@@ -38,6 +39,7 @@ const T = {
   BIG_CHEST_FRONT_L: 45, BIG_CHEST_FRONT_R: 46,
   BIG_CHEST_BACK_L: 48, BIG_CHEST_BACK_R: 49,
   BIG_CHEST_TOP_L: 50, BIG_CHEST_TOP_R: 51,
+  IRON_BLOCK: 52, IRON_BARS: 53, IRON_DOOR: 54, IRON_TRAPDOOR: 55,
 };
 
 /** 可复现的小型随机数生成器 */
@@ -735,6 +737,97 @@ drawBigChest('top', T.BIG_CHEST_TOP_L, T.BIG_CHEST_TOP_R);
     }
   }
 }
+// 铁块：拉丝金属板 + 深色边框 + 四角铆钉
+{
+  const [ox, oy] = tileOrigin(T.IRON_BLOCK);
+  const rng = mulberry32(501);
+  for (let y = 0; y < TILE; y++)
+    for (let x = 0; x < TILE; x++) {
+      let n = (rng() - 0.5) * 14;
+      if (x % 5 === 0) n -= 7;
+      px(ox, oy, x, y, 192 + n, 194 + n, 201 + n);
+    }
+  for (let i = 0; i < TILE; i++) {
+    px(ox, oy, i, 0, 104, 106, 112); px(ox, oy, i, 15, 104, 106, 112);
+    px(ox, oy, 0, i, 104, 106, 112); px(ox, oy, 15, i, 104, 106, 112);
+    px(ox, oy, i, 1, 232, 234, 240); px(ox, oy, 1, i, 232, 234, 240);
+  }
+  for (const [x, y] of [[3, 3], [12, 3], [3, 12], [12, 12]]) {
+    px(ox, oy, x, y, 92, 94, 100);
+    px(ox, oy, x + 1, y, 224, 226, 232);
+  }
+}
+// 铁栏杆：竖向金属条 + 亮暗高光
+{
+  const [ox, oy] = tileOrigin(T.IRON_BARS);
+  const rng = mulberry32(502);
+  for (let y = 0; y < TILE; y++)
+    for (let x = 0; x < TILE; x++) {
+      const n = (rng() - 0.5) * 14;
+      let c = 168 + n;
+      if (x % 5 === 0) c -= 34;
+      else if (x % 5 === 1) c += 28;
+      px(ox, oy, x, y, c, c + 2, c + 8);
+    }
+  for (let x = 0; x < TILE; x += 5) {
+    px(ox, oy, x, 2, 94, 96, 102);
+    px(ox, oy, x + 1, 2, 226, 228, 234);
+    px(ox, oy, x, 13, 94, 96, 102);
+    px(ox, oy, x + 1, 13, 226, 228, 234);
+  }
+}
+// 铁门：金属门板 + 上下凹面 + 银色把手
+{
+  const [ox, oy] = tileOrigin(T.IRON_DOOR);
+  const rng = mulberry32(503);
+  for (let y = 0; y < TILE; y++)
+    for (let x = 0; x < TILE; x++) {
+      let n = (rng() - 0.5) * 12;
+      if (x % 5 === 0) n -= 8;
+      px(ox, oy, x, y, 174 + n, 177 + n, 184 + n);
+    }
+  for (let i = 0; i < TILE; i++) {
+    px(ox, oy, i, 0, 92, 94, 100); px(ox, oy, i, 15, 92, 94, 100);
+    px(ox, oy, 0, i, 92, 94, 100); px(ox, oy, 15, i, 92, 94, 100);
+    px(ox, oy, i, 1, 222, 225, 232); px(ox, oy, 1, i, 222, 225, 232);
+  }
+  for (const y0 of [2, 8]) {
+    for (let y = y0; y < y0 + 5; y++)
+      for (let x = 3; x < 13; x++) {
+        const edge = y === y0 || y === y0 + 4 || x === 3 || x === 12;
+        px(ox, oy, x, y, edge ? 112 : 198, edge ? 114 : 201, edge ? 120 : 209);
+      }
+  }
+  px(ox, oy, 12, 7, 64, 66, 72);
+  px(ox, oy, 12, 8, 224, 226, 232);
+  for (const [x, y] of [[3, 3], [12, 3], [3, 12], [12, 12]]) {
+    px(ox, oy, x, y, 86, 88, 94);
+  }
+}
+// 铁活板门：铆钉金属板 + 防滑斜纹
+{
+  const [ox, oy] = tileOrigin(T.IRON_TRAPDOOR);
+  const rng = mulberry32(504);
+  for (let y = 0; y < TILE; y++)
+    for (let x = 0; x < TILE; x++) {
+      let n = (rng() - 0.5) * 14;
+      if (y % 5 === 0) n -= 8;
+      px(ox, oy, x, y, 184 + n, 187 + n, 194 + n);
+    }
+  for (let i = 0; i < TILE; i++) {
+    px(ox, oy, i, 0, 96, 98, 104); px(ox, oy, i, 15, 96, 98, 104);
+    px(ox, oy, 0, i, 96, 98, 104); px(ox, oy, 15, i, 96, 98, 104);
+    px(ox, oy, i, 1, 228, 230, 236); px(ox, oy, 1, i, 228, 230, 236);
+  }
+  for (let i = 0; i < 10; i++) {
+    px(ox, oy, 3 + i, 12 - i, 126, 129, 136);
+    px(ox, oy, 4 + i, 12 - i, 208, 211, 218);
+  }
+  for (const [x, y] of [[3, 3], [12, 3], [3, 12], [12, 12]]) {
+    px(ox, oy, x, y, 88, 90, 96);
+    px(ox, oy, x + 1, y, 224, 226, 232);
+  }
+}
 
 /** 导出图集画布（HUD 缩略图用） */
 export const atlasCanvas = atlas;
@@ -877,12 +970,22 @@ export const BLOCKS = [
       bigBack: [T.BIG_CHEST_BACK_L, T.BIG_CHEST_BACK_R],
       bigTop: [T.BIG_CHEST_TOP_L, T.BIG_CHEST_TOP_R],
     }, hard: 2.5, mat: 'wood' },
-  { name: '木桶',     solid: true, transparent: true, partial: true, shape: 'barrel',
+  { name: '橡木桶',   solid: true, transparent: true, partial: true, shape: 'barrel',
     tiles: { top: T.BARREL_TOP, side: T.BARREL_SIDE, bottom: T.BARREL_TOP }, hard: 2.5, mat: 'wood' },
   { name: '告示牌',   solid: false, transparent: true, partial: true, shape: 'sign',
     tiles: { top: T.PLANKS, side: T.SIGN, bottom: T.PLANKS, board: T.SIGN, post: T.PLANKS }, hard: 1, mat: 'wood' },
   { name: '书架',     solid: true, transparent: false,
     tiles: { top: T.PLANKS, side: T.BOOKSHELF, bottom: T.PLANKS }, hard: 2.5, mat: 'wood' },
+  // 铁制建筑方块（与原版配方/硬度对应）
+  { name: '铁块',     solid: true, transparent: false,
+    tiles: { top: T.IRON_BLOCK, side: T.IRON_BLOCK, bottom: T.IRON_BLOCK }, hard: 5, mat: 'stone', minTier: 2 },
+  { name: '铁栏杆',   solid: true, transparent: true, partial: true, shape: 'bars',
+    tiles: { top: T.IRON_BARS, side: T.IRON_BARS, bottom: T.IRON_BARS }, hard: 5, mat: 'stone', minTier: 1 },
+  { name: '铁门',     solid: true, transparent: true, partial: true, shape: 'door',
+    tiles: { top: T.IRON_DOOR, side: T.IRON_DOOR, bottom: T.IRON_DOOR }, hard: 5, mat: 'stone', minTier: 1,
+    knobColor: 0xaeb4be },
+  { name: '铁活板门', solid: true, transparent: true, partial: true, shape: 'trapdoor',
+    tiles: { top: T.IRON_TRAPDOOR, side: T.IRON_TRAPDOOR, bottom: T.IRON_TRAPDOOR }, hard: 5, mat: 'stone', minTier: 1 },
 ];
 
 // ---------- 光照属性表 ----------
@@ -913,6 +1016,10 @@ export const ITEM = {
   WOOD_HOE: 133, STONE_HOE: 134, IRON_HOE: 135, DIAMOND_HOE: 136,
   BONE: 137, BONE_MEAL: 138,
   LEATHER: 139, BOOK: 140, BOAT: 141, BOWL: 142,
+  WOOD_BUCKET: 143, WOOD_BUCKET_WATER: 144,
+  IRON_BUCKET: 145, IRON_BUCKET_WATER: 146,
+  IRON_NUGGET: 147,
+  IRON_HELMET: 148, IRON_CHESTPLATE: 149, IRON_LEGGINGS: 150, IRON_BOOTS: 151,
 };
 
 export const ITEMS = {
@@ -957,20 +1064,33 @@ export const ITEMS = {
   [ITEM.BOOK]: { name: '书' },
   [ITEM.BOAT]: { name: '橡木船' },
   [ITEM.BOWL]: { name: '木碗' },
+  [ITEM.WOOD_BUCKET]: { name: '木桶', bucket: true, bucketWater: false, bucketOther: ITEM.WOOD_BUCKET_WATER },
+  [ITEM.WOOD_BUCKET_WATER]: { name: '木桶（水）', bucket: true, bucketWater: true, bucketOther: ITEM.WOOD_BUCKET },
+  [ITEM.IRON_BUCKET]: { name: '铁桶', bucket: true, bucketWater: false, bucketOther: ITEM.IRON_BUCKET_WATER },
+  [ITEM.IRON_BUCKET_WATER]: { name: '铁桶（水）', bucket: true, bucketWater: true, bucketOther: ITEM.IRON_BUCKET },
+  [ITEM.IRON_NUGGET]: { name: '铁粒' },
+  [ITEM.IRON_HELMET]: { name: '铁头盔', armor: 'helmet', defense: 2 },
+  [ITEM.IRON_CHESTPLATE]: { name: '铁胸甲', armor: 'chest', defense: 6 },
+  [ITEM.IRON_LEGGINGS]: { name: '铁护腿', armor: 'legs', defense: 5 },
+  [ITEM.IRON_BOOTS]: { name: '铁靴子', armor: 'boots', defense: 2 },
 };
 
 /** 工具耐久上限（按材质等级：木 / 石 / 铁 / 钻石） */
 const TOOL_DURABILITY = [0, 59, 131, 250, 1561];
+/** 原版铁盔甲耐久 */
+const ARMOR_DURABILITY = { helmet: 165, chest: 240, legs: 225, boots: 195 };
 for (const item of Object.values(ITEMS)) {
   if (item.tool) item.durability = TOOL_DURABILITY[item.tier] || 1;
+  else if (item.armor) item.durability = ARMOR_DURABILITY[item.armor] || 1;
 }
 
-/** 物品堆叠上限（工具不可堆叠） */
+/** 物品堆叠上限（工具 / 盔甲 / 桶不可堆叠） */
 export function maxStackSize(id) {
-  return ITEMS[id] && ITEMS[id].tool ? 1 : 64;
+  const item = ITEMS[id];
+  return item && (item.tool || item.armor || item.bucket) ? 1 : 64;
 }
 
-/** 物品耐久上限；非工具返回 0 */
+/** 物品耐久上限；非耐久物品返回 0 */
 export function toolDurability(id) {
   return ITEMS[id] ? (ITEMS[id].durability || 0) : 0;
 }
@@ -1204,6 +1324,37 @@ function drawBlockShapeIcon(ic, id) {
     F(4, 5, 8, 1, '#8a8a92');
     F(4, 10, 8, 1, '#8a8a92');
     F(5, 12, 6, 1, P.d);
+  } else if (id === BLOCK.IRON_DOOR) {
+    // 铁门：金属门板 + 凹面 + 把手
+    F(3, 1, 10, 14, '#4e5158');
+    F(4, 2, 8, 12, '#b7bbc3');
+    F(4, 2, 8, 1, '#e2e5ea');
+    F(5, 3, 6, 5, '#858a93');
+    F(5, 4, 6, 3, '#a8adb6');
+    F(5, 9, 6, 4, '#858a93');
+    F(5, 10, 6, 2, '#a8adb6');
+    F(10, 8, 1, 2, '#dfe2e8');
+    F(3, 3, 1, 1, '#747880'); F(12, 3, 1, 1, '#747880');
+    F(3, 12, 1, 1, '#747880'); F(12, 12, 1, 1, '#747880');
+  } else if (id === BLOCK.IRON_TRAPDOOR) {
+    // 铁活板门：方形金属板 + 斜纹 + 铆钉
+    F(2, 3, 12, 10, '#4e5158');
+    F(3, 4, 10, 8, '#b7bbc3');
+    F(3, 4, 10, 1, '#e2e5ea');
+    F(3, 11, 10, 1, '#858a93');
+    for (let i = 0; i < 7; i++) F(4 + i, 10 - i, 2, 2, '#8c919a');
+    F(4, 5, 1, 1, '#686c74'); F(11, 5, 1, 1, '#686c74');
+    F(4, 10, 1, 1, '#686c74'); F(11, 10, 1, 1, '#686c74');
+  } else if (id === BLOCK.IRON_BARS) {
+    // 铁栏杆：两根竖向金属条 + 横向连接件
+    for (const x of [3, 11]) {
+      F(x, 2, 2, 12, '#4e5158');
+      F(x + 1, 2, 1, 12, '#b7bbc3');
+    }
+    for (const y of [5, 10]) {
+      F(2, y, 12, 2, '#4e5158');
+      F(3, y, 10, 1, '#d7dae0');
+    }
   } else if (id === BLOCK.SIGN) {
     // 告示牌：木板 + 木柱
     F(2, 2, 12, 8, '#4a3016');
@@ -1300,6 +1451,60 @@ export function getItemIcon(id) {
     F(3, 7, 10, 2, '#b08448'); F(4, 9, 8, 2, '#9a6f3a');
     F(5, 11, 6, 2, '#855d2e'); F(6, 13, 4, 1, '#6e4a22');
     F(4, 7, 8, 1, '#c9a060'); F(5, 8, 6, 1, '#5a3a1a');
+  } else if (id === ITEM.WOOD_BUCKET || id === ITEM.WOOD_BUCKET_WATER
+    || id === ITEM.IRON_BUCKET || id === ITEM.IRON_BUCKET_WATER) {
+    // 桶：上宽下窄的桶身 + 提手；装水后桶口显示蓝色水面
+    const wood = id === ITEM.WOOD_BUCKET || id === ITEM.WOOD_BUCKET_WATER;
+    const filled = id === ITEM.WOOD_BUCKET_WATER || id === ITEM.IRON_BUCKET_WATER;
+    const body = wood ? '#a3783f' : '#aeb3bc';
+    const light = wood ? '#c99a5a' : '#e0e3e9';
+    const dark = wood ? '#6e4c24' : '#6c717a';
+    const edge = wood ? '#4b351b' : '#4c5058';
+    F(4, 4, 8, 1, edge);
+    F(5, 3, 6, 1, edge);
+    F(3, 5, 10, 1, edge);
+    F(3, 6, 10, 2, filled ? '#2f66b0' : dark);
+    F(4, 8, 8, 5, body);
+    F(4, 8, 1, 5, dark);
+    F(11, 8, 1, 5, dark);
+    F(5, 8, 6, 1, light);
+    F(5, 12, 6, 1, dark);
+    F(5, 13, 5, 1, edge);
+    if (filled) {
+      F(4, 5, 8, 1, '#4b8fe0');
+      F(5, 6, 6, 1, '#7fb5f2');
+    }
+  } else if (id === ITEM.IRON_NUGGET) {
+    // 铁粒：三小块金属碎屑
+    F(4, 5, 4, 3, '#b8bcc4'); F(5, 5, 2, 1, '#e6e9ee');
+    F(9, 8, 4, 3, '#a7abb4'); F(10, 8, 2, 1, '#dfe2e8');
+    F(5, 11, 3, 2, '#8f939c');
+  } else if (id === ITEM.IRON_HELMET) {
+    // 铁头盔：圆顶 + 面部开口
+    F(4, 3, 8, 2, '#4b4f57'); F(3, 5, 10, 5, '#b9bdc5');
+    F(3, 10, 3, 3, '#b9bdc5'); F(10, 10, 3, 3, '#b9bdc5');
+    F(4, 3, 8, 1, '#e5e8ee'); F(4, 5, 2, 4, '#d8dbe2');
+    F(5, 7, 6, 3, '#585c64'); F(5, 8, 2, 1, '#3f434a'); F(9, 8, 2, 1, '#3f434a');
+  } else if (id === ITEM.IRON_CHESTPLATE) {
+    // 铁胸甲：肩甲 + 胸板 + 束腰
+    F(3, 3, 10, 2, '#4b4f57'); F(2, 4, 3, 7, '#b9bdc5'); F(11, 4, 3, 7, '#b9bdc5');
+    F(4, 5, 8, 7, '#c7cbd2'); F(3, 3, 10, 1, '#e5e8ee');
+    F(5, 4, 6, 2, '#6b7079'); F(5, 7, 2, 4, '#a9adb5'); F(10, 7, 1, 4, '#8c9098');
+    F(4, 12, 8, 1, '#5a5e66');
+  } else if (id === ITEM.IRON_LEGGINGS) {
+    // 铁护腿：腰带 + 两条裤腿
+    F(3, 3, 10, 3, '#b9bdc5'); F(3, 3, 10, 1, '#e5e8ee');
+    F(3, 6, 4, 8, '#b9bdc5'); F(9, 6, 4, 8, '#b9bdc5');
+    F(4, 6, 1, 7, '#d8dbe2'); F(10, 6, 1, 7, '#d8dbe2');
+    F(7, 6, 2, 4, '#6b7079'); F(3, 13, 4, 1, '#5a5e66'); F(9, 13, 4, 1, '#5a5e66');
+  } else if (id === ITEM.IRON_BOOTS) {
+    // 铁靴子：两只金属靴
+    for (const x of [2, 8]) {
+      F(x + 1, 5, 5, 7, '#b9bdc5');
+      F(x, 11, 7, 2, '#9a9fa8');
+      F(x + 2, 5, 2, 6, '#d8dbe2');
+      F(x, 13, 7, 1, '#4f535b');
+    }
   } else {
     // 肉类（生 / 熟）
     const palettes = {

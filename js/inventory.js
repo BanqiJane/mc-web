@@ -6,6 +6,8 @@ import { itemStack, maxStackSize } from './blocks.js';
 export class Inventory {
   constructor(size = 36) {
     this.slots = new Array(size).fill(null); // { id, count, dur? } | null
+    // 盔甲槽：头盔 / 胸甲 / 护腿 / 靴子
+    this.armor = new Array(4).fill(null);
     this.onChange = null;
   }
 

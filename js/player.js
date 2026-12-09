@@ -2,7 +2,7 @@
 // player.js — 玩家：第一人称控制、AABB 物理、挖掘/放置
 // ============================================================
 import * as THREE from 'three';
-import { BLOCK, BLOCKS, ITEMS, ITEM } from './blocks.js';
+import { BLOCK, BLOCKS, ITEMS, ITEM, itemStack } from './blocks.js';
 import { aabbBlocked, blockIntersectsAABB } from './shapes.js';
 
 const GRAVITY = 30;      // 重力加速度
@@ -156,6 +156,47 @@ export class Player {
       }
     }
     return null;
+  }
+
+  /** 视线内最近的水方块（装水用；水不会阻挡 getTarget 的射线） */
+  _findWaterRay() {
+    this.camera.getWorldDirection(_dir);
+    const o = this.camera.position;
+    for (let d = 0.2; d <= REACH; d += 0.1) {
+      const x = Math.floor(o.x + _dir.x * d);
+      const y = Math.floor(o.y + _dir.y * d);
+      const z = Math.floor(o.z + _dir.z * d);
+      const id = this.world.getBlock(x, y, z);
+      if (id === BLOCK.WATER) return { x, y, z };
+      if (id !== BLOCK.AIR) return null;
+    }
+    return null;
+  }
+
+  /** 木桶 / 铁桶：空桶舀水，水桶倒水 */
+  _useBucket(t, stack, def) {
+    if (!def.bucket) return false;
+    if (def.bucketWater) {
+      if (!t) return false;
+      const bx = t.x + t.face[0], by = t.y + t.face[1], bz = t.z + t.face[2];
+      if (by < 0 || by >= 64) return false;
+      if (this.world.getBlock(bx, by, bz) !== BLOCK.AIR) return false;
+      this.world.setBlock(bx, by, bz, BLOCK.WATER);
+      this._replaceHeldBucket(stack, def.bucketOther);
+      return true;
+    }
+    const w = this._findWaterRay();
+    if (!w) return false;
+    this.world.setBlock(w.x, w.y, w.z, BLOCK.AIR);
+    this._replaceHeldBucket(stack, def.bucketOther);
+    return true;
+  }
+
+  _replaceHeldBucket(stack, newId) {
+    if (this.inventory.slots[this.slotIndex] === stack) {
+      this.inventory.slots[this.slotIndex] = itemStack(newId, 1);
+      this.inventory.emitChange();
+    }
   }
 
   update(dt) {
@@ -328,6 +369,9 @@ export class Player {
     if (!this.inventory) return false;
     const t = this.getTarget();
     const item = this.inventory.slots[this.slotIndex];
+    // 桶：舀水/倒水优先于方块交互与放置
+    const heldDef = item && ITEMS[item.id];
+    if (heldDef && heldDef.bucket && this._useBucket(t, item, heldDef)) return true;
     // 右键交互方块（工作台等）；Shift+右键保留放置行为
     const sneak = !!(this.keys.ShiftLeft || this.keys.ShiftRight);
     if (!sneak && this.onRightClick && this.onRightClick(t)) return true;
@@ -401,8 +445,8 @@ export class Player {
     const yawDir = facingFromYaw(this.yaw);
     const towardPlayer = (yawDir + 2) & 3;
 
-    // 门：一次放置上下两格，朝向玩家
-    if (item.id === BLOCK.OAK_DOOR) {
+    // 门（木门 / 铁门）：一次放置上下两格，朝向玩家
+    if (BLOCKS[item.id] && BLOCKS[item.id].shape === 'door') {
       if (by < 0 || by + 1 >= 64) return false;
       if (this.world.getBlock(bx, by, bz) !== BLOCK.AIR) return false;
       if (this.world.getBlock(bx, by + 1, bz) !== BLOCK.AIR) return false;
@@ -426,6 +470,7 @@ export class Player {
         bmeta = yawDir;
         break;
       case BLOCK.OAK_TRAPDOOR:
+      case BLOCK.IRON_TRAPDOOR:
         bmeta = yawDir | (t.face[1] < 0 ? 8 : 0);
         break;
       case BLOCK.OAK_SLAB:
@@ -454,7 +499,13 @@ export class Player {
   /** 受伤：无敌帧 + 击退 + 通知回调（伤害/死亡） */
   damage(n, fromPos) {
     if (this.invuln > 0 || this.hp <= 0) return;
-    this.hp = Math.max(0, this.hp - n);
+    let dmg = n;
+    const points = this._armorPoints();
+    if (points > 0) {
+      dmg = Math.max(1, Math.round(n * (1 - Math.min(0.8, points * 0.04))));
+      this._damageArmor();
+    }
+    this.hp = Math.max(0, this.hp - dmg);
     this.invuln = 0.6;
     if (fromPos) {
       const dx = this.pos.x - fromPos.x, dz = this.pos.z - fromPos.z;
@@ -466,6 +517,37 @@ export class Player {
     if (this.onDamaged) this.onDamaged();
     if (this.onHpChange) this.onHpChange();
     if (this.hp <= 0 && this.onDeath) this.onDeath();
+  }
+
+  /** 已穿戴盔甲的防御点数（原版铁盔甲全套 15 点） */
+  _armorPoints() {
+    const armor = this.inventory && this.inventory.armor;
+    if (!armor) return 0;
+    let points = 0;
+    for (const s of armor) {
+      if (!s) continue;
+      const item = ITEMS[s.id];
+      if (item && item.armor) points += item.defense || 0;
+    }
+    return points;
+  }
+
+  /** 受击时消耗盔甲耐久，耗尽后损坏消失 */
+  _damageArmor() {
+    const armor = this.inventory && this.inventory.armor;
+    if (!armor) return;
+    let changed = false;
+    for (let i = 0; i < armor.length; i++) {
+      const s = armor[i];
+      if (!s) continue;
+      const item = ITEMS[s.id];
+      if (!item || !item.armor) continue;
+      if (!Number.isFinite(s.dur)) s.dur = item.durability;
+      s.dur = Math.max(0, s.dur - 1);
+      changed = true;
+      if (s.dur <= 0) armor[i] = null;
+    }
+    if (changed && this.inventory) this.inventory.emitChange();
   }
 
   /** 消耗手持工具耐久；耗尽后移除并通知 */
