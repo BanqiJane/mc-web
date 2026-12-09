@@ -222,7 +222,8 @@ export class Mob {
   }
 
   _think(dt, player) {
-    if (this.type.hostile) {
+    // 创造 / 旁观模式不会被敌对生物当作目标（原版）
+    if (this.type.hostile && player.gamemode !== 'creative' && player.gamemode !== 'spectator') {
       const dx = player.pos.x - this.pos.x;
       const dy = player.pos.y - this.pos.y;
       const dz = player.pos.z - this.pos.z;

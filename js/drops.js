@@ -187,8 +187,8 @@ export class Drops {
         }
       }
 
-      // 磁吸与拾取
-      if (player && d.noPickup <= 0) {
+      // 磁吸与拾取（旁观模式不能拾取）
+      if (player && player.gamemode !== 'spectator' && d.noPickup <= 0) {
         const px = player.pos.x, py = player.pos.y + 0.9, pz = player.pos.z;
         const dx = px - p.x, dy = py - p.y, dz = pz - p.z;
         const dist = Math.hypot(dx, dy, dz);

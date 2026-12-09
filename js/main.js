@@ -19,6 +19,11 @@ import { loadSave, writeSave, clearSave } from './save.js';
 
 const RENDER_DIST = 4; // 初始视距（区块数，可在 Esc 菜单调整）
 
+// ---------- 游戏模式（原版：生存 / 创造 / 旁观） ----------
+const GAME_MODES = ['survival', 'creative', 'spectator'];
+const GAME_MODE_NAMES = { survival: '生存', creative: '创造', spectator: '旁观' };
+const isGameMode = (m) => GAME_MODES.includes(m);
+
 // ---------- 设置（Esc 菜单可调，随存档保存） ----------
 const settings = {
   minimap: true,            // 小地图显示（M 键切换）
@@ -105,6 +110,10 @@ if (save && save.player) {
   player.air = Number.isFinite(sp.air) ? Math.max(0, Math.min(15, sp.air)) : 15;
   player.vel.set(0, 0, 0);
 }
+// 游戏模式：URL ?mode= 优先，其次读档，默认生存
+const urlMode = (qs.get('mode') || '').toLowerCase();
+const savedMode = save && save.player && save.player.gamemode;
+player.setGameMode(isGameMode(urlMode) ? urlMode : (isGameMode(savedMode) ? savedMode : 'survival'));
 world.buildInitial(player.pos.x, player.pos.z);
 
 // ---------- 目标方块高亮框 ----------
@@ -230,6 +239,7 @@ if (save && Array.isArray(save.armor)) {
 }
 const invUI = new InventoryUI(inventory, {
   getSelected: () => player.slotIndex,
+  getGameMode: () => player.gamemode,
   isNearFurnace: () => nearFurnace(),
   onClose: () => closeInventory(),
   onLeftover: (id, count) => drops.spawn(id, player.pos.x, player.pos.y + 1.2, player.pos.z, count),
@@ -348,9 +358,11 @@ player.onRightClick = (t) => {
   const top = wy - 1;
   const surface = top + (waterHeightAt(world, waterX, top, waterZ) ?? 1);
   boats.place(waterX + 0.5, surface, waterZ + 0.5, player.yaw);
-  held.count--;
-  if (held.count <= 0) inventory.slots[player.slotIndex] = null;
-  inventory.emitChange();
+  if (player.gamemode !== 'creative') {
+    held.count--;
+    if (held.count <= 0) inventory.slots[player.slotIndex] = null;
+    inventory.emitChange();
+  }
   return true;
 };
 player.onLeftClick = () => {
@@ -360,14 +372,15 @@ player.onLeftClick = () => {
 };
 player.onVehicleTick = (dt) => boats.updateRidden(dt, player);
 player.onBreak = (x, y, z, id, harvest) => {
+  const creative = player.gamemode === 'creative';
   // 门（木门 / 铁门）：上下两格一起移除，只掉一扇门
   if (BLOCKS[id] && BLOCKS[id].shape === 'door') {
     if (world.getBlock(x, y - 1, z) === id) world.setBlock(x, y - 1, z, BLOCK.AIR);
     if (world.getBlock(x, y + 1, z) === id) world.setBlock(x, y + 1, z, BLOCK.AIR);
-    if (harvest !== false) drops.spawn(id, x + 0.5, y + 0.3, z + 0.5, 1);
+    if (!creative && harvest !== false) drops.spawn(id, x + 0.5, y + 0.3, z + 0.5, 1);
     return;
   }
-  // 箱子/木桶：先把内容物撒出来，再走正常掉落
+  // 箱子/木桶：先把内容物撒出来（创造模式也掉内容物），再走正常掉落
   if (id === BLOCK.CHEST || id === BLOCK.BARREL) {
     const arr = world.takeContainer(x, y, z);
     if (arr) {
@@ -376,12 +389,15 @@ player.onBreak = (x, y, z, id, harvest) => {
         drops.spawn(s.id, x + 0.5, y + 0.5, z + 0.5, s.count);
       }
     }
+    if (creative) return;
   }
   // 告示牌：移除文字与 3D 文字牌
   if (id === BLOCK.SIGN) {
     world.takeSign(x, y, z);
     removeSignMesh(x, y, z);
+    if (creative) return;
   }
+  if (creative) return; // 创造模式破坏方块不掉落物品
   // 树叶：几率掉树苗
   if (id === BLOCK.LEAVES) {
     if (Math.random() < SAPLING_DROP_CHANCE) drops.spawn(BLOCK.SAPLING, x + 0.5, y + 0.3, z + 0.5, 1);
@@ -674,6 +690,7 @@ function saveGame() {
     player: {
       x: player.pos.x, y: player.pos.y, z: player.pos.z,
       yaw: player.yaw, pitch: player.pitch, hp: player.hp, air: player.air,
+      gamemode: player.gamemode,
     },
     inventory: inventorySnapshot(),
     armor: inventory.armor.map(s => s ? itemStack(s.id, 1, s.dur) : null),
@@ -730,7 +747,7 @@ function updateHotbar() {
     const s = inventory.slots[i];
     slots[i].classList.toggle('empty', !s);
     slotImgs[i].src = s ? thumbURL(s.id) : EMPTY_PNG;
-    slotCnts[i].textContent = s && s.count > 1 ? s.count : '';
+    slotCnts[i].textContent = s && s.count > 1 && player.gamemode !== 'creative' ? s.count : '';
     const max = s ? toolDurability(s.id) : 0;
     if (max) {
       const dur = Number.isFinite(s.dur) ? s.dur : max;
@@ -797,6 +814,43 @@ function drawAir() {
       }
     }
   }
+}
+
+// ---------- 游戏模式：HUD 适配与切换 ----------
+const modeToastEl = document.getElementById('modeToast');
+let modeToastTimer = null;
+function showModeToast(text) {
+  if (!modeToastEl) return;
+  modeToastEl.textContent = text;
+  modeToastEl.classList.remove('hidden');
+  clearTimeout(modeToastTimer);
+  modeToastTimer = setTimeout(() => modeToastEl.classList.add('hidden'), 1600);
+}
+
+function applyGameModeUI() {
+  const mode = player.gamemode;
+  uiRoot.classList.toggle('mode-creative', mode === 'creative');
+  uiRoot.classList.toggle('mode-spectator', mode === 'spectator');
+  const modeEl = document.getElementById('modeVal');
+  if (modeEl) modeEl.textContent = GAME_MODE_NAMES[mode];
+  if (player.vehicle && mode === 'spectator') boats.dismount(player);
+  updateHotbar();
+  invUI.refresh();
+  drawHearts();
+  drawAir();
+}
+
+/** 切换模式并同步 HUD / 菜单 / 存档状态 */
+function setGameMode(mode, { toast = true } = {}) {
+  const prev = player.setGameMode(mode);
+  if (prev === false) return false;
+  if (mode === 'spectator' && player.vehicle) boats.dismount(player);
+  // 离开旁观模式时若卡在方块内部，向上找安全位置
+  if (prev === 'spectator' && mode !== 'spectator') player.ensureSafePosition();
+  applyGameModeUI();
+  refreshMenuUI();
+  if (toast) showModeToast(`游戏模式：${GAME_MODE_NAMES[mode]}`);
+  return true;
 }
 
 // 受伤红闪
@@ -869,6 +923,7 @@ function closeMenu() {
   }
 }
 function openInventory() {
+  if (player.gamemode === 'spectator') return;
   gameState = 'inventory';
   player.enabled = false;
   player.clearInput();
@@ -877,6 +932,7 @@ function openInventory() {
   invUI.open('inventory');
 }
 function openCraftingTable() {
+  if (player.gamemode === 'spectator') return;
   gameState = 'inventory';
   player.enabled = false;
   player.clearInput();
@@ -899,6 +955,7 @@ function closeInventory() {
   }
 }
 function openContainer(t) {
+  if (player.gamemode === 'spectator') return;
   const arr = world.getContainer(t.x, t.y, t.z, true);
   const pair = getChestPair(world, t.x, t.y, t.z);
   let arrs = [arr];
@@ -1004,7 +1061,7 @@ function refreshSignMesh(x, y, z) {
 }
 
 function openSign(t) {
-  if (!t) return;
+  if (!t || player.gamemode === 'spectator') return;
   signTarget = { x: t.x, y: t.y, z: t.z };
   const lines = (world.getSign(t.x, t.y, t.z) || '').split('\n');
   signInputs.forEach((inp, i) => { inp.value = lines[i] || ''; });
@@ -1084,6 +1141,10 @@ const btnSaveGame = $id('btnSave');
 const btnFull = $id('btnFull');
 const btnNewWorld = $id('btnNewWorld');
 const menuInfo = $id('menuInfo');
+const btnModeSurvival = $id('btnModeSurvival');
+const btnModeCreative = $id('btnModeCreative');
+const btnModeSpectator = $id('btnModeSpectator');
+const modeVal = $id('modeVal');
 
 function refreshMenuUI() {
   btnMapToggle.textContent = settings.minimap ? '开' : '关';
@@ -1099,11 +1160,18 @@ function refreshMenuUI() {
   brightRange.value = Math.round(settings.brightness * 100);
   brightVal.textContent = Math.round(settings.brightness * 100);
   btnMobSpawn.textContent = settings.mobSpawn ? '开' : '关';
+  if (modeVal) modeVal.textContent = GAME_MODE_NAMES[player.gamemode];
+  btnModeSurvival.classList.toggle('active', player.gamemode === 'survival');
+  btnModeCreative.classList.toggle('active', player.gamemode === 'creative');
+  btnModeSpectator.classList.toggle('active', player.gamemode === 'spectator');
   menuInfo.textContent =
-    `种子 ${seed} · 坐标 ${player.pos.x.toFixed(0)}, ${player.pos.y.toFixed(0)}, ${player.pos.z.toFixed(0)}`;
+    `种子 ${seed} · 模式 ${GAME_MODE_NAMES[player.gamemode]} · 坐标 ${player.pos.x.toFixed(0)}, ${player.pos.y.toFixed(0)}, ${player.pos.z.toFixed(0)}`;
 }
 
 btnResume.addEventListener('click', closeMenu);
+btnModeSurvival.addEventListener('click', () => setGameMode('survival'));
+btnModeCreative.addEventListener('click', () => setGameMode('creative'));
+btnModeSpectator.addEventListener('click', () => setGameMode('spectator'));
 btnMapToggle.addEventListener('click', () => {
   settings.minimap = !settings.minimap;
   applySettings();
@@ -1322,6 +1390,7 @@ function drawMapComposite() {
 // 读档恢复设置 → 应用
 applySettings();
 refreshMenuUI(); // 同步按钮初始文字
+applyGameModeUI(); // 同步当前模式的 HUD（创造隐藏生命/氧气，旁观隐藏快捷栏）
 renderMiniMap();
 
 // ---------- 输入 ----------
@@ -1336,9 +1405,16 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (e.code === 'KeyE') {
-    if (gameState === 'playing') { openInventory(); return; }
+    if (gameState === 'playing' && player.gamemode !== 'spectator') { openInventory(); return; }
     if (gameState === 'inventory') { closeInventory(); return; }
     if (gameState === 'container') { closeContainer(); return; }
+  }
+  if (e.code === 'F4' && gameState === 'playing') {
+    // 原版 F3+F4 模式切换的简化：F4 循环 生存 → 创造 → 旁观
+    e.preventDefault();
+    const idx = GAME_MODES.indexOf(player.gamemode);
+    setGameMode(GAME_MODES[(idx + 1) % GAME_MODES.length]);
+    return;
   }
   if (e.code === 'Escape') {
     if (gameState === 'container') closeContainer();
@@ -1411,7 +1487,7 @@ function loop(now) {
     crackMesh.visible = false;
   }
 
-  const t = active ? player.getTarget() : null;
+  const t = active && player.gamemode !== 'spectator' ? player.getTarget() : null;
   highlight.visible = !!t;
   if (t) highlight.position.set(t.x + 0.5, t.y + 0.5, t.z + 0.5);
 
@@ -1427,7 +1503,7 @@ function loop(now) {
     drawMapComposite();
   }
 
-  hand.setVisible(active);
+  hand.setVisible(active && player.gamemode !== 'spectator');
   if (active) hand.update(dt, player, world, worldLight);
   renderer.render(scene, camera);
   hand.render();
@@ -1449,7 +1525,7 @@ function loop(now) {
       `时间 ${hh}:${mm}   FPS ${fps}   种子 ${seed}\n` +
       `坐标 ${p.x.toFixed(1)} / ${p.y.toFixed(1)} / ${p.z.toFixed(1)}   群系 ${bioName}\n` +
       `区块 ${world.chunks.size} 已加载   掉落物 ${drops.count}\n` +
-      `模式 ${player.fly ? '飞行' : '行走'}${fallback ? ' · 自由光标' : ''} | 手持 ${held ? nameOf(held.id) : '空手'} | 生物 ${mobs.count}`;
+      `模式 ${GAME_MODE_NAMES[player.gamemode]}${player.fly && player.gamemode !== 'spectator' ? ' · 飞行' : ''}${fallback ? ' · 自由光标' : ''} | 手持 ${held ? nameOf(held.id) : '空手'} | 生物 ${mobs.count}`;
   }
 }
 
@@ -1481,6 +1557,8 @@ if (qs.get('debug')) {
     tickDayNight(dt) { updateDayNight(dt); },
     give(id, n = 1) { inventory.add(id, n); },
     get gameState() { return gameState; },
+    get gamemode() { return player.gamemode; },
+    setGameMode(mode) { return setGameMode(mode); },
     start() { enterGame(); },
     pause() { openMenu(); },
     openInventory,

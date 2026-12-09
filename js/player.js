@@ -40,6 +40,7 @@ export class Player {
     this.pitch = -0.05;
     this.sensitivity = 1;   // 鼠标灵敏度倍率（Esc 菜单可调）
     this.fly = false;
+    this.gamemode = 'survival'; // survival | creative | spectator
     this.onGround = false;
     this.slotIndex = 0;
 
@@ -59,6 +60,8 @@ export class Player {
     this.mining = null;      // 当前挖掘进度 { x, y, z, progress }
     this._lastPlace = -1e9;
     this._lastPunch = -1e9;
+    this._lastBreak = -1e9;  // 创造模式瞬间破坏节流
+    this._lastSpace = -1e9;  // 创造模式双击空格切换飞行
     // 生命与战斗
     this.hp = 20;
     this.invuln = 0;
@@ -87,11 +90,74 @@ export class Player {
 
   get locked() { return !!document.pointerLockElement; }
 
+  get isCreative() { return this.gamemode === 'creative'; }
+  get isSpectator() { return this.gamemode === 'spectator'; }
+
+  /**
+   * 切换游戏模式：survival / creative / spectator
+   * 返回切换前的模式；模式名非法时返回 false。
+   */
+  setGameMode(mode) {
+    if (mode !== 'survival' && mode !== 'creative' && mode !== 'spectator') return false;
+    const prev = this.gamemode;
+    this.gamemode = mode;
+    this.mining = null;
+    if (mode !== 'survival') {
+      // 创造/旁观不消耗氧气，切换时直接补满
+      this.air = this.airMax;
+      this.drownTimer = 0;
+    }
+    if (mode === 'survival') {
+      this.fly = false;
+      if (this.vel.y > 0) this.vel.y = 0;
+    } else if (mode === 'spectator') {
+      // 旁观模式始终飞行且无碰撞
+      this.fly = true;
+      this.vel.set(0, 0, 0);
+      this.mouseL = this.mouseR = false;
+    } else if (prev === 'spectator') {
+      // 旁观 → 创造：保持飞行，避免卡在方块里突然坠落
+      this.fly = true;
+    }
+    return prev;
+  }
+
+  /** 离开旁观模式时若卡在方块里，向上找到安全位置（找不到则回出生点） */
+  ensureSafePosition() {
+    if (this.gamemode === 'spectator') return true;
+    if (!this._collides()) return true;
+    const x = Math.floor(this.pos.x), z = Math.floor(this.pos.z);
+    for (let y = Math.max(0, Math.floor(this.pos.y)); y < 64; y++) {
+      this.pos.set(x + 0.5, y, z + 0.5);
+      if (!this._collides()) {
+        this.vel.set(0, 0, 0);
+        return true;
+      }
+    }
+    this.pos.copy(this.spawn);
+    this.vel.set(0, 0, 0);
+    return false;
+  }
+
   _key(e, down) {
     if (!down) { this.keys[e.code] = false; return; }
     if (!this.enabled) return;
-    if (e.code === 'Space') e.preventDefault();
-    if (e.code === 'KeyF' && !e.repeat) { this.fly = !this.fly; this.vel.y = 0; }
+    if (e.code === 'Space') {
+      e.preventDefault();
+      if (!e.repeat && this.gamemode === 'creative') {
+        // 原版创造模式：双击空格切换飞行
+        const now = performance.now();
+        if (now - this._lastSpace < 300) {
+          this.fly = !this.fly;
+          this.vel.y = 0;
+        }
+        this._lastSpace = now;
+      }
+    }
+    if (e.code === 'KeyF' && !e.repeat && this.gamemode === 'creative') {
+      this.fly = !this.fly;
+      this.vel.y = 0;
+    }
     this.keys[e.code] = true;
   }
 
@@ -122,8 +188,9 @@ export class Player {
     this.mouseL = this.mouseR = false;
   }
 
-  /** 玩家碰撞盒是否与实体方块相交（支持台阶/楼梯/门等非整方块） */
+  /** 玩家碰撞盒是否与实体方块相交（旁观模式无碰撞，可穿墙） */
   _collides() {
+    if (this.gamemode === 'spectator') return false;
     const p = this.pos;
     return aabbBlocked(this.world,
       p.x - HALF_W, p.y, p.z - HALF_W,
@@ -140,6 +207,7 @@ export class Player {
 
   /** DDA 体素射线检测：返回视线 5 格内第一个可交互方块及命中面法线 */
   getTarget() {
+    if (this.gamemode === 'spectator') return null;
     const cam = this.camera;
     cam.getWorldDirection(_dir);
     const o = cam.position;
@@ -221,6 +289,14 @@ export class Player {
     }
   }
 
+  /** 消耗手持物品 1 个（创造模式不消耗，物品保持无限） */
+  _consumeHeld(item) {
+    if (this.gamemode === 'creative') return;
+    item.count--;
+    if (item.count <= 0) this.inventory.slots[this.slotIndex] = null;
+    this.inventory.emitChange();
+  }
+
   update(dt) {
     this.camera.rotation.set(this.pitch, this.yaw, 0);
     const now = performance.now();
@@ -236,9 +312,12 @@ export class Player {
       }
     }
 
-    // 水下呼吸：15 秒后每秒 2 点溺水伤害（无视盔甲）
+    // 水下呼吸：15 秒后每秒 2 点溺水伤害（无视盔甲）；创造/旁观不消耗氧气
     this.eyeInWater = this._isEyeInWater();
-    if (this.eyeInWater) {
+    if (this.isCreative || this.isSpectator) {
+      this.air = this.airMax;
+      this.drownTimer = 0;
+    } else if (this.eyeInWater) {
       const airBefore = this.air;
       this.air = Math.max(0, this.air - dt);
       if (this.air <= 0) {
@@ -263,70 +342,81 @@ export class Player {
       return;
     }
 
-    // 攻击生物（优先于挖掘）
-    let punching = false;
-    if (this.mouseL && this.onLeftClick && now - this._lastPunch > 350) {
-      if (this.onLeftClick()) {
-        this._lastPunch = now;
-        punching = true;
-      }
-    }
-    if (this.mouseL && !punching && this.mobs && now - this._lastPunch > 350) {
-      this.camera.getWorldDirection(_dir);
-      const hit = this.mobs.raycast(this.camera.position, _dir, REACH);
-      if (hit) {
-        const held = this.inventory ? this.inventory.slots[this.slotIndex] : null;
-        const heldItem = held && ITEMS[held.id];
-        const dmg = heldItem && heldItem.tool === 'sword' ? (heldItem.damage || 4) : 3;
-        hit.mob.hurt(dmg, this.pos);
-        this._damageHeldTool(1);
-        this._lastPunch = now;
-        punching = true;
-      }
-    }
-
-    // 长按挖掘（工具加成 / 采集门槛，切换目标时重置）
-    if (this.mouseL && !punching) {
-      const t = this.getTarget();
-      if (t && t.id !== BLOCK.BEDROCK) {
-        if (!this.mining || this.mining.x !== t.x || this.mining.y !== t.y || this.mining.z !== t.z) {
-          this.mining = { x: t.x, y: t.y, z: t.z, progress: 0 };
+    // 旁观模式不能攻击 / 挖掘 / 放置 / 交互
+    if (!this.isSpectator) {
+      // 攻击生物（优先于挖掘）
+      let punching = false;
+      if (this.mouseL && this.onLeftClick && now - this._lastPunch > 350) {
+        if (this.onLeftClick()) {
+          this._lastPunch = now;
+          punching = true;
         }
-        const def = BLOCKS[t.id];
-        const held = this.inventory ? this.inventory.slots[this.slotIndex] : null;
-        const tool = held && ITEMS[held.id] ? ITEMS[held.id] : null;
-        let mult = 1;
-        let harvest = true;
-        if (def.minTier) {
-          // 石质方块需要足够等级的镐才有掉落
-          if (tool && tool.tool === 'pickaxe' && tool.tier >= def.minTier) {
-            mult = TOOL_SPEED[tool.tier];
-          } else {
-            mult = 0.3;
-            harvest = false;
-          }
-        } else if (def.mat && tool && TOOL_FOR[def.mat] === tool.tool) {
-          mult = TOOL_SPEED[tool.tier];
-        }
-        // 原版水下挖掘：站在地面 5 倍耗时，悬空 25 倍
-        const submerged = this.eyeInWater ? (this.onGround ? 0.2 : 0.04) : 1;
-        this.mining.progress += (dt * mult * submerged) / (def.hard || 1);
-        if (this.mining.progress >= 1) {
-          this.world.setBlock(t.x, t.y, t.z, BLOCK.AIR);
-          if (this.onBreak) this.onBreak(t.x, t.y, t.z, t.id, harvest);
-          this.mining = null;
+      }
+      if (this.mouseL && !punching && this.mobs && now - this._lastPunch > 350) {
+        this.camera.getWorldDirection(_dir);
+        const hit = this.mobs.raycast(this.camera.position, _dir, REACH);
+        if (hit) {
+          const held = this.inventory ? this.inventory.slots[this.slotIndex] : null;
+          const heldItem = held && ITEMS[held.id];
+          const dmg = heldItem && heldItem.tool === 'sword' ? (heldItem.damage || 4) : 3;
+          hit.mob.hurt(dmg, this.pos);
           this._damageHeldTool(1);
+          this._lastPunch = now;
+          punching = true;
+        }
+      }
+
+      if (this.mouseL && !punching) {
+        if (this.isCreative) {
+          // 创造模式：左键瞬间破坏方块（无掉落、无挖掘耗时）
+          this._creativeBreak(now);
+          this.mining = null;
+        } else {
+          // 长按挖掘（工具加成 / 采集门槛，切换目标时重置）
+          const t = this.getTarget();
+          if (t && t.id !== BLOCK.BEDROCK) {
+            if (!this.mining || this.mining.x !== t.x || this.mining.y !== t.y || this.mining.z !== t.z) {
+              this.mining = { x: t.x, y: t.y, z: t.z, progress: 0 };
+            }
+            const def = BLOCKS[t.id];
+            const held = this.inventory ? this.inventory.slots[this.slotIndex] : null;
+            const tool = held && ITEMS[held.id] ? ITEMS[held.id] : null;
+            let mult = 1;
+            let harvest = true;
+            if (def.minTier) {
+              // 石质方块需要足够等级的镐才有掉落
+              if (tool && tool.tool === 'pickaxe' && tool.tier >= def.minTier) {
+                mult = TOOL_SPEED[tool.tier];
+              } else {
+                mult = 0.3;
+                harvest = false;
+              }
+            } else if (def.mat && tool && TOOL_FOR[def.mat] === tool.tool) {
+              mult = TOOL_SPEED[tool.tier];
+            }
+            // 原版水下挖掘：站在地面 5 倍耗时，悬空 25 倍
+            const submerged = this.eyeInWater ? (this.onGround ? 0.2 : 0.04) : 1;
+            this.mining.progress += (dt * mult * submerged) / (def.hard || 1);
+            if (this.mining.progress >= 1) {
+              this.world.setBlock(t.x, t.y, t.z, BLOCK.AIR);
+              if (this.onBreak) this.onBreak(t.x, t.y, t.z, t.id, harvest);
+              this.mining = null;
+              this._damageHeldTool(1);
+            }
+          } else {
+            this.mining = null;
+          }
         }
       } else {
         this.mining = null;
       }
+
+      // 放置（按住连发；创造模式不消耗物品）
+      if (this.mouseR && now - this._lastPlace > ACT_CD) {
+        if (this._place()) this._lastPlace = now;
+      }
     } else {
       this.mining = null;
-    }
-
-    // 放置（按住连发，消耗物品）
-    if (this.mouseR && now - this._lastPlace > ACT_CD) {
-      if (this._place()) this._lastPlace = now;
     }
 
     // 物理子步进（防止高速穿墙）
@@ -338,6 +428,17 @@ export class Player {
     }
 
     this.camera.position.set(this.pos.x, this.pos.y + EYE, this.pos.z);
+  }
+
+  /** 创造模式瞬间破坏：按住左键约每 180ms 破坏一个方块 */
+  _creativeBreak(now) {
+    if (now - this._lastBreak < 180) return false;
+    const t = this.getTarget();
+    if (!t) return false;
+    this.world.setBlock(t.x, t.y, t.z, BLOCK.AIR);
+    if (this.onBreak) this.onBreak(t.x, t.y, t.z, t.id, true);
+    this._lastBreak = now;
+    return true;
   }
 
   _step(h) {
@@ -353,10 +454,12 @@ export class Player {
       wx /= len; wz /= len;
     }
 
-    if (this.fly) {
-      this.vel.x = wx * FLY_SPEED;
-      this.vel.z = wz * FLY_SPEED;
-      this.vel.y = ((k.Space ? 1 : 0) - (k.ShiftLeft || k.ShiftRight ? 1 : 0)) * FLY_VSPEED;
+    if (this.fly || this.isSpectator) {
+      const sp = this.isSpectator ? FLY_SPEED * 1.8 : FLY_SPEED;
+      const vs = this.isSpectator ? FLY_VSPEED * 1.5 : FLY_VSPEED;
+      this.vel.x = wx * sp;
+      this.vel.z = wz * sp;
+      this.vel.y = ((k.Space ? 1 : 0) - (k.ShiftLeft || k.ShiftRight ? 1 : 0)) * vs;
     } else {
       const fx = Math.floor(this.pos.x);
       const fy = Math.floor(this.pos.y + 0.1);
@@ -414,8 +517,8 @@ export class Player {
       this.vel.y = 0;
     }
 
-    // 掉出世界时回到出生点
-    if (this.pos.y < -16) {
+    // 掉出世界时回到出生点（旁观模式可以自由飞入虚空）
+    if (!this.isSpectator && this.pos.y < -16) {
       this.pos.copy(this.spawn);
       this.vel.set(0, 0, 0);
     }
@@ -447,9 +550,7 @@ export class Player {
       if (this.hp >= 20) return false; // 满血不吃
       this.hp = Math.min(20, this.hp + food.food);
       this.regenTimer = 0;
-      item.count--;
-      if (item.count <= 0) this.inventory.slots[this.slotIndex] = null;
-      this.inventory.emitChange();
+      this._consumeHeld(item);
       if (this.onHpChange) this.onHpChange();
       return true;
     }
@@ -468,9 +569,7 @@ export class Player {
       if (t.id !== BLOCK.GRASS && t.id !== BLOCK.DIRT) return false;
       if (this.world.getBlock(t.x, t.y + 1, t.z) !== BLOCK.AIR) return false;
       this.world.setBlock(t.x, t.y + 1, t.z, BLOCK.SAPLING);
-      item.count--;
-      if (item.count <= 0) this.inventory.slots[this.slotIndex] = null;
-      this.inventory.emitChange();
+      this._consumeHeld(item);
       return true;
     }
     // 麦种：种在耕地顶面
@@ -479,9 +578,7 @@ export class Player {
       if (t.id !== BLOCK.FARMLAND) return false;
       if (this.world.getBlock(t.x, t.y + 1, t.z) !== BLOCK.AIR) return false;
       this.world.setBlock(t.x, t.y + 1, t.z, BLOCK.CROP1);
-      item.count--;
-      if (item.count <= 0) this.inventory.slots[this.slotIndex] = null;
-      this.inventory.emitChange();
+      this._consumeHeld(item);
       return true;
     }
     // 火把：只能放在实体方块顶面（避免悬空）
@@ -489,9 +586,7 @@ export class Player {
       if (!t || t.face[1] !== 1 || !BLOCKS[t.id].solid) return false;
       if (this.world.getBlock(t.x, t.y + 1, t.z) !== BLOCK.AIR) return false;
       this.world.setBlock(t.x, t.y + 1, t.z, BLOCK.TORCH);
-      item.count--;
-      if (item.count <= 0) this.inventory.slots[this.slotIndex] = null;
-      this.inventory.emitChange();
+      this._consumeHeld(item);
       return true;
     }
     const bdef = BLOCKS[item.id];
@@ -512,9 +607,7 @@ export class Player {
       this.world.setBlock(bx, by, bz, item.id, false, towardPlayer);
       this.world.setBlock(bx, by + 1, bz, item.id, false, towardPlayer | 8);
       if (this.onPlaced) this.onPlaced(bx, by, bz, item.id, towardPlayer);
-      item.count--;
-      if (item.count <= 0) this.inventory.slots[this.slotIndex] = null;
-      this.inventory.emitChange();
+      this._consumeHeld(item);
       return true;
     }
 
@@ -546,14 +639,13 @@ export class Player {
     // 玩家放置的树叶不参与自然凋零（原版 persistent 行为）
     this.world.setBlock(bx, by, bz, item.id, item.id === BLOCK.LEAVES, bmeta);
     if (this.onPlaced) this.onPlaced(bx, by, bz, item.id, bmeta);
-    item.count--;
-    if (item.count <= 0) this.inventory.slots[this.slotIndex] = null;
-    this.inventory.emitChange();
+    this._consumeHeld(item);
     return true;
   }
 
-  /** 受伤：无敌帧 + 击退 + 通知回调（伤害/死亡） */
+  /** 受伤：无敌帧 + 击退 + 通知回调（伤害/死亡）；创造/旁观免疫 */
   damage(n, fromPos, bypassArmor = false) {
+    if (this.isCreative || this.isSpectator) return;
     if (this.invuln > 0 || this.hp <= 0) return;
     let dmg = n;
     const points = bypassArmor ? 0 : this._armorPoints();
@@ -606,8 +698,9 @@ export class Player {
     if (changed && this.inventory) this.inventory.emitChange();
   }
 
-  /** 消耗手持工具耐久；耗尽后移除并通知 */
+  /** 消耗手持工具耐久；创造模式不损耗；耗尽后移除并通知 */
   _damageHeldTool(n = 1) {
+    if (this.isCreative || this.isSpectator) return;
     if (!this.inventory) return;
     const slot = this.inventory.slots[this.slotIndex];
     if (!slot) return;

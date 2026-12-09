@@ -279,12 +279,13 @@ function ingredientText(r) {
 }
 
 export class InventoryUI {
-  constructor(inventory, { onLeftover, onClose, getSelected, isNearFurnace } = {}) {
+  constructor(inventory, { onLeftover, onClose, getSelected, isNearFurnace, getGameMode } = {}) {
     this.inv = inventory;
     this.onLeftover = onLeftover || (() => {});
     this.onClose = onClose || null;
     this.getSelected = getSelected || (() => -1);
     this.isNearFurnace = isNearFurnace || (() => false);
+    this.getGameMode = getGameMode || (() => 'survival');
 
     this.held = null;              // 光标上的一组物品 { id, count }
     this.mode = 'inventory';       // inventory | table
@@ -749,9 +750,13 @@ export class InventoryUI {
     const recipes = RECIPES.filter(r => r.out[0] === entry.id);
     const lines = base.lines.slice();
     lines.push(`ID：${entry.id}`);
-    lines.push(recipes.length
-      ? `配方：${recipes.length} 条 · 点击查看`
-      : '暂无合成配方（通过探索或生物掉落获取）');
+    if (this.getGameMode() === 'creative') {
+      lines.push('创造模式：点击获得一组');
+    } else {
+      lines.push(recipes.length
+        ? `配方：${recipes.length} 条 · 点击查看`
+        : '暂无合成配方（通过探索或生物掉落获取）');
+    }
     return { title: base.title, lines };
   }
 
@@ -792,8 +797,10 @@ export class InventoryUI {
 
   _renderLibraryGrid() {
     const list = this._filteredLibrary();
+    const creative = this.getGameMode() === 'creative';
     this.libGridEl.innerHTML = '';
-    this.libCountEl.textContent = this.libQuery.trim() ? `找到 ${list.length} 项` : `共 ${list.length} 项`;
+    this.libCountEl.textContent = (this.libQuery.trim() ? `找到 ${list.length} 项` : `共 ${list.length} 项`)
+      + (creative ? ' · 点击获得' : '');
 
     if (!list.length) {
       const empty = document.createElement('div');
@@ -831,6 +838,16 @@ export class InventoryUI {
   }
 
   _onLibraryClick(entry) {
+    // 创造模式：物品库即创造物品栏，点击直接获得一组
+    if (this.getGameMode() === 'creative') {
+      const count = maxStackSize(entry.id);
+      const left = this.inv.add(entry.id, count);
+      const got = count - left;
+      this.inv.emitChange();
+      this.refresh();
+      this._status(got > 0 ? `已获得 ${entry.name} ×${got}` : '物品栏已满', this.libStatusEl);
+      return;
+    }
     const recipes = RECIPES.filter(r => r.out[0] === entry.id);
     if (!recipes.length) {
       this._status(`${entry.name} 暂无合成配方`, this.libStatusEl);
@@ -1197,6 +1214,12 @@ export class InventoryUI {
   open(mode = 'inventory') {
     this.mode = mode === 'table' ? 'table' : 'inventory';
     this.size = this.mode === 'table' ? 3 : 2;
+    // 创造模式打开物品栏时默认展示物品库（全部物品可直接取用）
+    if (this.mode === 'inventory' && this.getGameMode() === 'creative') {
+      this.sidePanel = 'library';
+      this.recipeBookOpen = false;
+      this.libraryOpen = true;
+    }
     this._buildCraftGrid(this.size);
     this.titleEl.textContent = this.mode === 'table' ? '工作台' : '物品栏';
     this.craftLabelEl.textContent = this.mode === 'table' ? '合成 · 3×3' : '合成 · 2×2';
@@ -1278,7 +1301,7 @@ export class InventoryUI {
     if (s) {
       img.src = thumbURL(s.id);
       img.style.visibility = 'visible';
-      cnt.textContent = s.count > 1 ? s.count : '';
+      cnt.textContent = s.count > 1 && this.getGameMode() !== 'creative' ? s.count : '';
       el.classList.remove('empty');
       el._tip = this._itemTip(s);
       // 装备后隐藏槽位底的盔甲剪影

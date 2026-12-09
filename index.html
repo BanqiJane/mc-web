@@ -42,7 +42,7 @@
   #waterOverlay { position: absolute; inset: 0; background: rgba(18, 58, 148, 0.32); }
 
   #blockName {
-    position: absolute; bottom: 82px; left: 50%; transform: translateX(-50%);
+    position: absolute; bottom: 100px; left: 50%; transform: translateX(-50%);
     color: #fff; font-size: 14px; text-shadow: 1px 1px 0 #000;
   }
 
@@ -51,9 +51,24 @@
     width: 160px; height: 12px; image-rendering: pixelated;
   }
 
+  #bubblesWrap { position: absolute; bottom: 82px; left: 50%; transform: translateX(-50%); }
   #bubbles {
-    position: absolute; bottom: 82px; left: 50%; transform: translateX(-50%);
+    display: block;
     width: 160px; height: 12px; image-rendering: pixelated;
+  }
+
+  /* 创造模式：不显示生命/氧气；旁观模式：隐藏快捷栏、准星与手持 */
+  #ui.mode-creative #hearts, #ui.mode-creative #bubblesWrap { display: none; }
+  #ui.mode-spectator #hearts, #ui.mode-spectator #bubblesWrap,
+  #ui.mode-spectator #hotbar, #ui.mode-spectator #crosshair,
+  #ui.mode-spectator #blockName, #ui.mode-spectator #hurtFlash { display: none; }
+
+  #modeToast {
+    position: absolute; top: 80px; left: 50%; transform: translateX(-50%);
+    background: rgba(0, 0, 0, 0.55); color: #fff;
+    font-size: 15px; padding: 7px 18px; border-radius: 4px;
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    text-shadow: 1px 1px 0 #000; white-space: nowrap;
   }
 
   #hurtFlash { position: absolute; inset: 0; background: rgba(200, 0, 0, 0.4); opacity: 0; }
@@ -546,6 +561,13 @@
   .mcBtn.danger { background: #a04b3f; }
   .mcBtn.danger:hover { background: #b25a4e; }
   .mcBtn.small { width: auto; padding: 4px 14px; margin: 0; font-size: 13px; }
+  .mcBtn.active {
+    background: #4f8c3f;
+    border-color: #a8e19a #2e5726 #2e5726 #a8e19a;
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.25);
+  }
+  .mcBtn.active:hover { background: #5aa348; }
+  .modeBtns { display: flex; gap: 5px; }
   .menuSection {
     font-size: 12px; font-weight: bold; color: #5a5a5a;
     margin: 12px 0 4px; border-bottom: 1px solid #aaa; padding-bottom: 2px;
@@ -576,10 +598,11 @@
     <div id="crosshair"></div>
     <div id="deathMsg" class="hidden">你死了！物品已掉落 · 已在出生点重生</div>
     <div id="blockName"></div>
-    <div><canvas id="bubbles" width="160" height="12"></canvas></div>
+    <div id="modeToast" class="hidden"></div>
+    <div id="bubblesWrap"><canvas id="bubbles" width="160" height="12"></canvas></div>
     <div><canvas id="hearts" width="160" height="12"></canvas></div>
     <div id="hotbar"></div>
-    <div id="version">MineWeb v1.0 · 配方书 · 工作台 · 动态光照 · 自动存档</div>
+    <div id="version">MineWeb v1.0 · 配方书 · 工作台 · 动态光照 · 三游戏模式 · 自动存档</div>
   </div>
 
   <div id="overlay">
@@ -590,7 +613,7 @@
       <ul class="help">
         <li><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> 移动　<kbd>空格</kbd> 跳跃 / 上浮　<kbd>Shift</kbd> 飞行下降</li>
         <li><kbd>鼠标左键</kbd> 挖掘　<kbd>鼠标右键</kbd> 放置 / 使用方块（工作台）　<kbd>滚轮</kbd>/<kbd>1-9</kbd> 切换方块</li>
-        <li><kbd>F</kbd> 飞行　<kbd>N</kbd> 切换昼夜　<kbd>E</kbd> 物品栏 / 配方书 / 物品库　<kbd>F3</kbd> 面板　<kbd>Esc</kbd> 暂停</li>
+        <li><kbd>F</kbd> 飞行（创造模式）　<kbd>F4</kbd> 切换模式　<kbd>N</kbd> 昼夜　<kbd>E</kbd> 物品栏　<kbd>F3</kbd> 面板　<kbd>Esc</kbd> 暂停</li>
       </ul>
       <p id="lockHint"></p>
     </div>
@@ -615,6 +638,16 @@
     <div class="menuPanel">
       <h2>游戏菜单</h2>
       <button id="btnResume" class="mcBtn">返回游戏</button>
+
+      <div class="menuSection">游戏模式</div>
+      <div class="menuRow">
+        <span>当前 <b id="modeVal">生存</b></span>
+        <div class="modeBtns">
+          <button id="btnModeSurvival" class="mcBtn small">生存</button>
+          <button id="btnModeCreative" class="mcBtn small">创造</button>
+          <button id="btnModeSpectator" class="mcBtn small">旁观</button>
+        </div>
+      </div>
 
       <div class="menuSection">地图</div>
       <div class="menuRow">
@@ -665,8 +698,8 @@
 
       <div id="menuInfo" class="menuInfo"></div>
       <div class="menuHelp">
-        WASD 移动 · 空格 跳跃 · 左键 挖掘 · 右键 放置/使用<br>
-        E 物品栏/合成 · M 小地图 · N 切换昼夜 · F 飞行 · F3 信息
+        WASD 移动 · 空格 跳跃（创造双击切换飞行）· 左键 挖掘 · 右键 放置/使用<br>
+        E 物品栏/合成 · M 小地图 · N 切换昼夜 · F4 切换模式 · F3 信息
       </div>
     </div>
   </div>
