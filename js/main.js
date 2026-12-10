@@ -371,6 +371,18 @@ player.onLeftClick = () => {
   return b ? boats.breakBoat(b) : false;
 };
 player.onVehicleTick = (dt) => boats.updateRidden(dt, player);
+/** 掷出掉落数量：带 dropBonus 的矿石按概率多掉，其余固定 1 个 */
+function rollDropCount(def) {
+  if (def.dropBonus) {
+    const r = Math.random();
+    let acc = 0;
+    for (const [count, chance] of def.dropBonus) {
+      acc += chance;
+      if (r < acc) return count;
+    }
+  }
+  return 1;
+}
 player.onBreak = (x, y, z, id, harvest) => {
   const creative = player.gamemode === 'creative';
   // 门（木门 / 铁门）：上下两格一起移除，只掉一扇门
@@ -421,7 +433,7 @@ player.onBreak = (x, y, z, id, harvest) => {
   if (harvest === false) return; // 工具等级不够：无掉落
   const def = BLOCKS[id];
   const dropId = def.drop === undefined ? id : def.drop;
-  if (dropId) drops.spawn(dropId, x + 0.5, y + 0.3, z + 0.5, 1);
+  if (dropId) drops.spawn(dropId, x + 0.5, y + 0.3, z + 0.5, rollDropCount(def));
   // 草方块有几率掉麦种
   if (id === BLOCK.GRASS && Math.random() < 0.2) {
     drops.spawn(ITEM.SEEDS, x + 0.5, y + 0.3, z + 0.5, 1);
@@ -453,7 +465,7 @@ function washAwayLoot(x, y, z, id) {
   const def = BLOCKS[id];
   if (!def) return;
   const dropId = def.drop === undefined ? id : def.drop;
-  if (dropId) drops.spawn(dropId, x + 0.5, y + 0.3, z + 0.5, 1);
+  if (dropId) drops.spawn(dropId, x + 0.5, y + 0.3, z + 0.5, rollDropCount(def));
 }
 
 const water = new WaterSim(world, { onWash: washAwayLoot });

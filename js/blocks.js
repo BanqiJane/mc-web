@@ -915,7 +915,10 @@ export const matChunkTrans = makeChunkMaterial(true);
 // ---------- 方块注册表 ----------
 // solid: 碰撞　transparent: 邻面剔除　cross: 交叉面渲染（作物）
 // hard: 挖掘耗时（秒）　drop: 掉落物ID（缺省=自身，0=无）
+// dropBonus: 额外掉落数量与概率（缺省固定掉 1 个）
 // mat: 适配工具类型　minTier: 需要的镐等级（否则无掉落）
+/** 矿石稀有额外掉落：2 个 10% / 3 个 5% / 4 个 1% / 5 个 0.1%，其余 1 个 */
+const ORE_DROP_BONUS = [[2, 0.10], [3, 0.05], [4, 0.01], [5, 0.001]];
 export const BLOCKS = [
   { name: '空气',     solid: false, transparent: true,  tiles: null, hard: Infinity, drop: 0 },
   { name: '草方块',   solid: true,  transparent: false, tiles: { top: T.GRASS_TOP, side: T.GRASS_SIDE, bottom: T.DIRT }, hard: 0.9, drop: BLOCK.DIRT, mat: 'dirt' },
@@ -929,10 +932,10 @@ export const BLOCKS = [
   { name: '玻璃',     solid: true,  transparent: true,  tiles: { top: T.GLASS, side: T.GLASS, bottom: T.GLASS }, hard: 0.5 },
   { name: '水',       solid: false, transparent: true,  tiles: { top: T.WATER, side: T.WATER, bottom: T.WATER }, hard: Infinity, drop: 0, opacity: 1 },
   { name: '基岩',     solid: true,  transparent: false, tiles: { top: T.BEDROCK, side: T.BEDROCK, bottom: T.BEDROCK }, hard: Infinity },
-  { name: '煤矿石',   solid: true,  transparent: false, tiles: { top: T.COAL_ORE, side: T.COAL_ORE, bottom: T.COAL_ORE }, hard: 4, drop: 104, mat: 'stone', minTier: 1 },
-  { name: '铁矿石',   solid: true,  transparent: false, tiles: { top: T.IRON_ORE, side: T.IRON_ORE, bottom: T.IRON_ORE }, hard: 4.5, mat: 'stone', minTier: 2 },
-  { name: '金矿石',   solid: true,  transparent: false, tiles: { top: T.GOLD_ORE, side: T.GOLD_ORE, bottom: T.GOLD_ORE }, hard: 4.5, mat: 'stone', minTier: 2 },
-  { name: '钻石矿石', solid: true,  transparent: false, tiles: { top: T.DIAMOND_ORE, side: T.DIAMOND_ORE, bottom: T.DIAMOND_ORE }, hard: 5, drop: 107, mat: 'stone', minTier: 3 },
+  { name: '煤矿石',   solid: true,  transparent: false, tiles: { top: T.COAL_ORE, side: T.COAL_ORE, bottom: T.COAL_ORE }, hard: 4, drop: 104, dropBonus: ORE_DROP_BONUS, mat: 'stone', minTier: 1 },
+  { name: '铁矿石',   solid: true,  transparent: false, tiles: { top: T.IRON_ORE, side: T.IRON_ORE, bottom: T.IRON_ORE }, hard: 4.5, dropBonus: ORE_DROP_BONUS, mat: 'stone', minTier: 2 },
+  { name: '金矿石',   solid: true,  transparent: false, tiles: { top: T.GOLD_ORE, side: T.GOLD_ORE, bottom: T.GOLD_ORE }, hard: 4.5, dropBonus: ORE_DROP_BONUS, mat: 'stone', minTier: 2 },
+  { name: '钻石矿石', solid: true,  transparent: false, tiles: { top: T.DIAMOND_ORE, side: T.DIAMOND_ORE, bottom: T.DIAMOND_ORE }, hard: 5, drop: 107, dropBonus: ORE_DROP_BONUS, mat: 'stone', minTier: 3 },
   { name: '羊毛',     solid: true,  transparent: false, tiles: { top: T.WOOL, side: T.WOOL, bottom: T.WOOL }, hard: 0.8 },
   { name: '熔炉',     solid: true,  transparent: false, tiles: { top: T.FURNACE_TOP, side: T.FURNACE_SIDE, bottom: T.FURNACE_TOP }, hard: 3.5, mat: 'stone', minTier: 1 },
   { name: '红石灯',   solid: true,  transparent: false, tiles: { top: T.LAMP_OFF, side: T.LAMP_OFF, bottom: T.LAMP_OFF }, hard: 0.8 },
