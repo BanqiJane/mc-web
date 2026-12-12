@@ -1,0 +1,389 @@
+// 使用已打开游戏地址的 Playwright CLI 运行 --filename test/browser/surface-traversal.playwright。
+// 测试在一次性浏览器上下文里运行，保留实际游玩的存档。
+async host => {
+  function expect(ok, message, actual) {
+    if (!ok) throw Error(message + ' ' + JSON.stringify(actual));
+  }
+
+  async function crossSeamWithKeyboard(page) {
+    await page.getByText('▶ 点击开始', { exact: true }).click();
+    await page.waitForFunction(() => MC.gameState === 'playing');
+
+    const half = await page.evaluate(() => {
+      const { player, world } = MC;
+      const half = world.surfaceHalfSize;
+      MC.setGameMode('spectator');
+      player.pos.set(half - 0.45, 51, 0.5);
+      player.yaw = -Math.PI / 2;
+      player.pitch = 0;
+      player.syncCamera();
+      return half;
+    });
+
+    await page.keyboard.down('w');
+    try {
+      await page.waitForFunction(
+        half => MC.world.wrapX(MC.player.pos.x) < -half + 60,
+        half,
+        { timeout: 6000 },
+      );
+    } finally {
+      await page.keyboard.up('w');
+    }
+
+    const observed = await page.evaluate(() => {
+      const { player, world, camera } = MC;
+      return {
+        longitude: world.wrapX(player.pos.x),
+        latitude: player.pos.z,
+        cameraOffset: world.wrapX(camera.position.x - player.pos.x),
+      };
+    });
+    expect(observed.longitude < -half + 60, 'W crosses the home planet’s seam', observed);
+    expect(Math.abs(observed.latitude - 0.5) < 1e-7, 'W preserves the latitude', observed);
+    expect(Math.abs(observed.cameraOffset) < 1e-7, 'The camera follows the player across the seam', observed);
+    return observed;
+  }
+
+  async function circleHomePlanet(page) {
+    const observed = await page.evaluate(async () => {
+      const { BLOCK } = await import('/js/block-ids.js');
+      const { player, world } = MC;
+      const startLongitude = 8.5;
+      const startLatitude = 0.5;
+      const steps = 20000;
+
+      MC.pause();
+      player.pos.set(startLongitude, 61, startLatitude);
+      player.yaw = -Math.PI / 2;
+      player.pitch = 0;
+      player.keys.KeyW = true;
+      world.setBlock(Math.floor(startLongitude), 59, Math.floor(startLatitude), BLOCK.GLASS);
+
+      player._step(1 / 120);
+      const stepTime = world.surfaceSize / player.vel.x / steps;
+      player.pos.x = startLongitude;
+      for (let i = 0; i < steps / 4; i++) {
+        player._step(stepTime);
+      }
+      const quarterLongitude = world.wrapX(player.pos.x);
+      for (let i = steps / 4; i < steps; i++) {
+        player._step(stepTime);
+      }
+      player.clearInput();
+
+      return {
+        size: world.surfaceSize,
+        quarterLongitude,
+        expectedQuarter: world.wrapX(startLongitude + world.surfaceSize / 4),
+        longitude: world.wrapX(player.pos.x),
+        latitude: player.pos.z,
+        marker: world.getBlock(Math.floor(player.pos.x), 59, Math.floor(player.pos.z)) === BLOCK.GLASS,
+      };
+    });
+    expect(Math.abs(observed.quarterLongitude - observed.expectedQuarter) < 1e-6, 'The player flies east', observed);
+    expect(Math.abs(observed.longitude - 8.5) < 1e-6, 'A complete lap returns to the starting longitude', observed);
+    expect(Math.abs(observed.latitude - 0.5) < 1e-6, 'A complete lap preserves the starting latitude', observed);
+    expect(observed.marker, 'The original block is present after a lap', observed);
+    return observed;
+  }
+
+  async function checkSurfaceInteractions(page) {
+    return page.evaluate(async () => {
+      const [
+        { World },
+        { createPlanet },
+        { Player },
+        { Boats },
+        { WaterSim },
+        { Drops },
+        { Mobs },
+        { BLOCK },
+        { CHUNK },
+        { Scene, Vector3, PerspectiveCamera },
+        { getCollisionBoxes },
+      ] = await Promise.all([
+        import('/js/world.js'),
+        import('/js/planets.js'),
+        import('/js/player.js'),
+        import('/js/boats.js'),
+        import('/js/water.js'),
+        import('/js/drops.js'),
+        import('/js/mobs.js'),
+        import('/js/block-ids.js'),
+        import('/js/terrain-common.js'),
+        import('three'),
+        import('/js/shapes.js'),
+      ]);
+
+      function expect(ok, message, actual) {
+        if (!ok) throw Error(message + ' ' + JSON.stringify(actual));
+      }
+
+      const near = (a, b) => Math.abs(a - b) < 1e-6;
+      const size = 128;
+      const half = size / 2;
+      const scene = new Scene();
+      const world = new World(scene, 53421, 2, createPlanet('ocean'), size);
+      const camera = new PerspectiveCamera(75, 1, 0.05, 768);
+      const player = new Player(camera, world, new Vector3(5.5, 61, 0.5));
+
+      function runLap(direction, speed) {
+        const start = world.surfacePoint(player.pos.x, player.pos.z);
+        const steps = 3200;
+        const quarterSteps = steps / 4;
+        const stepTime = size / speed / steps;
+        for (let i = 0; i < quarterSteps; i++) {
+          player._step(stepTime);
+        }
+        const quarter = world.surfacePoint(player.pos.x, player.pos.z);
+        expect(near(quarter.x, world.wrapX(start.x + direction * size / 4)), 'The player moves in the intended direction', quarter);
+        for (let i = quarterSteps; i < steps; i++) {
+          player._step(stepTime);
+        }
+        const end = world.surfacePoint(player.pos.x, player.pos.z);
+        expect(near(end.x, start.x), 'The lap returns to the same longitude', end);
+        expect(near(end.z, start.z), 'The lap returns to the same latitude', end);
+        expect(world.getBlock(Math.floor(player.pos.x), 59, Math.floor(player.pos.z)) === BLOCK.GLASS,
+          'The lap returns to the original marker', end);
+        return { longitude: end.x, latitude: end.z, altitude: player.pos.y };
+      }
+
+      function checkWalkingAndFlight() {
+        for (let x = -half; x < half; x++) {
+          for (let z = -1; z <= 1; z++) {
+            world.setBlock(x, 60, z, BLOCK.STONE);
+          }
+        }
+        world.setBlock(5, 59, 0, BLOCK.GLASS);
+
+        player.pitch = 0;
+        player.keys.KeyW = true;
+        player.yaw = -Math.PI / 2;
+        player.vel.x = 4.5;
+        player.onGround = true;
+        const east = runLap(1, 4.5);
+        expect(near(east.altitude, 61), 'The eastward walk stays on the floor', east);
+
+        player.yaw = Math.PI / 2;
+        player.vel.x = -4.5;
+        const west = runLap(-1, 4.5);
+        expect(near(west.altitude, 61), 'The westward walk stays on the floor', west);
+
+        player.setGameMode('spectator');
+        player.yaw = -Math.PI / 2;
+        player.pos.set(5.5, 61, 0.5);
+        player._step(1 / 120);
+        const speed = player.vel.x;
+        player.pos.x = 5.5;
+        const spectator = runLap(1, speed);
+        return { east, west, spectator };
+      }
+
+      function checkPolarCrossing() {
+        const meridian = 3.5;
+        const approach = 0.4;
+        const stepTime = 1 / 20;
+        player.pos.set(meridian, 61, -half + approach);
+        player.yaw = 0;
+        player._step(stepTime);
+        const crossed = world.surfacePoint(player.pos.x, player.pos.z);
+        const distancePastPole = Math.abs(player.vel.z) * stepTime - approach;
+        expect(distancePastPole > 0, 'The test input travels far enough to cross the pole', distancePastPole);
+        expect(near(crossed.x, world.wrapX(meridian + half)), 'Crossing a pole reaches the opposite meridian', crossed);
+        expect(near(crossed.z, -half + distancePastPole), 'Crossing a pole reflects latitude', crossed);
+        return { longitude: crossed.x, latitude: crossed.z };
+      }
+
+      function checkBlockEdits() {
+        player.setGameMode('creative');
+        player.pos.set(half - 1.75, 60, 10.5);
+        player.yaw = -Math.PI / 2;
+        player.clearInput();
+        player.syncCamera();
+        camera.updateMatrixWorld(true);
+
+        world.setBlock(half, 61, 10, BLOCK.STONE);
+        const target = player.getTarget();
+        expect(target?.id === BLOCK.STONE, 'The cross-seam ray hits the stone', target);
+        const key = world.blockKey(target.x, target.y, target.z);
+        expect(key === world.blockKey(-half, 61, 10), 'The hit identifies the wrapped block', target);
+        expect(player._creativeBreak(performance.now()), 'The hit can be mined');
+        expect(world.getBlock(-half, 61, 10) === BLOCK.AIR, 'Mining edits the original cell');
+
+        world.setBlock(half + 1, 61, 10, BLOCK.STONE);
+        player.inventory = { slots: [{ id: BLOCK.GLASS, count: 4 }] };
+        expect(player._place(), 'Placement across the seam succeeds');
+        expect(world.getBlock(-half, 61, 10) === BLOCK.GLASS, 'Placement edits the original cell');
+        expect(world.edits.has(world.key(-half / CHUNK, 0)), 'Placement is stored in the original chunk');
+        return { key, mined: true, placed: true };
+      }
+
+      function checkReflectedGate() {
+        const gate = BLOCK.OAK_FENCE_GATE;
+        const openEast = 5;
+        const x = 4;
+        const y = 61;
+        const z = -half - 1;
+        world.setBlock(x, y, z, gate, false, openEast);
+
+        const address = world.blockPoint(x, z);
+        expect(address.flipZ, 'The gate fixture is in a reflected chart', address);
+        const canonicalMeta = world.getMeta(address.x, y, address.z);
+        const baseBoxes = getCollisionBoxes(gate, canonicalMeta, world, address.x, y, address.z);
+        const aliasMeta = world.getMeta(x, y, z);
+        const aliasBoxes = getCollisionBoxes(gate, aliasMeta, world, x, y, z);
+        expect(baseBoxes.length === 1 && aliasBoxes.length === 1, 'The opened gate retains its collision box', aliasBoxes);
+        expect(near(aliasBoxes[0].z0, 1 - baseBoxes[0].z1), 'Reflection moves the minimum gate depth', aliasBoxes);
+        expect(near(aliasBoxes[0].z1, 1 - baseBoxes[0].z0), 'Reflection moves the maximum gate depth', aliasBoxes);
+        return aliasBoxes[0];
+      }
+
+      const canalLatitude = 20;
+      const canalAltitude = 60;
+
+      function checkWaterFlow() {
+        // Keep the flowing-water fixture in a shallow, enclosed channel.
+        for (let x = half - 5; x <= half + 5; x++) {
+          for (let z = canalLatitude - 1; z <= canalLatitude + 1; z++) {
+            world.setBlock(x, canalAltitude - 1, z, BLOCK.STONE);
+          }
+          world.setBlock(x, canalAltitude, canalLatitude - 1, BLOCK.STONE);
+          world.setBlock(x, canalAltitude, canalLatitude + 1, BLOCK.STONE);
+        }
+        world.setBlock(half - 5, canalAltitude, canalLatitude, BLOCK.STONE);
+        world.setBlock(half + 5, canalAltitude, canalLatitude, BLOCK.STONE);
+        world.setBlock(half - 1, canalAltitude, canalLatitude, BLOCK.WATER, false, 0);
+
+        const water = new WaterSim(world);
+        water._now = () => 100;
+        water.schedule(half - 1, canalAltitude, canalLatitude, 0);
+        water.schedule(-half - 1, canalAltitude, canalLatitude, 0);
+        expect(water.queueLength === 1, 'Equivalent cells share a single scheduled water update', water.queueLength);
+        world.onSetBlock = (...args) => water.onBlockChange(...args);
+        try {
+          water.pump();
+        } finally {
+          world.onSetBlock = null;
+        }
+
+        const id = world.getBlock(-half, canalAltitude, canalLatitude);
+        expect(id === BLOCK.WATER, 'Water flows across the seam', id);
+        const level = world.getMeta(-half, canalAltitude, canalLatitude);
+        expect(level === 1, 'Water keeps the correct level on the other side', level);
+        return { level };
+      }
+
+      function checkBoatTraversal() {
+        for (let x = half - 4; x <= half + 4; x++) {
+          world.setBlock(x, canalAltitude, canalLatitude, BLOCK.WATER, false, 0);
+        }
+
+        const boats = new Boats(scene, world);
+        try {
+          const start = half - 2.4;
+          const latitude = canalLatitude + 0.5;
+          const boat = boats.place(start, canalAltitude + 8 / 9, latitude, -Math.PI / 2);
+          player.pos.set(start, canalAltitude + 0.9, latitude);
+          player.keys.KeyW = true;
+          expect(boats.mount(boat, player), 'The player can board the boat');
+
+          const stepTime = 1 / 120;
+          for (let i = 0; i < 166; i++) {
+            boats.updateRidden(stepTime, player);
+          }
+          const crossed = world.surfacePoint(boat.x, boat.z);
+          expect(crossed.x < -half + 5, 'The boat travels across the seam', crossed);
+          expect(near(world.wrapX(player.pos.x), crossed.x), 'The rider travels with the boat', player.pos);
+          const [saved] = boats.serialize();
+          expect(Math.abs(saved.x - crossed.x) <= 0.005, 'The saved boat uses the wrapped longitude', saved);
+
+          // Move the rider to an equivalent chart and advance the same controls.
+          player.pos.x = crossed.x - size;
+          boats.updateRidden(stepTime, player);
+          const continued = world.surfacePoint(boat.x, boat.z);
+          expect(continued.x > crossed.x && continued.x < crossed.x + 0.1, 'Chart recentering preserves boat movement', continued);
+          expect(near(world.wrapX(player.pos.x), continued.x), 'The rider stays aboard after recentering', player.pos);
+          boats.dismount(player);
+
+          camera.position.set(continued.x + size - 2, boat.y + 0.12, boat.z);
+          camera.rotation.set(0, -Math.PI / 2, 0);
+          camera.updateMatrixWorld(true);
+          expect(boats.raycast(camera) === boat, 'The boat is targetable from the other longitude chart');
+          return { crossed: crossed.x, continued: continued.x, saved };
+        } finally {
+          boats.clear();
+        }
+      }
+
+      function checkMobInteraction() {
+        const mobs = new Mobs(scene, world);
+        try {
+          const mob = mobs.spawn('zombie', -half + 0.7, 63, 30.5);
+          const origin = new Vector3(half - 1.5, 64, 30.5);
+          const hit = mobs.raycast(origin, new Vector3(1, 0, 0), 5);
+          expect(hit?.mob === mob, 'The ray targets a mob across the seam');
+
+          mob.hurt(1, origin);
+          expect(mob.vel.x > 0, 'Knockback follows the nearest image', mob.vel.x);
+          return { hitDistance: hit.dist, knockback: mob.vel.x };
+        } finally {
+          mobs.clear();
+        }
+      }
+
+      function checkDropPickup() {
+        const drops = new Drops(scene, world);
+        drops.spawn(BLOCK.STONE, half - 0.25, 64.9, 36.5);
+        drops.items[0].noPickup = 0;
+        player.pos.set(-half + 0.25, 64, 36.5);
+        let pickedUp = 0;
+        drops.update(0, player, {
+          add(id, count) {
+            if (id === BLOCK.STONE) pickedUp += count;
+            return 0;
+          },
+        });
+        expect(pickedUp === 1, 'A drop can be collected across the seam', pickedUp);
+        expect(drops.count === 0, 'Pickup removes the same drop from the world', drops.count);
+        return { pickedUp };
+      }
+
+      try {
+        return {
+          laps: checkWalkingAndFlight(),
+          pole: checkPolarCrossing(),
+          edits: checkBlockEdits(),
+          gate: checkReflectedGate(),
+          water: checkWaterFlow(),
+          boat: checkBoatTraversal(),
+          mob: checkMobInteraction(),
+          drop: checkDropPickup(),
+        };
+      } finally {
+        world.dispose();
+      }
+    });
+  }
+
+  const context = await host.context().browser().newContext();
+  try {
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+
+    const route = '/?debug=1&galaxy=538721&system=home&body=p2&mode=spectator';
+    await page.goto(new URL(route, host.url()).href);
+    await page.waitForFunction(() => window.MC?.world?.wrapX);
+
+    const seam = await crossSeamWithKeyboard(page);
+    const homeLap = await circleHomePlanet(page);
+    const interactions = await checkSurfaceInteractions(page);
+    const glError = await page.evaluate(() => MC.renderer.getContext().getError());
+    expect(glError === 0, 'The renderer reports no WebGL errors', glError);
+    expect(errors.length === 0, 'The page reports no uncaught errors', errors);
+    return { seam, homeLap, interactions };
+  } finally {
+    await context.close();
+  }
+}

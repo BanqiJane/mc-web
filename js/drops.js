@@ -102,6 +102,12 @@ export class Drops {
     this.items.splice(i, 1);
   }
 
+  clear() {
+    for (const drop of this.items) this.scene.remove(drop.mesh);
+    for (const block of this.falling) this.scene.remove(block.mesh);
+    this.items.length = this.falling.length = 0;
+  }
+
   /** 生成一个下落方块实体（沙子），落地后恢复为方块 */
   spawnFalling(id, x, y, z) {
     const def = BLOCKS[id];
@@ -113,11 +119,16 @@ export class Drops {
     this.falling.push({ id, mesh, vy: 0 });
   }
 
-  updateFalling(dt) {
+  updateFalling(dt, reference) {
     for (let i = this.falling.length - 1; i >= 0; i--) {
       const f = this.falling[i];
       f.vy = Math.max(-30, f.vy - 26 * dt);
       const p = f.mesh.position;
+      if (reference) {
+        const image = this.world.nearestSurfacePoint(p.x, p.z, reference.x, reference.z);
+        p.x = image.x;
+        p.z = image.z;
+      }
       p.y += f.vy * dt;
       const bx = Math.floor(p.x), bz = Math.floor(p.z);
       const by = Math.floor(p.y - 0.5); // 实体底端所在格
@@ -130,7 +141,7 @@ export class Drops {
   }
 
   update(dt, player, inventory) {
-    this.updateFalling(dt);
+    this.updateFalling(dt, player?.pos);
     for (let i = this.items.length - 1; i >= 0; i--) {
       const d = this.items[i];
       d.age += dt;
@@ -139,6 +150,12 @@ export class Drops {
 
       // 简单物理：重力 / 水中浮力与水流 + 地面碰撞（支持非整方块顶面）
       const p = d.mesh.position;
+      if (player) {
+        const image = this.world.nearestSurfacePoint(p.x, p.z, player.pos.x, player.pos.z);
+        p.x = image.x;
+        p.z = image.z;
+        if (image.flipZ) d.vz *= -1;
+      }
       const bx = Math.floor(p.x), bz = Math.floor(p.z);
       const by = Math.floor(p.y - HALF);
       const wh = waterHeightAt(this.world, bx, by, bz);

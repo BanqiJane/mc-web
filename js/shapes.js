@@ -8,6 +8,15 @@ import { BLOCKS, BLOCK } from './blocks.js';
 export const FACING_DIRS = [[0, 0, -1], [1, 0, 0], [0, 0, 1], [-1, 0, 0]];
 export const facingOf = (meta) => meta & 3;
 
+export function mirrorBlockFacing(id, meta) {
+  switch (BLOCKS[id]?.shape) {
+    case 'fenceGate': case 'door': case 'trapdoor': case 'stairs': case 'chest': case 'barrel': case 'sign':
+      return (meta & ~3) | ((2 - meta) & 3);
+    default:
+      return meta;
+  }
+}
+
 /** 单位方块内的 90° 旋转（x 向右、z 向下，北→东） */
 function rotXZ(x, z, rot) {
   switch (rot & 3) {
@@ -206,7 +215,17 @@ export function getShapeBoxes(id, meta, world, wx, wy, wz) {
 
 /** 返回方块的碰撞盒；空数组 = 可穿过（打开的门/活板门） */
 export function getCollisionBoxes(id, meta, world, wx, wy, wz) {
-  switch (BLOCKS[id] && BLOCKS[id].shape) {
+  const shape = BLOCKS[id]?.shape;
+  if (!shape) return null;
+  const point = world?.surfaceSize != null ? world.blockPoint(wx, wz) : null;
+  if (!point?.flipZ) return collisionBoxes(shape, id, meta, world, wx, wy, wz);
+  // 图幅网格反射了整个方块，栅栏门的铰链等不对称部件也要反射。
+  const boxes = collisionBoxes(shape, id, mirrorBlockFacing(id, meta), world, point.x, wy, point.z);
+  return boxes?.map(b => ({ ...b, z0: 1 - b.z1, z1: 1 - b.z0 })) ?? null;
+}
+
+function collisionBoxes(shape, id, meta, world, wx, wy, wz) {
+  switch (shape) {
     case 'fence': {
       const t = 6 / 16;
       const out = [box(t, 0, t, 1 - t, 1.5, 1 - t)];
@@ -240,9 +259,10 @@ export function getCollisionBoxes(id, meta, world, wx, wy, wz) {
 /** 玩家/生物 AABB 是否与任何实心方块相交 */
 export function aabbBlocked(world, minX, minY, minZ, maxX, maxY, maxZ) {
   const x0 = Math.floor(minX), x1 = Math.floor(maxX - 1e-6);
+  const z0 = Math.floor(minZ), z1 = Math.floor(maxZ - 1e-6);
+  if (world.surfaceSize && (!world.contains(x0, z0) || !world.contains(x1, z1))) return true;
   // 多扫描一格下方：栅栏等碰撞盒可以高出所在方块（1.5 格）
   const y0 = Math.max(0, Math.floor(minY) - 1), y1 = Math.floor(maxY - 1e-6);
-  const z0 = Math.floor(minZ), z1 = Math.floor(maxZ - 1e-6);
   for (let y = y0; y <= y1; y++) {
     for (let z = z0; z <= z1; z++) {
       for (let x = x0; x <= x1; x++) {

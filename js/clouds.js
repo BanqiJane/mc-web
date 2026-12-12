@@ -2,7 +2,8 @@
 // clouds.js — MC 风格云层：噪声生成的平面云，随时间漂移，跟随玩家
 // ============================================================
 import * as THREE from 'three';
-import { fbm2D } from './noise.js';
+import { fbm2D, fbm3D } from './noise.js';
+import { surfaceBlock } from './surface-topology.js';
 
 const CS = 8;        // 云单元边长（格）
 const R = 36;        // 生成半径（单元数）
@@ -10,9 +11,10 @@ const CLOUD_Y = 80;  // 云层高度
 const DRIFT = 0.6;    // 漂移速度（格/秒）
 
 export class Clouds {
-  constructor(scene, seed) {
+  constructor(scene, seed, surfaceSize = null) {
     this.scene = scene;
     this.seed = seed | 0;
+    this.surfaceSize = surfaceSize;
     this.drift = 0;
     this.mat = new THREE.MeshBasicMaterial({
       color: 0xffffff, transparent: true, opacity: 0.5,
@@ -26,7 +28,24 @@ export class Clouds {
 
   /** 云图案：纯函数，世界坐标锚定 */
   cloudAt(cx, cz) {
+    if (this.surfaceSize !== null) {
+      const grid = this.surfaceSize / CS;
+      const p = surfaceBlock(cx, cz, grid);
+      const longitude = (p.x + 0.5) * (2 * Math.PI / grid);
+      const latitude = (p.z + 0.5) * (Math.PI / grid);
+      const radius = 0.14 * grid / Math.PI;
+      const ring = radius * Math.cos(latitude);
+      return fbm3D(ring * Math.sin(longitude), ring * Math.cos(longitude),
+        radius * Math.sin(latitude), this.seed ^ 0xc10d, 2) > 0.56;
+    }
     return fbm2D(cx * 0.16, cz * 0.16, this.seed ^ 0xc10d, 2) > 0.56;
+  }
+
+  reset(seed, surfaceSize = this.surfaceSize) {
+    this.seed = seed | 0;
+    this.surfaceSize = surfaceSize;
+    this.drift = 0;
+    this._driftBuilt = -Infinity;
   }
 
   update(dt, px, pz) {

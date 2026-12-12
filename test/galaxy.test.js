@@ -1,0 +1,121 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { createGalaxy, GALAXY_CELL_SIZE } from '../js/galaxy.js';
+import { CHUNK } from '../js/terrain-common.js';
+
+test('恒星系、星图位置和行星地址由同一个种子稳定生成', () => {
+  const galaxy = createGalaxy(12345);
+  assert.deepEqual(createGalaxy(12345), galaxy);
+  assert.notDeepEqual(createGalaxy(12346).systems, galaxy.systems);
+  assert.equal(galaxy.systems.length, 25);
+  // 已有行星的地址、尺寸、轨道和地形种子继续沿用旧版数据。
+  const existingSystems = galaxy.systems.map(system => ({
+    ...system, planets: system.planets.filter(planet => planet.config.type !== 'ice'),
+  }));
+  const fingerprint = createHash('sha256').update(JSON.stringify(existingSystems)).digest('hex');
+  assert.equal(fingerprint, 'ba5ffdb7df6ac3990bf5d0cecd8e2ff6037fe8e8f5bcce9ef93dd1b32aa82906');
+  const systemIds = new Set(galaxy.systems.map(system => system.id));
+  const systemNames = new Set(galaxy.systems.map(system => system.name));
+  assert.equal(systemIds.size, galaxy.systems.length);
+  assert.equal(systemNames.size, galaxy.systems.length);
+  assert.ok(galaxy.systems.slice(1).every(system => {
+    const distance = Math.hypot(system.x, system.y);
+    return distance >= 5.5 && distance <= 27;
+  }));
+});
+
+test('家园围绕 G2V 恒星运行，兼容原普通生命星球的地形种子', () => {
+  const galaxy = createGalaxy(-12345);
+  const home = galaxy.systems.find(system => system.id === galaxy.homeSystemId);
+  assert.equal(galaxy.getSystem(galaxy.homeSystemId), home);
+  const planet = home.planets.find(planet => planet.id === galaxy.homePlanetId);
+  assert.equal(home.star.spectralType, 'G2V');
+  assert.equal(home.star.luminosity, 1);
+  assert.equal(planet.orbitAU, 1);
+  assert.equal(planet.inHabitableZone, true);
+  assert.equal(planet.config.type, 'life');
+  assert.equal(planet.config.richness, 'normal');
+  assert.equal(planet.sizeBlocks, 3072);
+  assert.equal(planet.seed, galaxy.seed);
+  assert.deepEqual(home.planets.map(planet => planet.config.type), ['desert', 'life', 'ocean', 'mineral', 'ice']);
+  assert.equal(home.planets.at(-1).name, '寒镜');
+});
+
+test('任意方向和远距离的光年位置都可按需查询，重叠区域的恒星保持相同地址和轨道', () => {
+  const galaxy = createGalaxy(12345);
+  const independentlyGenerated = createGalaxy(12345);
+  const distantPositions = [[48, 0], [-48, 0], [0, 48], [0, -48], [-12345, 67890], [2 ** 36, -(2 ** 38)]];
+  for (const [x, y] of distantPositions) {
+    const radius = 24;
+    const nearby = galaxy.systemsNear(x, y, radius);
+    assert.ok(nearby.length >= 12);
+    assert.equal(new Set(nearby.map(system => system.id)).size, nearby.length);
+    assert.ok(nearby.some(({ id }) => id.startsWith('g')));
+    let previous = 0;
+    for (const system of nearby) {
+      const distance = Math.hypot(system.x - x, system.y - y);
+      assert.ok(distance >= previous && distance <= radius);
+      previous = distance;
+      assert.deepEqual(independentlyGenerated.getSystem(system.id), system);
+    }
+    const shifted = new Map(independentlyGenerated.systemsNear(x + GALAXY_CELL_SIZE, y, radius)
+      .map(system => [system.id, system]));
+    const shared = nearby.filter(system => shifted.has(system.id));
+    assert.ok(shared.length > 0);
+    for (const system of shared) assert.deepEqual(shifted.get(system.id), system);
+  }
+  assert.equal(galaxy.systems.length, 25);
+  assert.equal(galaxy.getSystem('g0:0'), null);
+  assert.equal(galaxy.getSystem('g10:2\n'), null);
+  assert.equal(galaxy.getSystem('g01:2'), null);
+  assert.equal(galaxy.getSystem('g999999999999999999:-5'), null);
+  assert.deepEqual(galaxy.systemsNear(Infinity, 0), []);
+  assert.ok(galaxy.systemsNear(450, -290, 24).some(system => system.planets.at(-1).config.type === 'ice'));
+});
+
+test('超过 32 位的网格坐标不会复用同一批行星', () => {
+  const galaxy = createGalaxy(12345);
+  const source = galaxy.getSystem('g10:-8');
+  const farX = galaxy.getSystem(`g${10 + 2 ** 32}:-8`);
+  const farY = galaxy.getSystem(`g10:${-8 - 2 ** 32}`);
+  const terrainSeeds = (system) => system.planets.map(planet => planet.seed);
+  assert.notDeepEqual(terrainSeeds(farX), terrainSeeds(source));
+  assert.notDeepEqual(terrainSeeds(farY), terrainSeeds(source));
+  assert.deepEqual(galaxy.systemsNear(farY.x, farY.y, 0), [farY]);
+});
+
+test('所有生命星球位于各自恒星的宜居带，轨道有序且地表尺寸按区块对齐', () => {
+  for (let seed = -32; seed < 32; seed++) {
+    const galaxy = createGalaxy(seed);
+    const spectralClasses = new Set(galaxy.systems.map(system => system.star.spectralType[0]));
+    assert.deepEqual(spectralClasses, new Set(['M', 'K', 'G', 'F', 'A']));
+    for (const [index, richness] of ['sparse', 'lush'].entries()) {
+      const nearby = galaxy.systems[index + 1];
+      assert.ok(nearby.planets.some(planet => planet.config.type === 'life' && planet.config.richness === richness));
+    }
+    for (const system of [...galaxy.systems, ...galaxy.systemsNear(75, -80, 12)]) {
+      const { star, habitableZone: zone, planets } = system;
+      assert.ok(zone.inner > 0 && zone.inner < zone.outer);
+      assert.ok(Math.abs(star.luminosity / zone.inner ** 2 - 1.1) < 1e-12);
+      assert.ok(Math.abs(star.luminosity / zone.outer ** 2 - 0.35) < 1e-12);
+      assert.ok(planets.length >= 4 && planets.length <= 7);
+      assert.equal(new Set(planets.map(planet => planet.id)).size, planets.length);
+      let previousOrbit = 0;
+      for (const planet of planets) {
+        assert.ok(planet.orbitAU > previousOrbit);
+        previousOrbit = planet.orbitAU;
+        assert.equal(planet.inHabitableZone, planet.orbitAU >= zone.inner && planet.orbitAU <= zone.outer);
+        assert.equal(planet.config.allowLife, planet.inHabitableZone);
+        if (planet.config.type === 'life') assert.ok(planet.inHabitableZone);
+        if (planet.config.type === 'ice') {
+          assert.ok(planet.orbitAU > zone.outer);
+          assert.equal(planet, planets.at(-1));
+        }
+        assert.ok(planet.sizeBlocks >= 1024 && planet.sizeBlocks <= 4096);
+        assert.equal(planet.sizeBlocks % (CHUNK * 2), 0);
+        assert.ok(planet.angle >= 0 && planet.angle < Math.PI * 2);
+      }
+    }
+  }
+});

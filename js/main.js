@@ -2,7 +2,18 @@
 // main.js — 入口：场景、渲染、HUD、物品栏、主循环
 // ============================================================
 import * as THREE from 'three';
-import { World, SEA, HEIGHT, CHUNK, BIOME_NAMES, isRandomTickable } from './world.js';
+import { World, HEIGHT, CHUNK, isRandomTickable } from './world.js';
+import { openVoyage, surfaceUrl, spaceUrl, archiveUrl } from './voyage.js';
+import { StarMap, SpaceHUD } from './star-map.js';
+import { SpaceFlight } from './space-flight.js';
+import { HANDOFF_ALTITUDE, APPROACH_ALTITUDE, smoothBand, surfaceFrame, surfaceVelocityToOrbit } from './planet-frame.js';
+import { bodyOrientation, secondsForSolarTime, solarTimeOfDay, surfaceSunDirection } from './orbits.js';
+import { PlanetView, PREPARE_HEIGHT } from './planet-view.js';
+import { wrapSurfaceX } from './surface-topology.js';
+import { SurfacePreloader } from './terrain-streaming.js';
+import { SurfaceDetails } from './surface-details.js';
+import { ArrivalTerrain } from './arrival-terrain.js';
+import { hash2 } from './noise.js';
 import { Player } from './player.js';
 import { BLOCK, BLOCKS, ITEM, ITEMS, matOpaque, matTrans, lightUniforms, makeCrackTextures, itemStack, maxStackSize, toolDurability } from './blocks.js';
 import { Clouds } from './clouds.js';
@@ -15,7 +26,7 @@ import { Mobs } from './mobs.js';
 import { getChestPair } from './shapes.js';
 import { Hand } from './hand.js';
 import { WaterSim, waterHeightAt } from './water.js';
-import { loadSave, writeSave, clearSave } from './save.js';
+import { writeSave } from './save.js';
 
 const RENDER_DIST = 4; // 初始视距（区块数，可在 Esc 菜单调整）
 
@@ -36,6 +47,7 @@ const settings = {
   smoothLighting: true,     // 平滑光照（逐顶点光照 + AO）
   brightness: 0.5,          // 亮度 0..1（洞穴/夜晚最低亮度）
 };
+const defaultSettings = { ...settings };
 
 // ---------- 渲染器 ----------
 let renderer;
@@ -54,6 +66,8 @@ const canvas = renderer.domElement;
 
 // ---------- 场景 ----------
 const scene = new THREE.Scene();
+const surfaceEntities = new THREE.Group();
+scene.add(surfaceEntities);
 let fogNearNow = RENDER_DIST * 16 * 0.55;
 let fogFarNow = RENDER_DIST * 16 + 8;
 scene.fog = new THREE.Fog(0x87ceeb, fogNearNow, fogFarNow);
@@ -69,52 +83,84 @@ const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerH
 
 // ---------- 世界与存档 ----------
 const qs = new URLSearchParams(location.search);
-// ?new=1 开新世界并清档；?seed= 指定种子也视为新世界；否则自动读取存档
-const isNew = qs.get('new') === '1';
-const urlSeed = parseInt(qs.get('seed'), 10);
-const fresh = isNew || Number.isFinite(urlSeed);
-const save = fresh ? null : loadSave();
-if (isNew) clearSave();
-let seed;
-if (Number.isFinite(urlSeed)) seed = urlSeed;        // URL 指定种子
-else if (save) seed = save.seed;                     // 读档
-else seed = (Math.random() * 1e6) | 0;               // 全新随机
-
-const world = new World(scene, seed, RENDER_DIST);
-if (save && save.edits) world.loadEdits(save.edits);
-if (save && save.meta) world.loadMeta(save.meta);
-if (save && save.containers) world.loadContainers(save.containers);
-if (save && save.signs) world.loadSigns(save.signs);
-if (save && save.persistentLeaves) world.loadPersistentLeaves(save.persistentLeaves);
+const session = openVoyage(qs);
+const { galaxy, archives, save, restored, voyage } = session;
+let { system, body, seed, waypoint, archive } = session;
+let simulationSeconds = session.simulationSeconds ?? 0;
+const arriving = qs.get('arrive') === '1' && !!body;
+const departingArchive = qs.get('arrive') === 'orbit' && !!body;
+let flight = null;
+let lastFlightHint = null;
+let surfaceOrbit = null; // 在大气中已经绘制的轨道，出境后沿用同一场景与相机
+let incoming = null;     // 最多保留一颗正在接近的目标星球
+const retiredSurfaces = [];
+let arrivingTerrain = null;
+let terrainStream = null;
+let savedDetails = null;
+let landingFauna = 0;
+let pendingBoats = [];
+let fallbackTerrain = 0;
+let pendingMode = null;
+let residentSurface = session.flightState || departingArchive ? null : body;
+const chartOffset = new THREE.Vector2();
+let departurePose = null;
+let frozenSurface = null;
+function locationName() {
+  if (flight) return flight.currentSystem ? `${flight.currentSystem.name} · 太空` : '星际空间';
+  return body ? `${system.name} · ${body.name}` : archive.label;
+}
+function currentUrl() {
+  if (flight) return spaceUrl(location.href, galaxy);
+  return body ? surfaceUrl(location.href, galaxy, system, body) : archiveUrl(location.href, archive);
+}
+function loadSurface(planet, terrainSeed, surface, attach = true) {
+  const group = new THREE.Group();
+  const result = new World(group, terrainSeed, settings.renderDist, planet ? planet.config : archive.config, planet?.sizeBlocks ?? null);
+  if (surface?.edits) result.loadEdits(surface.edits);
+  if (surface?.meta) result.loadMeta(surface.meta);
+  if (surface?.containers) result.loadContainers(surface.containers);
+  if (surface?.signs) result.loadSigns(surface.signs);
+  if (surface?.persistentLeaves) result.loadPersistentLeaves(surface.persistentLeaves);
+  result.smoothLighting = settings.smoothLighting;
+  if (attach) scene.add(group);
+  return result;
+}
 if (save && save.settings) Object.assign(settings, save.settings); // 读档恢复设置（须在生物初始生成前）
-// 初始区块直接按读档设置构建光照，避免进游戏后整片网格重刷
-world.smoothLighting = settings.smoothLighting;
+let world = loadSurface(body, seed, session.flightState ? null : save);
+terrainStream = new SurfacePreloader(world);
 lightUniforms.uBrightness.value = settings.brightness;
 
-// 寻找出生点：沿对角线搜索，跳过海面、沙滩、树上和洞穴口
-let sx = 8, sz = 8, sh = 0;
-for (let i = 0; i < 80; i++) {
-  sh = world.heightAt(sx, sz);
-  if (sh > SEA + 1 && world.treeAt(sx, sz) === 0 && !world.isCave(sx, sh, sz, sh)) break;
-  sx += 11; sz += 7;
-}
-const spawn = new THREE.Vector3(sx + 0.5, sh + 2.5, sz + 0.5);
+let spawn = session.flightState ? new THREE.Vector3(8.5, world.heightAt(8, 8) + 1.01, 8.5) : world.findSpawn();
 const player = new Player(camera, world, spawn);
 // 读档：恢复玩家位置/视角/生命
 if (save && save.player) {
   const sp = save.player;
-  player.pos.set(sp.x, sp.y, sp.z);
+  if ([sp.x, sp.y, sp.z].every(Number.isFinite) && world.contains(sp.x, sp.z, 0.3)) {
+    player.pos.set(sp.x, sp.y, sp.z);
+  }
   player.yaw = Number.isFinite(sp.yaw) ? sp.yaw : player.yaw;
   player.pitch = Number.isFinite(sp.pitch) ? sp.pitch : player.pitch;
+  if (Number.isFinite(sp.roll)) player.setSurfaceRoll(sp.roll, player.pos.y);
   player.hp = Number.isFinite(sp.hp) ? Math.max(1, sp.hp) : 20;
   player.air = Number.isFinite(sp.air) ? Math.max(0, Math.min(15, sp.air)) : 15;
+  if (Number.isInteger(sp.slotIndex) && sp.slotIndex >= 0 && sp.slotIndex < 9) player.slotIndex = sp.slotIndex;
   player.vel.set(0, 0, 0);
 }
 // 游戏模式：URL ?mode= 优先，其次读档，默认生存
-const urlMode = (qs.get('mode') || '').toLowerCase();
+const urlMode = (qs.get('mode') || '').trim().toLowerCase();
 const savedMode = save && save.player && save.player.gamemode;
-player.setGameMode(isGameMode(urlMode) ? urlMode : (isGameMode(savedMode) ? savedMode : 'survival'));
-world.buildInitial(player.pos.x, player.pos.z);
+const defaultMode = session.flightState || departingArchive ? 'spectator' : 'survival';
+player.setGameMode(isGameMode(urlMode) ? urlMode : (isGameMode(savedMode) ? savedMode : defaultMode));
+if (save?.player?.flying === true) {
+  player.fly = true;
+  player.autoLand = player.inShuttle && save.player.autoLand === true;
+}
+// 上次离开这颗星球时可能处于旁观模式，旅行者现在的模式可能需要地表碰撞。
+if (body && restored && !session.flightState) player.ensureSafePosition();
+player.syncCamera();
+if (!session.flightState && !departingArchive && (!player.fly || player.pos.y < PREPARE_HEIGHT)) {
+  world.buildInitial(player.pos.x, player.pos.z);
+}
 
 // ---------- 目标方块高亮框 ----------
 const highlight = new THREE.LineSegments(
@@ -125,14 +171,15 @@ highlight.visible = false;
 scene.add(highlight);
 
 // ---------- 云层 ----------
-const clouds = new Clouds(scene, seed);
-clouds.update(0, spawn.x, spawn.z);
+const clouds = new Clouds(scene, seed, world.surfaceSize);
+const planetView = new PlanetView(clouds);
+clouds.update(0, player.pos.x, player.pos.z);
 
 // ---------- 昼夜循环 ----------
-const DAY_LENGTH = 300; // 一昼夜（秒）
-let timeOfDay = save && Number.isFinite(save.time) ? save.time : 0.05; // 0=日出 0.25=正午 0.5=日落 0.75=午夜
+const ARCHIVE_DAY_SECONDS = 300;
+let timeOfDay = Number.isFinite(save?.time) ? save.time : 0.05; // 0=日出，0.25=正午
 
-const C_DAY = new THREE.Color(0x87ceeb);
+const C_DAY = new THREE.Color();
 const C_NIGHT = new THREE.Color(0x070b1a);
 const C_SUNSET = new THREE.Color(0xf9a45c);
 const skyColor = new THREE.Color();
@@ -143,7 +190,7 @@ const SUN_DIST = 340;
 function makeBody(size, color) {
   const m = new THREE.Mesh(
     new THREE.PlaneGeometry(size, size),
-    new THREE.MeshBasicMaterial({ color, fog: false, depthWrite: false })
+    new THREE.MeshBasicMaterial({ color, fog: false, depthWrite: false, transparent: true })
   );
   m.frustumCulled = false;
   scene.add(m);
@@ -158,28 +205,72 @@ const starMat = new THREE.PointsMaterial({
   color: 0xffffff, size: 1.6, sizeAttenuation: false,
   transparent: true, opacity: 0, fog: false,
 });
-{
+const skyStars = new THREE.BufferGeometry();
+starGroup.add(new THREE.Points(skyStars, starMat));
+scene.add(starGroup);
+function configureSurfaceSky() {
+  C_DAY.setHex(world.planet.type === 'ice' ? 0xaacbea : 0x87ceeb);
+  if (system) {
+    C_DAY.multiply(new THREE.Color(system.star.color).lerp(new THREE.Color(0xffffff), 0.72));
+    const radius = Math.sqrt(system.star.luminosity) * (5772 / system.star.temperature) ** 2;
+    sun.scale.setScalar(THREE.MathUtils.clamp(radius / body.orbitAU, 0.4, 2.6));
+  } else {
+    sun.scale.setScalar(1);
+  }
+  sun.material.color.set(system?.star.color ?? 0xfff3b0);
   const pts = [];
+  const skySeed = system ? hash2(Math.round(system.x * 100), Math.round(system.y * 100), galaxy.seed) * 2 ** 32 : seed;
   for (let i = 0; i < 400; i++) {
-    const u = Math.random() * 2 - 1;
-    const a = Math.random() * Math.PI * 2;
+    const u = hash2(i, 0, skySeed) * 2 - 1;
+    const a = hash2(i, 1, skySeed) * Math.PI * 2;
     const r = Math.sqrt(1 - u * u);
     pts.push(r * Math.cos(a) * 370, u * 370, r * Math.sin(a) * 370);
   }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
-  starGroup.add(new THREE.Points(geo, starMat));
-  scene.add(starGroup);
+  skyStars.dispose();
+  skyStars.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
 }
+configureSurfaceSky();
 
 const sstep = (x) => { x = Math.min(1, Math.max(0, x)); return x * x * (3 - 2 * x); };
 
 let worldLight = 1; // 当前世界亮度（生物着色用）
 
-function updateDayNight(dt) {
-  timeOfDay = (timeOfDay + dt / DAY_LENGTH) % 1;
-  const theta = timeOfDay * Math.PI * 2;
-  const elev = Math.sin(theta);                  // 太阳高度（-1..1）
+const localSun = new THREE.Vector3();
+const skyBasis = new THREE.Matrix4(), spin = new THREE.Quaternion();
+
+function advanceClock(dt) {
+  simulationSeconds += dt;
+  if (!body) timeOfDay = (timeOfDay + dt / ARCHIVE_DAY_SECONDS) % 1;
+}
+
+function setLocalTime(fraction) {
+  if (flight || !Number.isFinite(fraction)) return;
+  if (body) {
+    const longitude = world.surfacePoint(player.pos.x, player.pos.z).x;
+    simulationSeconds = secondsForSolarTime(system, body, simulationSeconds, longitude, fraction);
+  } else {
+    timeOfDay = ((fraction % 1) + 1) % 1;
+  }
+  updateDayNight();
+}
+
+function updateDayNight() {
+  if (body) {
+    const { x, z } = player.pos;
+    timeOfDay = solarTimeOfDay(system, body, simulationSeconds, world.surfacePoint(x, z).x);
+    localSun.copy(surfaceSunDirection(system, body, simulationSeconds, x, z));
+    // 天空中的远星固定在惯性系，观测者的本地坐标随自转和所处经纬度改变。
+    const frame = surfaceFrame(x, z, body.sizeBlocks);
+    skyBasis.makeBasis(frame.east, frame.normal, frame.south);
+    spin.copy(bodyOrientation(system, body, simulationSeconds));
+    starGroup.quaternion.setFromRotationMatrix(skyBasis).premultiply(spin).invert();
+  } else {
+    // 历史独立地表沿用各自存档中的昼夜时刻。
+    const theta = timeOfDay * Math.PI * 2;
+    localSun.set(Math.cos(theta), Math.sin(theta), 0);
+    starGroup.rotation.set(0, 0, theta);
+  }
+  const elev = localSun.y;
   const dayF = sstep((elev + 0.14) / 0.28);      // 白天渐变系数
   const light = 0.22 + 0.78 * dayF;             // 世界亮度（夜晚仍有月光）
   worldLight = light;
@@ -192,14 +283,12 @@ function updateDayNight(dt) {
   clouds.setLight(light);
   if (!underwaterFlag()) scene.fog.color.copy(skyColor);
 
-  const cx = Math.cos(theta), sy = Math.sin(theta);
   const cp = camera.position;
-  sun.position.set(cp.x + cx * SUN_DIST, cp.y + sy * SUN_DIST, cp.z);
+  sun.position.copy(cp).addScaledVector(localSun, SUN_DIST);
   sun.lookAt(cp);
-  moon.position.set(cp.x - cx * SUN_DIST, cp.y - sy * SUN_DIST, cp.z);
+  moon.position.copy(cp).addScaledVector(localSun, -SUN_DIST);
   moon.lookAt(cp);
   starGroup.position.copy(cp);
-  starGroup.rotation.z = theta;
   starMat.opacity = sstep((-elev + 0.02) / 0.2) * 0.9;
 }
 
@@ -211,32 +300,37 @@ crackMesh.visible = false;
 scene.add(crackMesh);
 
 // ---------- 掉落物 / 物品栏 ----------
-const drops = new Drops(scene, world);
+const drops = new Drops(surfaceEntities, world);
 const inventory = new Inventory(36);
-const boats = new Boats(scene, world, (id, x, y, z, n) => drops.spawn(id, x, y, z, n));
-if (save && save.boats) boats.load(save.boats);
-// 读档：恢复物品栏
-if (save && Array.isArray(save.inventory)) {
-  for (let i = 0; i < inventory.slots.length && i < save.inventory.length; i++) {
-    const s = save.inventory[i];
-    if (!s || !Number.isFinite(s.id) || !(s.count > 0)) continue;
-    const stack = itemStack(s.id, s.count, s.dur);
-    if (stack.dur !== undefined && stack.dur <= 0) continue;
-    inventory.slots[i] = stack;
+const boats = new Boats(surfaceEntities, world, (id, x, y, z, n) => drops.spawn(id, x, y, z, n));
+if (!session.flightState && save?.boats) boats.load(save.boats);
+function restoreInventory(snapshot) {
+  inventory.slots.fill(null);
+  inventory.armor.fill(null);
+  // 读档：恢复物品栏
+  if (snapshot && Array.isArray(snapshot.inventory)) {
+    for (let i = 0; i < inventory.slots.length && i < snapshot.inventory.length; i++) {
+      const s = snapshot.inventory[i];
+      if (!s || !Number.isFinite(s.id) || !(s.count > 0)) continue;
+      const stack = itemStack(s.id, s.count, s.dur);
+      if (stack.dur !== undefined && stack.dur <= 0) continue;
+      inventory.slots[i] = stack;
+    }
   }
-  inventory.normalize(); // 旧存档中可能把工具堆在一起
-}
-// 读档：恢复盔甲槽
-if (save && Array.isArray(save.armor)) {
-  for (let i = 0; i < inventory.armor.length && i < save.armor.length; i++) {
-    const s = save.armor[i];
-    if (!s || !Number.isFinite(s.id) || !(s.count > 0)) continue;
-    if (!ITEMS[s.id] || !ITEMS[s.id].armor) continue;
-    const stack = itemStack(s.id, 1, s.dur);
-    if (stack.dur !== undefined && stack.dur <= 0) continue;
-    inventory.armor[i] = stack;
+  // 读档：恢复盔甲槽
+  if (snapshot && Array.isArray(snapshot.armor)) {
+    for (let i = 0; i < inventory.armor.length && i < snapshot.armor.length; i++) {
+      const s = snapshot.armor[i];
+      if (!s || !Number.isFinite(s.id) || !(s.count > 0)) continue;
+      if (!ITEMS[s.id] || !ITEMS[s.id].armor) continue;
+      const stack = itemStack(s.id, 1, s.dur);
+      if (stack.dur !== undefined && stack.dur <= 0) continue;
+      inventory.armor[i] = stack;
+    }
   }
+  inventory.normalize();
 }
+restoreInventory(save);
 const invUI = new InventoryUI(inventory, {
   getSelected: () => player.slotIndex,
   getGameMode: () => player.gamemode,
@@ -357,7 +451,7 @@ player.onRightClick = (t) => {
   if (world.getBlock(waterX, wy, waterZ) !== BLOCK.AIR) return false;
   const top = wy - 1;
   const surface = top + (waterHeightAt(world, waterX, top, waterZ) ?? 1);
-  boats.place(waterX + 0.5, surface, waterZ + 0.5, player.yaw);
+  if (!boats.place(waterX + 0.5, surface, waterZ + 0.5, player.yaw)) return false;
   if (player.gamemode !== 'creative') {
     held.count--;
     if (held.count <= 0) inventory.slots[player.slotIndex] = null;
@@ -441,10 +535,10 @@ player.onBreak = (x, y, z, id, harvest) => {
 };
 
 // ---------- 生物 ----------
-const mobs = new Mobs(scene, world);
+const mobs = new Mobs(surfaceEntities, world);
 mobs.onDrops = (id, count, x, y, z) => drops.spawn(id, x, y, z, count);
 player.mobs = mobs;
-if (settings.mobSpawn) mobs.initialSpawn(player);
+if (settings.mobSpawn && !session.flightState && !departingArchive) mobs.initialSpawn(player);
 
 // ---------- 沙子坠落 / 水流扩散（世界更新钩子） ----------
 /** 水冲走植物 / 火把时的掉落 */
@@ -468,9 +562,9 @@ function washAwayLoot(x, y, z, id) {
   if (dropId) drops.spawn(dropId, x + 0.5, y + 0.3, z + 0.5, rollDropCount(def));
 }
 
-const water = new WaterSim(world, { onWash: washAwayLoot });
+let water = new WaterSim(world, { onWash: washAwayLoot });
 
-world.onSetBlock = (x, y, z, id, old) => {
+function onSurfaceBlockChange(x, y, z, id, old) {
   // 水流等级/扩散（含冲走植物、瀑布、无限水源）
   water.onBlockChange(x, y, z, id, old);
   if (id === BLOCK.AIR) {
@@ -498,7 +592,8 @@ world.onSetBlock = (x, y, z, id, old) => {
     }
   }
   // 作物/树苗的生长由随机刻驱动，不再按放置时间排队
-};
+}
+world.onSetBlock = onSurfaceBlockChange;
 
 function processWaterQueue(now) {
   water.process(now);
@@ -518,14 +613,14 @@ let randomTickCount = 0; // 调试用：累计随机刻抽取次数
 
 /** 树叶是否仍通过其他树叶连接到原木（6 格内） */
 function leafConnectedToLog(x, y, z) {
-  const seen = new Set([x + ',' + y + ',' + z]);
+  const seen = new Set([world.blockKey(x, y, z)]);
   const queue = [[x, y, z, 0]];
   for (let head = 0; head < queue.length; head++) {
     const [cx, cy, cz, d] = queue[head];
     if (d >= LEAF_DECAY_DISTANCE) continue;
     for (const [dx, dy, dz] of NEIGHBORS) {
       const nx = cx + dx, ny = cy + dy, nz = cz + dz;
-      const k = nx + ',' + ny + ',' + nz;
+      const k = world.blockKey(nx, ny, nz);
       if (seen.has(k)) continue;
       seen.add(k);
       const nid = world.getBlock(nx, ny, nz);
@@ -542,7 +637,7 @@ function randomTick(x, y, z, id, force = false) {
   else if (id === BLOCK.SAPLING && (force || Math.random() < 0.5)) growTree(x, y, z);
   else if (id === BLOCK.LEAVES) {
     // 原版：树叶随机刻时若 6 格内没有原木（可穿过树叶）就凋零
-    if (world.persistentLeaves.has(x + ',' + y + ',' + z)) return;
+    if (world.persistentLeaves.has(world.blockKey(x, y, z))) return;
     if (leafConnectedToLog(x, y, z)) return;
     world.setBlock(x, y, z, BLOCK.AIR);
     if (Math.random() < SAPLING_DROP_CHANCE) {
@@ -624,7 +719,7 @@ function growTree(x, y, z) {
 
   // 空间校验：除树苗自身外必须全是空气；已有树叶也算障碍，避免两棵树互相嵌套
   for (const [wx, wy, wz] of cells) {
-    if (wy < 0 || wy >= 64) return false;
+    if (wy < 0 || wy >= HEIGHT || !world.contains(wx, wz)) return false;
     const cur = world.getBlock(wx, wy, wz);
     const self = wx === x && wy === y && wz === z;
     if (cur !== BLOCK.AIR && !(self && cur === BLOCK.SAPLING)) return false;
@@ -694,40 +789,96 @@ function inventorySnapshot() {
   return snap;
 }
 
-function saveGame() {
-  writeSave({
-    v: 1,
-    seed,
+let departing = false;
+let pendingArchiveSave = null;
+function flushHistoricalSurface() {
+  if (!pendingArchiveSave) return true;
+  if (!writeSave(pendingArchiveSave.config, pendingArchiveSave.snapshot)) return false;
+  pendingArchiveSave = null;
+  return true;
+}
+function surfacePose() {
+  const { x, y, z } = player.pos;
+  const roll = player.camera.rotation.z;
+  return {
+    x, y, z, yaw: player.yaw, pitch: player.pitch,
+    ...(Math.abs(roll) > 1e-6 ? { roll } : {}),
+    ...(player.fly && (!player.isSpectator || y >= PREPARE_HEIGHT) ? { flying: true } : {}),
+    ...(player.autoLand ? { autoLand: true } : {}),
+  };
+}
+function takeoffPose() {
+  const pose = surfacePose();
+  // 回看出发地时从大气层内继续飞行。
+  return pose.y < HANDOFF_ALTITUDE ? pose : { ...pose, y: HANDOFF_ALTITUDE - 1, flying: true };
+}
+function surfaceData() {
+  return {
     time: timeOfDay,
-    player: {
-      x: player.pos.x, y: player.pos.y, z: player.pos.z,
-      yaw: player.yaw, pitch: player.pitch, hp: player.hp, air: player.air,
-      gamemode: player.gamemode,
-    },
-    inventory: inventorySnapshot(),
-    armor: inventory.armor.map(s => s ? itemStack(s.id, 1, s.dur) : null),
-    settings,
     edits: world.serializeEdits(),
     meta: world.serializeMeta(),
     containers: world.serializeContainers(),
     signs: world.serializeSigns(),
-    boats: boats.serialize(),
+    boats: boats.serialize().concat(pendingBoats),
     persistentLeaves: world.serializePersistentLeaves(),
-  });
+  };
+}
+function gameSnapshot() {
+  const terrain = frozenSurface ?? (arrivingTerrain?.restore ? arrivingTerrain.saved : null) ?? surfaceData();
+  return {
+    ...terrain, seed, ...(body ? { simulationSeconds } : {}),
+    player: {
+      ...(departurePose ?? surfacePose()), hp: player.hp, air: player.air,
+      gamemode: player.gamemode, slotIndex: player.slotIndex,
+    },
+    inventory: inventorySnapshot(),
+    armor: inventory.armor.map(s => s ? itemStack(s.id, 1, s.dur) : null),
+    settings: { ...settings },
+  };
+}
+let flushPending = false;
+function stageVoyage(options) {
+  if (!voyage.stage(system, body, gameSnapshot(), { waypoint, ...options })) return false;
+  if (!flushPending) {
+    flushPending = true;
+    const flush = () => {
+      flushPending = false;
+      if (!flushHistoricalSurface()) showModeToast('历史地表的修改尚未保存');
+      if (!voyage.flush()) showModeToast(voyage.error);
+    };
+    if (window.requestIdleCallback) window.requestIdleCallback(flush, { timeout: 1200 });
+    else setTimeout(flush, 0);
+  }
+  return true;
+}
+function saveGame() {
+  if (departing) return false;
+  const historySaved = flushHistoricalSurface();
+  const snapshot = gameSnapshot();
+  const saved = body
+    ? voyage.save(system, body, snapshot, { flight: flight?.snapshot() ?? null, waypoint, foreground: !document.hidden })
+    : writeSave(archive.config, snapshot);
+  if (saved) syncAddress();
+  return saved && historySaved;
+}
+function syncAddress() {
+  const url = currentUrl();
+  if (url.href !== location.href) history.replaceState(null, '', url);
 }
 setInterval(saveGame, 30000); // 每30秒自动存档
 window.addEventListener('beforeunload', saveGame);          // 关闭/刷新前
 document.addEventListener('visibilitychange', () => {       // 切到后台时
+  last = performance.now();
   if (document.hidden) saveGame();
 });
 
 // ---------- HUD ----------
 const uiRoot = document.getElementById('ui');
+const spaceHud = new SpaceHUD(document.getElementById('spaceHud'));
 const info = document.getElementById('info');
 const blockName = document.getElementById('blockName');
 const hotbarEl = document.getElementById('hotbar');
 const overlay = document.getElementById('overlay');
-const startBtn = document.getElementById('startBtn');
 const lockHint = document.getElementById('lockHint');
 
 const EMPTY_PNG = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
@@ -780,10 +931,11 @@ function selectSlot(i) {
   slots.forEach((el, j) => el.classList.toggle('sel', j === player.slotIndex));
   updateHotbar();
 }
-updateHotbar();
-// 有存档时在开始界面提示
-if (save) {
-  overlay.querySelector('.sub').textContent = '存档已加载 · 继续你的世界';
+selectSlot(player.slotIndex);
+function updateStartLabel() {
+  overlay.querySelector('.sub').textContent = flight
+    ? `${locationName()} · 继续飞行`
+    : `${locationName()}${body ? ' · ' + body.config.label : ''}${restored ? ' · 存档已加载' : ''}`;
 }
 
 // ---------- 生命值 UI（像素红心） ----------
@@ -850,15 +1002,23 @@ function applyGameModeUI() {
   invUI.refresh();
   drawHearts();
   drawAir();
+  spaceHud.setMode(flightLabel());
+  updateFlightHint();
 }
 
 /** 切换模式并同步 HUD / 菜单 / 存档状态 */
 function setGameMode(mode, { toast = true } = {}) {
+  if (!isGameMode(mode)) return false;
+  // 刚从贴近地表的旧存档恢复时，让下一个有完整碰撞数据的物理帧接管。
+  if (!flight && arrivingTerrain?.restore && mode !== 'spectator') {
+    pendingMode = { mode, toast };
+    return true;
+  }
+  pendingMode = null;
   const prev = player.setGameMode(mode);
-  if (prev === false) return false;
   if (mode === 'spectator' && player.vehicle) boats.dismount(player);
   // 离开旁观模式时若卡在方块内部，向上找安全位置
-  if (prev === 'spectator' && mode !== 'spectator') player.ensureSafePosition();
+  if (!flight && prev === 'spectator' && mode !== 'spectator') player.ensureSafePosition();
   applyGameModeUI();
   refreshMenuUI();
   if (toast) showModeToast(`游戏模式：${GAME_MODE_NAMES[mode]}`);
@@ -883,6 +1043,7 @@ player.onDamaged = hurtFlash;
 const deathEl = document.getElementById('deathMsg');
 player.onDeath = () => {
   if (player.vehicle) boats.dismount(player);
+  if (player.inShuttle) player.exitShuttle();
   for (const s of inventory.slots) {
     if (s) drops.spawn(s.id, player.pos.x, player.pos.y + 1, player.pos.z, s.count);
   }
@@ -974,8 +1135,9 @@ function openContainer(t) {
   let title = BLOCKS[t.id].name;
   if (pair) {
     const partner = world.getContainer(pair.x, pair.y, pair.z, true);
-    // 按世界坐标从左到右排列，保证从任意一侧打开时 54 格顺序一致
-    const selfIsLow = pair.dx > 0 || pair.dz > 0;
+    // 两半的存储顺序只取决于地表地址，从不同经度图幅打开也相同。
+    const self = world.blockPoint(t.x, t.z), other = world.blockPoint(pair.x, pair.z);
+    const selfIsLow = self.x < other.x || (self.x === other.x && self.z < other.z);
     arrs = selfIsLow ? [arr, partner] : [partner, arr];
     title = '大箱子';
   }
@@ -1005,9 +1167,10 @@ const signScreen = document.getElementById('signScreen');
 const signInputs = [0, 1, 2, 3].map(i => document.getElementById('signL' + i));
 let signTarget = null;
 const signMeshes = new Map(); // "x,y,z" -> { group, material, geometry }
+let signViewCX, signViewCZ, signViewRadius;
 const signGroup = new THREE.Group();
 signGroup.renderOrder = 2;
-scene.add(signGroup);
+surfaceEntities.add(signGroup);
 
 /** 把四行文字画到画布，生成告示牌贴图 */
 function makeSignTexture(text) {
@@ -1039,7 +1202,7 @@ function makeSignTexture(text) {
 }
 
 function removeSignMesh(x, y, z) {
-  const k = x + ',' + y + ',' + z;
+  const k = world.blockKey(x, y, z);
   const e = signMeshes.get(k);
   if (!e) return;
   signGroup.remove(e.group);
@@ -1066,10 +1229,34 @@ function refreshSignMesh(x, y, z) {
   const back = new THREE.Mesh(geo, mat);
   back.position.set(0, 0, 0.07);
   g.add(front, back);
-  g.position.set(x + 0.5, y + 0.6875, z + 0.5);
-  g.rotation.y = -(world.getMeta(x, y, z) & 3) * Math.PI / 2;
+  const cell = world.blockPoint(x, z);
+  const sign = {
+    group: g, material: mat, geometry: geo,
+    x: cell.x + 0.5, z: cell.z + 0.5,
+    rotation: -(world.getMeta(cell.x, y, cell.z) & 3) * Math.PI / 2,
+  };
+  g.position.y = y + 0.6875;
+  positionSign(sign);
   signGroup.add(g);
-  signMeshes.set(x + ',' + y + ',' + z, { group: g, material: mat, geometry: geo });
+  signMeshes.set(world.blockKey(x, y, z), sign);
+}
+
+function positionSign(sign) {
+  const image = world.nearestSurfacePoint(sign.x, sign.z, player.pos.x, player.pos.z);
+  sign.group.position.x = image.x;
+  sign.group.position.z = image.z;
+  // 使文字朝向对应的牌面，镜像图幅中仍可从正面阅读。
+  sign.group.rotation.y = image.flipZ ? Math.PI - sign.rotation : sign.rotation;
+  sign.group.visible = Math.max(Math.abs(image.x - player.pos.x), Math.abs(image.z - player.pos.z)) < (world.renderDist + 2) * CHUNK;
+}
+
+function updateSignPositions() {
+  const cx = Math.floor(player.pos.x / CHUNK), cz = Math.floor(player.pos.z / CHUNK);
+  if (cx === signViewCX && cz === signViewCZ && world.renderDist === signViewRadius) return;
+  signViewCX = cx;
+  signViewCZ = cz;
+  signViewRadius = world.renderDist;
+  for (const sign of signMeshes.values()) positionSign(sign);
 }
 
 function openSign(t) {
@@ -1116,10 +1303,12 @@ for (const inp of signInputs) {
 document.getElementById('signDone').addEventListener('click', () => closeSign(true));
 document.getElementById('signCancel').addEventListener('click', () => closeSign(false));
 
-overlay.addEventListener('click', () => canvas.requestPointerLock());
+overlay.addEventListener('click', () => canvas.requestPointerLock()?.catch(() => {}));
 document.addEventListener('pointerlockchange', () => {
   if (document.pointerLockElement === canvas) {
+    if (gameState === 'starmap') { document.exitPointerLock(); return; }
     everLocked = true;
+    fallback = false;
     enterGame();
   } else if (gameState === 'playing') {
     openMenu(); // Esc 退出锁定 = 打开设置菜单
@@ -1127,6 +1316,7 @@ document.addEventListener('pointerlockchange', () => {
 });
 // 指针锁定被拒绝（嵌入式浏览器/受限环境）→ 降级为自由光标模式
 document.addEventListener('pointerlockerror', () => {
+  if (gameState === 'starmap') return;
   if (!everLocked) {
     fallback = true;
     lockHint.textContent = '';
@@ -1152,11 +1342,92 @@ const btnMobSpawn = $id('btnMobSpawn');
 const btnSaveGame = $id('btnSave');
 const btnFull = $id('btnFull');
 const btnNewWorld = $id('btnNewWorld');
+const planetSelect = $id('planetSelect');
+const btnVisitPlanet = $id('btnVisitPlanet');
 const menuInfo = $id('menuInfo');
 const btnModeSurvival = $id('btnModeSurvival');
 const btnModeCreative = $id('btnModeCreative');
 const btnModeSpectator = $id('btnModeSpectator');
 const modeVal = $id('modeVal');
+
+let starMapReturn = 'menu';
+const starMap = new StarMap($id('starMapScreen'), {
+  getSimulationTime: () => simulationSeconds,
+  onClose: closeStarMap,
+  onWaypoint: (targetSystem, targetBody) => {
+    waypoint = targetSystem ? { systemId: targetSystem.id, planetId: targetBody?.id ?? null } : null;
+    if (flight) flight.setTarget(targetSystem, targetBody, { aim: true });
+    else if (surfaceOrbit) markFlightTarget(surfaceOrbit);
+    updateFlightHint();
+    const saved = saveGame();
+    const message = targetSystem ? `航点 · ${targetBody?.name ?? targetSystem.name}` : '航点已清除';
+    showModeToast(saved ? message : `${message} · 当前进度未保存`);
+    return true;
+  },
+  onTravel: (nextSystem, nextBody) => {
+    const nextWaypoint = waypoint?.systemId === nextSystem.id && waypoint.planetId === nextBody.id ? null : waypoint;
+    if (archive && !saveGame()) return '无法保存历史地表，请重试';
+    // 历史地表上看过的星图也使用当前时刻，进入星区时带上星区自己的旅行者。
+    const origin = orbitalAddress();
+    const snapshot = body ? gameSnapshot() : { ...origin.save, simulationSeconds };
+    const saved = voyage.save(origin.system, origin.body, snapshot, { nextSystem, nextBody, waypoint: nextWaypoint });
+    if (!saved) return voyage.error || '无法保存出发地，请检查浏览器存储后重试';
+    // 此次提交已经记录目的地。离页自动保存不能把位置写回出发地。
+    departing = true;
+    const url = surfaceUrl(location.href, galaxy, nextSystem, nextBody);
+    url.searchParams.set('arrive', '1');
+    location.replace(url);
+    return true;
+  },
+});
+
+function openStarMap() {
+  if (!['menu', 'playing', 'paused'].includes(gameState)) return;
+  starMapReturn = gameState;
+  gameState = 'starmap';
+  player.enabled = false;
+  player.clearInput();
+  if (document.pointerLockElement) document.exitPointerLock();
+  starMap.open({
+    galaxy, waypoint, canSetWaypoint: !!body,
+    currentSystemId: flight ? flight.currentSystem?.id : system?.id,
+    currentPlanetId: flight ? null : body?.id,
+    currentLocationLabel: locationName(),
+    position: flight?.mapPosition,
+  });
+}
+
+function closeStarMap() {
+  if (gameState !== 'starmap' || starMap.isTravelling) return;
+  starMap.close();
+  gameState = starMapReturn;
+  if (starMapReturn === 'playing') closeMenu();
+}
+
+$id('btnStarMap').addEventListener('click', openStarMap);
+$id('startStarMap').addEventListener('click', (event) => {
+  event.stopPropagation();
+  openStarMap();
+});
+
+if (archives.length) {
+  $id('archiveRow').classList.remove('hidden');
+  for (const old of archives) planetSelect.add(new Option(old.label, old.typeKey));
+  if (archive) planetSelect.value = archive.typeKey;
+  const updateArchiveButton = () => {
+    btnVisitPlanet.disabled = planetSelect.value === archive?.typeKey;
+    btnVisitPlanet.textContent = '进入';
+  };
+  planetSelect.addEventListener('change', updateArchiveButton);
+  updateArchiveButton();
+  btnVisitPlanet.addEventListener('click', () => {
+    const selected = archives.find(old => old.typeKey === planetSelect.value);
+    if (!selected) return;
+    if (!saveGame()) { btnVisitPlanet.textContent = '保存失败，重试'; return; }
+    departing = true;
+    location.replace(archiveUrl(location.href, selected));
+  });
+}
 
 function refreshMenuUI() {
   btnMapToggle.textContent = settings.minimap ? '开' : '关';
@@ -1173,11 +1444,14 @@ function refreshMenuUI() {
   brightVal.textContent = Math.round(settings.brightness * 100);
   btnMobSpawn.textContent = settings.mobSpawn ? '开' : '关';
   if (modeVal) modeVal.textContent = GAME_MODE_NAMES[player.gamemode];
+  btnNewWorld.disabled = !!flight;
+  btnMapToggle.disabled = !!flight;
   btnModeSurvival.classList.toggle('active', player.gamemode === 'survival');
   btnModeCreative.classList.toggle('active', player.gamemode === 'creative');
   btnModeSpectator.classList.toggle('active', player.gamemode === 'spectator');
-  menuInfo.textContent =
-    `种子 ${seed} · 模式 ${GAME_MODE_NAMES[player.gamemode]} · 坐标 ${player.pos.x.toFixed(0)}, ${player.pos.y.toFixed(0)}, ${player.pos.z.toFixed(0)}`;
+  const p = player.pos;
+  const region = flight ? flightLabel() : world.regionAt(Math.floor(p.x), Math.floor(p.z));
+  menuInfo.textContent = `${locationName()} · ${region} · ${body ? '星区种子 ' + galaxy.seed : '地形种子 ' + seed}`;
 }
 
 btnResume.addEventListener('click', closeMenu);
@@ -1229,8 +1503,7 @@ brightRange.addEventListener('input', () => {
   brightVal.textContent = brightRange.value;
 });
 btnSaveGame.addEventListener('click', () => {
-  saveGame();
-  btnSaveGame.textContent = '已保存 ✓';
+  btnSaveGame.textContent = saveGame() ? '已保存 ✓' : '保存失败';
   setTimeout(() => { btnSaveGame.textContent = '立即保存'; }, 1200);
 });
 btnFull.addEventListener('click', () => {
@@ -1241,12 +1514,15 @@ let newWorldArmed = false;
 btnNewWorld.addEventListener('click', () => {
   if (!newWorldArmed) {
     newWorldArmed = true;
-    btnNewWorld.textContent = '再点一次确认清除！';
-    setTimeout(() => { newWorldArmed = false; btnNewWorld.textContent = '清除存档，开新世界'; }, 3000);
+    btnNewWorld.textContent = '再点一次清除本星球的地表改动';
+    setTimeout(() => { newWorldArmed = false; btnNewWorld.textContent = '重置当前地表'; }, 3000);
     return;
   }
-  clearSave();
-  location.href = location.pathname + '?new=1';
+  if (!saveGame()) { btnNewWorld.textContent = '保存失败，重试'; return; }
+  departing = true;
+  const url = currentUrl();
+  url.searchParams.set('new', '1');
+  location.replace(url);
 });
 
 // ---------- 应用设置 ----------
@@ -1258,6 +1534,10 @@ function applySettings() {
   mobs.spawning = settings.mobSpawn;
   if (!settings.mobSpawn) mobs.clear(); // 关闭生成时立即清除现有生物
   world.setSmoothLighting(settings.smoothLighting);
+  if (incoming) {
+    incoming.world.renderDist = settings.renderDist;
+    incoming.world.setSmoothLighting(settings.smoothLighting);
+  }
   lightUniforms.uBrightness.value = settings.brightness;
   recomputeFog();
   document.getElementById('mapWrap').classList.toggle('hidden', !settings.minimap);
@@ -1287,7 +1567,8 @@ const MAP_COLORS = [];
   C(BLOCK.FURNACE, 105, 105, 105); C(BLOCK.LAMP_OFF, 122, 52, 46);
   C(BLOCK.LAMP_ON, 250, 170, 70); C(BLOCK.CROP1, 70, 120, 40);
   C(BLOCK.CROP2, 90, 140, 50); C(BLOCK.CROP3, 200, 170, 70);
-  C(BLOCK.SNOW, 235, 238, 246); C(BLOCK.CACTUS, 70, 130, 50);
+  C(BLOCK.SNOW, 235, 238, 246); C(BLOCK.ICE, 132, 190, 227);
+  C(BLOCK.CACTUS, 70, 130, 50);
   C(BLOCK.CRAFTING_TABLE, 166, 130, 76); C(BLOCK.FARMLAND, 110, 72, 44);
   C(BLOCK.SAPLING, 58, 132, 40); C(BLOCK.TALL_GRASS, 88, 158, 54);
   C(BLOCK.FLOWER_YELLOW, 232, 200, 70); C(BLOCK.FLOWER_RED, 206, 70, 70);
@@ -1295,6 +1576,7 @@ const MAP_COLORS = [];
 }
 
 let mapTimer = 0, mapLastX = 1e9, mapLastZ = 1e9;
+let mapLatitudeSign = 1;
 
 // 生物小地图颜色
 const MAP_MOB_COLORS = { pig: '#f0a5a2', sheep: '#f0f0f0', cow: '#8a6a4a', zombie: '#e03c3c' };
@@ -1304,20 +1586,21 @@ function renderMiniMap() {
   const scale = settings.mapZoom;
   const half = MAP_PX / 2;
   const px = Math.floor(player.pos.x), pz = Math.floor(player.pos.z);
+  mapLatitudeSign = world.surfacePoint(player.pos.x, player.pos.z).flipZ ? -1 : 1;
   const img = mctx.createImageData(MAP_PX, MAP_PX);
   const d = img.data;
   let lastKey = '', lastC = null;
   for (let j = 0; j < MAP_PX; j++) {
     for (let i = 0; i < MAP_PX; i++) {
       const wx = px + (i - half) * scale;
-      const wz = pz + (j - half) * scale;
-      const ck = (wx >> 4) + '|' + (wz >> 4);
+      const wz = pz + (j - half) * scale * mapLatitudeSign;
+      const ck = world.key(Math.floor(wx / CHUNK), Math.floor(wz / CHUNK));
       if (ck !== lastKey) { lastKey = ck; lastC = world.chunks.get(ck); }
       let col = null, sy = 0;
       if (lastC) {
-        const lx = wx & 15, lz = wz & 15;
-        for (let y = 60; y >= 1; y--) { // 最高树冠约 y60
-          const id = lastC.data[(y * 16 + lz) * 16 + lx];
+        const column = world.blockIndex(wx, 0, wz);
+        for (let y = HEIGHT - 1; y >= 0; y--) {
+          const id = lastC.data[y * CHUNK * CHUNK + column];
           if (id !== 0) { col = MAP_COLORS[id]; sy = y; break; }
         }
       }
@@ -1346,8 +1629,9 @@ function drawMapComposite() {
     // 掉落物：黄色小点
     vctx.fillStyle = '#ffe94a';
     for (const d of drops.items) {
-      const dx = (d.mesh.position.x - px) / scale + half;
-      const dz = (d.mesh.position.z - pz) / scale + half;
+      const image = world.nearestSurfacePoint(d.mesh.position.x, d.mesh.position.z, px, pz);
+      const dx = (image.x - px) / scale + half;
+      const dz = (image.z - pz) * mapLatitudeSign / scale + half;
       if (dx >= 1 && dx < MAP_PX - 1 && dz >= 1 && dz < MAP_PX - 1) {
         vctx.fillRect(dx - 1, dz - 1, 2, 2);
       }
@@ -1355,16 +1639,18 @@ function drawMapComposite() {
     // 下落中的方块：灰点
     vctx.fillStyle = '#c8c8c8';
     for (const f of drops.falling) {
-      const dx = (f.mesh.position.x - px) / scale + half;
-      const dz = (f.mesh.position.z - pz) / scale + half;
+      const image = world.nearestSurfacePoint(f.mesh.position.x, f.mesh.position.z, px, pz);
+      const dx = (image.x - px) / scale + half;
+      const dz = (image.z - pz) * mapLatitudeSign / scale + half;
       if (dx >= 1 && dx < MAP_PX - 1 && dz >= 1 && dz < MAP_PX - 1) {
         vctx.fillRect(dx - 1, dz - 1, 2, 2);
       }
     }
     // 生物：按类型着色（僵尸更大更显眼）
     for (const m of mobs.list) {
-      const dx = (m.pos.x - px) / scale + half;
-      const dz = (m.pos.z - pz) / scale + half;
+      const image = world.nearestSurfacePoint(m.pos.x, m.pos.z, px, pz);
+      const dx = (image.x - px) / scale + half;
+      const dz = (image.z - pz) * mapLatitudeSign / scale + half;
       if (dx < 2 || dx > MAP_PX - 2 || dz < 2 || dz > MAP_PX - 2) continue;
       if (m.typeName === 'zombie') {
         vctx.fillStyle = 'rgba(0,0,0,0.55)';
@@ -1378,7 +1664,7 @@ function drawMapComposite() {
     }
   }
 
-  const th = Math.atan2(-Math.sin(player.yaw), Math.cos(player.yaw));
+  const th = Math.atan2(-Math.sin(player.yaw), mapLatitudeSign * Math.cos(player.yaw));
   vctx.save();
   vctx.translate(MAP_PX / 2, MAP_PX / 2);
   vctx.rotate(th);
@@ -1401,12 +1687,38 @@ function drawMapComposite() {
 
 // 读档恢复设置 → 应用
 applySettings();
+updateDayNight();
+if (session.flightState) {
+  resumeFlight(session.flightState);
+} else if (departingArchive) {
+  player.pos.y = Math.max(player.pos.y, HANDOFF_ALTITUDE);
+  player.syncCamera();
+  alignOrbitView();
+  leaveAtmosphere();
+}
 refreshMenuUI(); // 同步按钮初始文字
 applyGameModeUI(); // 同步当前模式的 HUD（创造隐藏生命/氧气，旁观隐藏快捷栏）
-renderMiniMap();
+updateStartLabel();
+if (!flight) renderMiniMap();
+
+if (arriving || departingArchive) {
+  enterGame();
+  showModeToast(departingArchive ? '已进入星区 · 点击锁定视角' : `已着陆 · ${body.name} · 点击锁定视角`);
+  // 页面切换后浏览器会释放指针锁。着陆即可移动，再次点击地表可锁定视角。
+  canvas.addEventListener('click', () => {
+    if (gameState === 'playing' && !document.pointerLockElement) canvas.requestPointerLock()?.catch(() => {});
+  }, { once: true });
+}
 
 // ---------- 输入 ----------
 window.addEventListener('keydown', (e) => {
+  if (gameState === 'starmap') {
+    if (e.code === 'Escape' || e.code === 'KeyG') {
+      e.preventDefault();
+      if (!e.repeat) closeStarMap();
+    }
+    return;
+  }
   // 输入框内打字时不触发游戏快捷键；物品库搜索框自己处理 Esc/Enter
   const tag = e.target && e.target.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA' || (e.target && e.target.isContentEditable)) {
@@ -1416,10 +1728,20 @@ window.addEventListener('keydown', (e) => {
     if (e.code === 'Escape') closeSign(false);
     return;
   }
+  if (e.code === 'KeyG' && !e.repeat) {
+    openStarMap();
+    return;
+  }
   if (e.code === 'KeyE') {
     if (gameState === 'playing' && player.gamemode !== 'spectator') { openInventory(); return; }
     if (gameState === 'inventory') { closeInventory(); return; }
     if (gameState === 'container') { closeContainer(); return; }
+  }
+  if (e.code === 'KeyF' && !e.repeat && gameState === 'playing' && player.gamemode === 'survival'
+    && !flight && orbitalAddress()) {
+    if (player.vehicle) boats.dismount(player);
+    player.toggleShuttle();
+    return;
   }
   if (e.code === 'F4' && gameState === 'playing') {
     // 原版 F3+F4 模式切换的简化：F4 循环 生存 → 创造 → 旁观
@@ -1435,13 +1757,13 @@ window.addEventListener('keydown', (e) => {
     else if (gameState === 'playing' && !document.pointerLockElement) openMenu();
     // 指针锁定中的 Esc 由浏览器消费：退出锁定后经 pointerlockchange 打开菜单
   }
-  if (e.code === 'KeyM' && gameState !== 'menu') {
+  if (e.code === 'KeyM' && gameState !== 'menu' && !flight) {
     // 小地图开关
     settings.minimap = !settings.minimap;
     applySettings();
     refreshMenuUI();
   }
-  if (e.code === 'KeyN') timeOfDay = (timeOfDay + 0.5) % 1; // 快速切换昼夜
+  if (!flight && e.code === 'KeyN' && !e.repeat) setLocalTime(timeOfDay + 0.5);
   if (e.code.startsWith('Digit')) {
     const n = +e.code.slice(5);
     if (n >= 1 && n <= 9) selectSlot(n - 1);
@@ -1464,27 +1786,337 @@ window.addEventListener('resize', () => {
 let last = performance.now();
 let frames = 0, fpsTime = last, fps = 0;
 
+function flightLabel() {
+  if (player.isSpectator) return '旁观飞行';
+  return player.isCreative ? '创造飞行' : '生存 · 起降舱';
+}
+
+function updateFlightHint() {
+  let hint = '';
+  if (!flight && orbitalAddress()) {
+    if (player.isSpectator) hint = '旁观 · 长按空格或仰头向前飞，穿出大气层';
+    else if (player.isCreative) hint = player.fly ? '创造飞行 · 空格升空 · Shift 下降' : '创造 · F 或双击空格开启飞行';
+    else if (player.inShuttle) hint = player.autoLand
+      ? '起降舱 · 正在下降 · F 或空格取消'
+      : '起降舱 · 空格升空 · Shift 下降 · F 自动着陆';
+    else hint = '生存 · 按 F 登上起降舱，长按空格升空';
+  }
+  const hintWaypoint = hint && body ? waypoint : null;
+  if (lastFlightHint?.text === hint && lastFlightHint.waypoint === hintWaypoint) return;
+  lastFlightHint = { text: hint, waypoint: hintWaypoint };
+  if (hintWaypoint) {
+    const target = galaxy.getSystem(hintWaypoint.systemId);
+    const planet = target?.planets.find(p => p.id === hintWaypoint.planetId);
+    if (target) hint += ` · 航点 ${planet ? target.name + '/' + planet.name : target.name}`;
+  }
+  spaceHud.setLaunchHint(hint);
+}
+
+function orbitalAddress() {
+  return body ? { system, body } : session.archiveOrbit;
+}
+
+function alignOrbitView() {
+  const address = orbitalAddress();
+  if (!address) return;
+  if (!surfaceOrbit) {
+    if (archive) {
+      const size = address.body.sizeBlocks;
+      chartOffset.set(Math.round(player.pos.x / size) * size, Math.round(player.pos.z / size) * size);
+    } else {
+      chartOffset.set(0, 0);
+    }
+    surfaceOrbit = new SpaceFlight({ galaxy, ...address, player, surfaceMode: true, time: simulationSeconds });
+    if (waypoint) markFlightTarget(surfaceOrbit);
+  }
+  const observer = chartOffset.x || chartOffset.y ? {
+    pos: { x: player.pos.x - chartOffset.x, y: player.pos.y, z: player.pos.z - chartOffset.y },
+    yaw: player.yaw, pitch: player.pitch, camera,
+  } : player;
+  surfaceOrbit.followSurface(address.system, address.body, observer, simulationSeconds);
+  planetView.prepare(address.body, observer.pos.x, observer.pos.z);
+  planetView.warmResources(renderer, surfaceOrbit, camera, scene);
+  if (camera.position.y < 58) planetView.preview.warm(observer.pos.x, observer.pos.z, 1.2);
+}
+
+function markFlightTarget(orbit) {
+  const target = waypoint && galaxy.getSystem(waypoint.systemId);
+  orbit.setTarget(target, target?.planets.find(p => p.id === waypoint.planetId));
+}
+
+function resumeFlight(checkpoint) {
+  departurePose = takeoffPose();
+  frozenSurface = save ?? {};
+  player.setSpaceFlight(true);
+  flight = new SpaceFlight({ galaxy, system, body, player, checkpoint, time: simulationSeconds });
+  if (waypoint) markFlightTarget(flight);
+  hand.setVisible(false);
+  spaceHud.show();
+  spaceHud.update(flight.status());
+  updateFlightHint();
+}
+
+function leaveArchive() {
+  // 保留历史地表自己的角色与完整建筑。轨道视图已从这颗宿主行星的切平面绘制。
+  const snapshot = gameSnapshot();
+  pendingArchiveSave = { config: archive.config, snapshot };
+  const host = session.archiveOrbit;
+  const traveler = host.save;
+  archive = null;
+  system = host.system;
+  body = host.body;
+  seed = body.seed;
+  frozenSurface = traveler ?? {};
+  departurePose = traveler?.player ?? {};
+  restoreInventory(traveler);
+  Object.assign(settings, defaultSettings, traveler?.settings);
+  player.hp = traveler?.player?.hp ?? 20;
+  player.air = traveler?.player?.air ?? player.airMax;
+  selectSlot(traveler?.player?.slotIndex ?? 0);
+  planetSelect.dispatchEvent(new Event('change'));
+  applySettings();
+}
+
+function leaveAtmosphere() {
+  if (archive) leaveArchive();
+  // 保存的是出发地姿态；releaseSurface 只变换基底，镜头仍看向原来的方向。
+  departurePose ??= takeoffPose();
+  frozenSurface ??= surfaceData();
+  flight = surfaceOrbit;
+  surfaceOrbit = null;
+  flight.releaseSurface();
+  player.setSpaceFlight(true);
+  if (!waypoint && flight.target) waypoint = { systemId: flight.target.system.id, planetId: flight.target.body?.id ?? null };
+  const staged = stageVoyage({ flight: flight.snapshot() });
+  hand.setVisible(false);
+  spaceHud.show();
+  spaceHud.update(flight.status());
+  updateFlightHint();
+  updateStartLabel();
+  refreshMenuUI();
+  syncAddress();
+  if (!staged) showModeToast('本次进度未保存');
+}
+
+function sameSurface(nextSystem, nextBody) {
+  return residentSurface && system?.id === nextSystem.id && residentSurface.id === nextBody.id;
+}
+
+function retireWorld(old) {
+  old.scene.removeFromParent();
+  old.onSetBlock = null;
+  retiredSurfaces.push(old.disposeSteps());
+}
+
+function releaseRetiredSurfaces() {
+  if (!retiredSurfaces.length) return;
+  const end = performance.now() + 0.8;
+  do {
+    if (retiredSurfaces[0].next().done) retiredSurfaces.shift();
+  } while (retiredSurfaces.length && performance.now() < end);
+}
+
+function warmApproach(near) {
+  if (incoming && (!near || !incoming.matches(near.system, near.body))) {
+    incoming.discard(retireWorld);
+    incoming = null;
+  }
+  if (!near || near.y > APPROACH_ALTITUDE) return;
+  const x = near.entryX ?? near.x, z = near.entryZ ?? near.z;
+  planetView.prepare(near.body, x, z);
+  planetView.preview.warm(x, z, 1.2);
+  if (sameSurface(near.system, near.body)) {
+    if (arrivingTerrain) arrivingTerrain.step(x, z, true);
+    else terrainStream.step(x, z);
+    planetView.warmChunk(renderer, terrainStream.completedChunk, scene.fog);
+    return;
+  }
+  if (!incoming) {
+    const saved = voyage.surface(near.system, near.body);
+    incoming = new ArrivalTerrain(near.system, near.body, loadSurface(near.body, near.body.seed, null, false), saved);
+  }
+  incoming.step(x, z);
+  planetView.warmChunk(renderer, incoming.preloader.completedChunk, scene.fog);
+}
+
+function adoptIncoming() {
+  const next = incoming;
+  incoming = null;
+  terrainStream.cancel();
+  for (const key of signMeshes.keys()) removeSignMesh(...key.split(',').map(Number));
+  mobs.clear(); boats.clear(); drops.clear();
+  retireWorld(world);
+  arrivingTerrain = next;
+  system = next.system;
+  body = next.body;
+  seed = body.seed;
+  world = next.world;
+  terrainStream = next.preloader;
+  residentSurface = body;
+  chartOffset.set(0, 0);
+  scene.add(world.scene);
+  // 若从紧贴大气的存档恢复，可以先用远景和安全的临时重生点，脚下地形继续生成。
+  spawn = next.spawn ?? new THREE.Vector3(8.5, world.heightAt(8, 8) + 1.01, 8.5);
+  player.spawn.copy(spawn);
+  player.world = world;
+  mobs.world = world;
+  boats.world = world;
+  drops.world = world;
+  water = new WaterSim(world, { onWash: washAwayLoot });
+  world.onSetBlock = onSurfaceBlockChange;
+  pendingBoats = Array.isArray(next.saved?.boats) ? [...next.saved.boats] : [];
+  savedDetails = null;
+  landingFauna = settings.mobSpawn ? Math.round(8 * world.planet.faunaDensity) : 0;
+  randomTickAccum = randomTickCount = 0;
+  mapLastX = mapLastZ = Infinity;
+  clouds.reset(seed, world.surfaceSize);
+  configureSurfaceSky();
+}
+
+function enterAtmosphere(destination) {
+  const { system: nextSystem, body: nextBody, entry } = destination;
+  if (waypoint?.systemId === nextSystem.id && (!waypoint.planetId || waypoint.planetId === nextBody.id)) waypoint = null;
+  const staged = stageVoyage({ nextSystem, nextBody, entry: { ...entry, flying: true } });
+  if (!sameSurface(nextSystem, nextBody)) adoptIncoming();
+  surfaceOrbit = flight;  // 入轨与进大气共用同一套球体、纹理、太阳和星空
+  flight = null;
+  departurePose = frozenSurface = null;
+  player.setSpaceFlight(false);
+  player.pos.set(entry.x, entry.y, entry.z);
+  player.vel.set(0, 0, 0);
+  player.yaw = entry.yaw;
+  player.pitch = entry.pitch;
+  player.setSurfaceRoll(entry.roll ?? 0, entry.y);
+  player.syncCamera();
+  if (destination.remainingSeconds > 0) player.update(destination.remainingSeconds);
+  rebasePlayerChart();
+  updateDayNight();
+  surfaceOrbit.setTarget(null);
+  if (waypoint) markFlightTarget(surfaceOrbit);
+  updateFlightHint();
+  updateStartLabel();
+  refreshMenuUI();
+  syncAddress();
+  if (!staged) showModeToast('本次进度未保存');
+}
+
+function renderSurface() {
+  updateFlightHint();
+  if (!orbitalAddress() || (!player.fly && camera.position.y < 58 && fallbackTerrain === 0)) {
+    spaceHud.hide();
+    renderer.render(scene, camera);
+    hand.render();
+    return;
+  }
+  if (camera.position.y >= PREPARE_HEIGHT || fallbackTerrain > 0 || !surfaceOrbit || planetView.warmPhase <= 5) alignOrbitView();
+  const mix = smoothBand(camera.position.y, 130, 158);
+  spaceHud.blend(mix);
+  if (mix > 0) {
+    const status = surfaceOrbit.status();
+    const position = { x: camera.position.x - chartOffset.x, y: camera.position.y, z: camera.position.z - chartOffset.y };
+    const velocity = surfaceVelocityToOrbit(orbitalAddress().body, position, player.vel);
+    status.speed = gameState === 'playing' ? Math.hypot(velocity.x, velocity.y, velocity.z) : 0;
+    status.location = `${orbitalAddress().body.name} · 高层大气`;
+    spaceHud.update(status);
+  }
+  if (camera.position.y < 58 && fallbackTerrain === 0) {
+    renderer.render(scene, camera);
+  } else {
+    planetView.render(renderer, scene, camera, surfaceOrbit, world, {
+      sun, moon, stars: starMat, entities: surfaceEntities, skyColor, light: worldLight, chartOffset,
+      system: orbitalAddress().system, fallbackTerrain,
+    });
+  }
+  hand.render();
+}
+
+// 只平移完整经度圈/双纬度图幅，保持过极时的镜头方向和按键连续。
+function rebasePlayerChart() {
+  const size = world.surfaceSize;
+  if (size === null) return;
+  const p = player.pos;
+  const x = wrapSurfaceX(p.x, size), z = wrapSurfaceX(p.z, size * 2);
+  if (x === p.x && z === p.z) return;
+  if (player.mining) {
+    player.mining.x += x - p.x;
+    player.mining.z += z - p.z;
+  }
+  p.x = x;
+  p.z = z;
+  player.syncCamera();
+}
+
 function loop(now) {
   requestAnimationFrame(loop);
-  const dt = Math.min((now - last) / 1000, 0.1);
+  const dt = THREE.MathUtils.clamp((now - last) / 1000, 0, 0.1);
   last = now;
 
   const active = gameState === 'playing';
+  if (!document.hidden && (active || gameState === 'starmap')) advanceClock(dt);
+  releaseRetiredSurfaces();
+  if (flight) {
+    if (!active) player.clearInput();
+    const destination = flight.update(dt, active, simulationSeconds);
+    warmApproach(flight.nearSurface() ?? (destination && { ...destination.entry, system: destination.system, body: destination.body }));
+    if (destination) {
+      enterAtmosphere(destination);
+      renderSurface();
+    } else {
+      spaceHud.update(flight.status());
+      renderer.render(flight.scene, flight.camera);
+    }
+    return;
+  }
   if (active) {
-    player.update(dt);
+    // 接近方块高度前，等待落点附近的存档改动恢复完毕。
+    if (!arrivingTerrain?.restore || player.isSpectator || player.pos.y > HEIGHT + 8) player.update(dt);
+    else player.vel.set(0, 0, 0);
+    rebasePlayerChart();
+    if (!departing && player.fly && orbitalAddress() && player.pos.y >= HANDOFF_ALTITUDE
+      && (player.vel.y > 0 || player.pos.y > HANDOFF_ALTITUDE + 1)) {
+      alignOrbitView();
+      leaveAtmosphere();
+      renderer.render(flight.scene, flight.camera);
+      return;
+    }
   } else {
     player.clearInput();
   }
-  world.update(player.pos.x, player.pos.z);
-  updateDayNight(dt);
+  updateSignPositions();
+  if (arrivingTerrain) {
+    const progress = arrivingTerrain.step(player.pos.x, player.pos.z, true);
+    if (player.pos.y > 132) planetView.warmChunk(renderer, terrainStream.completedChunk, scene.fog);
+    if (!progress?.ready) fallbackTerrain = 1;
+    if (arrivingTerrain.spawn && arrivingTerrain.spawn !== spawn) {
+      spawn = arrivingTerrain.spawn;
+      player.spawn.copy(spawn);
+    }
+    if (!arrivingTerrain.restore && !savedDetails) restoreSurfaceAttachments();
+    if (!arrivingTerrain.restore && pendingMode) setGameMode(pendingMode.mode, { toast: pendingMode.toast });
+    if (progress?.complete) arrivingTerrain = null;
+  } else {
+    const streamTerrain = player.isSpectator || (player.fly && player.pos.y >= PREPARE_HEIGHT);
+    world.update(player.pos.x, player.pos.z, streamTerrain ? terrainStream : undefined);
+  }
+  if (fallbackTerrain && terrainStream.status().ready) fallbackTerrain = Math.max(0, fallbackTerrain - dt * 3);
+  updateDayNight();
   clouds.update(dt, player.pos.x, player.pos.z);
-  processWaterQueue(now);
-  processRandomTicks(dt);
-  updateUnderwaterFrame();
+  const groundActive = !arrivingTerrain?.restore && player.pos.y < 110;
+  if (groundActive) {
+    processWaterQueue(now);
+    processRandomTicks(dt);
+    updateUnderwaterFrame();
+    savedDetails?.step(player.pos.x, player.pos.z);
+    if (pendingBoats.length) boats.load([pendingBoats.pop()]);
+    if (active && landingFauna && settings.mobSpawn && terrainStream.status().ready) {
+      mobs.initialSpawn(player, 1);
+      landingFauna--;
+    }
+  }
   drawAir();
-  if (active) {
+  if (active && groundActive) {
     drops.update(dt, player, inventory);
-    boats.update(dt);
+    boats.update(dt, player.pos);
     mobs.update(dt, player, worldLight < 0.5, worldLight);
   }
 
@@ -1499,14 +2131,16 @@ function loop(now) {
     crackMesh.visible = false;
   }
 
-  const t = active && player.gamemode !== 'spectator' ? player.getTarget() : null;
+  const t = active ? player.getTarget() : null;
   highlight.visible = !!t;
   if (t) highlight.position.set(t.x + 0.5, t.y + 0.5, t.z + 0.5);
 
   // 小地图：地形层按需刷新，箭头层每帧合成
-  if (settings.minimap) {
+  if (settings.minimap && player.pos.y < 154) {
     mapTimer += dt;
-    if (mapTimer > 2.5 || Math.hypot(player.pos.x - mapLastX, player.pos.z - mapLastZ) > 4) {
+    const flipZ = world.surfacePoint(player.pos.x, player.pos.z).flipZ;
+    if (mapTimer > 2.5 || flipZ !== (mapLatitudeSign < 0)
+      || Math.hypot(player.pos.x - mapLastX, player.pos.z - mapLastZ) > 4) {
       mapTimer = 0;
       mapLastX = player.pos.x;
       mapLastZ = player.pos.z;
@@ -1515,10 +2149,9 @@ function loop(now) {
     drawMapComposite();
   }
 
-  hand.setVisible(active && player.gamemode !== 'spectator');
+  hand.setVisible(active && player.canInteract && camera.position.y < 130);
   if (active) hand.update(dt, player, world, worldLight);
-  renderer.render(scene, camera);
-  hand.render();
+  renderSurface();
 
   frames++;
   if (now - fpsTime > 500) {
@@ -1532,41 +2165,51 @@ function loop(now) {
     const hh = String(Math.floor(h24)).padStart(2, '0');
     const mm = String(Math.floor((h24 % 1) * 60)).padStart(2, '0');
     const held = inventory.slots[player.slotIndex];
-    const bioName = BIOME_NAMES[world.biomeAt(Math.floor(p.x), Math.floor(p.z))] || '-';
+    const region = world.regionAt(Math.floor(p.x), Math.floor(p.z));
+    const location = world.surfacePoint(p.x, p.z);
     info.textContent =
-      `时间 ${hh}:${mm}   FPS ${fps}   种子 ${seed}\n` +
-      `坐标 ${p.x.toFixed(1)} / ${p.y.toFixed(1)} / ${p.z.toFixed(1)}   群系 ${bioName}\n` +
+      `地方时 ${hh}:${mm}   FPS ${fps}   地形种子 ${seed}\n` +
+      (body ? `${locationName()}   ${system.star.spectralType}   ${body.orbitAU.toFixed(2)} AU\n` : '历史地表\n') +
+      `${world.planet.label}   地貌 ${region}\n` +
+      `坐标 ${location.x.toFixed(1)} / ${p.y.toFixed(1)} / ${location.z.toFixed(1)}\n` +
       `区块 ${world.chunks.size} 已加载   掉落物 ${drops.count}\n` +
       `模式 ${GAME_MODE_NAMES[player.gamemode]}${player.fly && player.gamemode !== 'spectator' ? ' · 飞行' : ''}${fallback ? ' · 自由光标' : ''} | 手持 ${held ? nameOf(held.id) : '空手'} | 生物 ${mobs.count}`;
   }
 }
 
-// 读档后恢复已有告示牌的 3D 文字
-for (const k of world.signs.keys()) {
-  const [sx, sy, sz] = k.split(',').map(Number);
-  refreshSignMesh(sx, sy, sz);
+function restoreSurfaceAttachments() {
+  savedDetails = new SurfaceDetails(world, {
+    sign: refreshSignMesh,
+    water: (x, y, z) => water.schedule(x, y, z, 50),
+  });
 }
-
-// 读档后让未完成的流水继续模拟（水源 meta=0 不进存档，无需排队）
-for (const [k, v] of world.meta) {
-  if (!v) continue;
-  const [mx, my, mz] = k.split(',').map(Number);
-  if (world.getBlock(mx, my, mz) === BLOCK.WATER) water.schedule(mx, my, mz, 50);
-}
-
+restoreSurfaceAttachments();
+saveGame();
 requestAnimationFrame(loop);
 
 // 调试钩子：?debug=1 时暴露内部对象，便于在控制台/自动化中检查游戏状态
 if (qs.get('debug')) {
   window.MC = {
-    player, world, scene, camera, renderer, BLOCKS, matOpaque, matTrans, lightUniforms, clouds,
+    player, renderer, BLOCKS, matOpaque, matTrans, lightUniforms, clouds,
+    galaxy, starMap, openStarMap,
+    get world() { return world; }, get scene() { return flight?.scene ?? scene; },
+    get camera() { return flight?.camera ?? camera; }, get flight() { return flight; },
+    get surfaceOrbit() { return surfaceOrbit; }, get incoming() { return incoming; },
+    get system() { return system; }, get body() { return body; }, get waypoint() { return waypoint; },
     inventory, drops, invUI, containerUI, hand,
     signGroup, boats,
     getLight(x, y, z) { return { sky: world.getSkyLight(x, y, z), block: world.getBlockLight(x, y, z) }; },
-    water,
+    get water() { return water; },
     get timeOfDay() { return timeOfDay; },
-    setTime(t) { timeOfDay = ((t % 1) + 1) % 1; },
-    tickDayNight(dt) { updateDayNight(dt); },
+    get simulationSeconds() { return simulationSeconds; },
+    get sunDirection() { return localSun.clone(); },
+    setTime: setLocalTime,
+    tickDayNight(dt) {
+      if (!Number.isFinite(dt) || dt < 0) return;
+      advanceClock(dt);
+      if (flight) flight.update(0, false, simulationSeconds);
+      else updateDayNight();
+    },
     give(id, n = 1) { inventory.add(id, n); },
     get gameState() { return gameState; },
     get gamemode() { return player.gamemode; },

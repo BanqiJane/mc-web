@@ -2,21 +2,8 @@
 // blocks.js — 方块定义 + 程序化像素纹理图集（无需任何外部素材）
 // ============================================================
 import * as THREE from 'three';
-
-/** 方块 ID */
-export const BLOCK = {
-  AIR: 0, GRASS: 1, DIRT: 2, STONE: 3, COBBLE: 4, SAND: 5,
-  LOG: 6, LEAVES: 7, PLANKS: 8, GLASS: 9, WATER: 10, BEDROCK: 11,
-  COAL_ORE: 12, IRON_ORE: 13, GOLD_ORE: 14, DIAMOND_ORE: 15, WOOL: 16,
-  FURNACE: 17, LAMP_OFF: 18, LAMP_ON: 19, CROP1: 20, CROP2: 21, CROP3: 22,
-  SNOW: 23, CACTUS: 24, CRAFTING_TABLE: 25, FARMLAND: 26,
-  SAPLING: 27, TALL_GRASS: 28, FLOWER_YELLOW: 29, FLOWER_RED: 30,
-  TORCH: 31, STONE_BRICKS: 32,
-  OAK_SLAB: 33, OAK_STAIRS: 34, OAK_FENCE: 35, OAK_FENCE_GATE: 36,
-  OAK_DOOR: 37, OAK_TRAPDOOR: 38, CHEST: 39, BARREL: 40,
-  SIGN: 41, BOOKSHELF: 42,
-  IRON_BLOCK: 43, IRON_BARS: 44, IRON_DOOR: 45, IRON_TRAPDOOR: 46,
-};
+import { BLOCK } from './block-ids.js';
+export { BLOCK };
 
 /** 图集尺寸：8x8 个 16px 贴图 */
 export const TILE = 16;
@@ -40,6 +27,7 @@ const T = {
   BIG_CHEST_BACK_L: 48, BIG_CHEST_BACK_R: 49,
   BIG_CHEST_TOP_L: 50, BIG_CHEST_TOP_R: 51,
   IRON_BLOCK: 52, IRON_BARS: 53, IRON_DOOR: 54, IRON_TRAPDOOR: 55,
+  ICE: 56,
 };
 
 /** 可复现的小型随机数生成器 */
@@ -373,6 +361,18 @@ drawCrop(T.CROP3, 3);
       const n = (rng() - 0.5) * 10;
       px(ox, oy, x, y, 244 + n, 246 + n, 252 + n * 0.5);
     }
+}
+// 冰块的白色纹路沿对角线贯穿贴图。
+{
+  const [ox, oy] = tileOrigin(T.ICE);
+  const rng = mulberry32(247);
+  for (let y = 0; y < TILE; y++) {
+    for (let x = 0; x < TILE; x++) {
+      const vein = (x + 2 * y) % TILE;
+      const light = (rng() - 0.5) * 15 + Math.max(0, 27 - 14 * Math.abs(vein - 3));
+      px(ox, oy, x, y, 128 + light, 187 + light * 0.8, 224 + light * 0.5);
+    }
+  }
 }
 // 仙人掌（交叉面渲染）
 {
@@ -989,6 +989,7 @@ export const BLOCKS = [
     knobColor: 0xaeb4be },
   { name: '铁活板门', solid: true, transparent: true, partial: true, shape: 'trapdoor',
     tiles: { top: T.IRON_TRAPDOOR, side: T.IRON_TRAPDOOR, bottom: T.IRON_TRAPDOOR }, hard: 5, mat: 'stone', minTier: 1 },
+  { name: '冰块', solid: true, transparent: false, tiles: { top: T.ICE, side: T.ICE, bottom: T.ICE }, hard: 0.8, mat: 'stone' },
 ];
 
 // ---------- 光照属性表 ----------

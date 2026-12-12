@@ -56,6 +56,7 @@ export class Boats {
 
   /** 找到 (x,z) 附近水面的水位线（水方块顶部高度），没有水则返回 null */
   waterSurface(x, z, refY) {
+    if (!this.world.contains(x, z)) return null;
     const bx = Math.floor(x), bz = Math.floor(z);
     const start = Math.floor((refY ?? 0) + 1.5);
     for (let y = start; y >= start - 5; y--) {
@@ -66,22 +67,23 @@ export class Boats {
   }
 
   place(x, surfaceY, z, yaw) {
+    if (!this.world.contains(x, z)) return null;
     const mesh = makeBoatMesh();
     mesh.position.set(x, surfaceY, z);
     mesh.rotation.y = yaw || 0;
     this.group.add(mesh);
-    const boat = { x, y: surfaceY, z, yaw: yaw || 0, mesh, rider: null, speed: 0 };
+    const boat = { x, y: surfaceY, z, yaw: yaw || 0, mesh, rider: null, speed: 0, mirrored: false };
     this.list.push(boat);
     return boat;
   }
 
   serialize() {
-    return this.list.map(b => ({
-      x: Math.round(b.x * 100) / 100,
-      y: Math.round(b.y * 100) / 100,
-      z: Math.round(b.z * 100) / 100,
-      yaw: Math.round(b.yaw * 1000) / 1000,
-    }));
+    return this.list.map(b => {
+      // 先取整以确保四舍五入到接缝的点也保存为规范经纬度。
+      const point = this.world.surfacePoint(Math.round(b.x * 100) / 100, Math.round(b.z * 100) / 100);
+      const yaw = point.flipZ ? Math.PI - b.yaw : b.yaw;
+      return { x: point.x, y: Math.round(b.y * 100) / 100, z: point.z, yaw: Math.round(yaw * 1000) / 1000 };
+    });
   }
 
   load(arr) {
@@ -96,6 +98,9 @@ export class Boats {
     if (!this.list.length) return null;
     this.raycaster.setFromCamera(this._ndc, camera);
     this.raycaster.far = reach;
+    const reference = this.raycaster.ray.origin;
+    for (const boat of this.list) this.updateMesh(boat, reference);
+    this.group.updateMatrixWorld(true);
     const hits = this.raycaster.intersectObjects(this.list.map(b => b.mesh), true);
     if (!hits.length) return null;
     let obj = hits[0].object;
@@ -105,6 +110,7 @@ export class Boats {
 
   mount(boat, player) {
     if (!boat || boat.rider || this.mountCooldown > 0) return false;
+    this.alignRiderChart(boat, player.pos);
     boat.rider = player;
     player.vehicle = boat;
     player.vel.set(0, 0, 0);
@@ -115,6 +121,7 @@ export class Boats {
   dismount(player) {
     const boat = player.vehicle;
     if (!boat) return false;
+    this.alignRiderChart(boat, player.pos);
     boat.rider = null;
     boat.speed = 0;
     player.vehicle = null;
@@ -133,6 +140,7 @@ export class Boats {
   updateRidden(dt, player) {
     const boat = player.vehicle;
     if (!boat || boat.rider !== player) return false;
+    this.alignRiderChart(boat, player.pos);
     this.mountCooldown = Math.max(0, this.mountCooldown - dt);
     const k = player.keys || {};
     if (k.ShiftLeft || k.ShiftRight) {
@@ -164,7 +172,18 @@ export class Boats {
     return true;
   }
 
-  breakBoat(boat) {
+  alignRiderChart(boat, reference) {
+    // 玩家把整周坐标平移回原图幅后，船也在同一图幅继续航行。
+    const image = this.world.nearestSurfacePoint(boat.x, boat.z, reference.x, reference.z);
+    boat.x = image.x;
+    boat.z = image.z;
+    if (image.flipZ) {
+      boat.yaw = Math.PI - boat.yaw;
+      boat.mirrored = !boat.mirrored;
+    }
+  }
+
+  removeBoat(boat) {
     if (!boat) return false;
     if (boat.rider) this.dismount(boat.rider);
     const i = this.list.indexOf(boat);
@@ -174,17 +193,34 @@ export class Boats {
       if (o.geometry) o.geometry.dispose();
       if (o.material) o.material.dispose();
     });
+    return true;
+  }
+
+  breakBoat(boat) {
+    if (!this.removeBoat(boat)) return false;
     this.onDrop(ITEM.BOAT, boat.x, boat.y + 0.3, boat.z, 1);
     return true;
   }
 
-  update(dt) {
+  clear() {
+    while (this.list.length) this.removeBoat(this.list[this.list.length - 1]);
+    this.mountCooldown = 0;
+  }
+
+  updateMesh(boat, reference) {
+    const image = reference
+      ? this.world.nearestSurfacePoint(boat.x, boat.z, reference.x, reference.z)
+      : { x: boat.x, z: boat.z, flipZ: false };
+    const bob = Math.sin(this._bobT * 1.7 + boat.x * 0.7 + boat.z * 0.9) * 0.025;
+    const rock = Math.sin(this._bobT * 1.3 + boat.z) * 0.02;
+    boat.mesh.position.set(image.x, boat.y + bob, image.z);
+    boat.mesh.rotation.set(0, image.flipZ ? Math.PI - boat.yaw : boat.yaw, image.flipZ ? -rock : rock);
+    boat.mesh.scale.x = image.flipZ !== boat.mirrored ? -1 : 1;
+  }
+
+  update(dt, reference) {
     this.mountCooldown = Math.max(0, this.mountCooldown - dt);
     this._bobT += dt;
-    for (const b of this.list) {
-      const bob = Math.sin(this._bobT * 1.7 + b.x * 0.7 + b.z * 0.9) * 0.025;
-      b.mesh.position.set(b.x, b.y + bob, b.z);
-      b.mesh.rotation.set(0, b.yaw, Math.sin(this._bobT * 1.3 + b.z) * 0.02);
-    }
+    for (const boat of this.list) this.updateMesh(boat, reference);
   }
 }

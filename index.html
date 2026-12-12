@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <link rel="icon" href="data:,">
+<link rel="stylesheet" href="./css/star-map.css">
 <title>MineWeb — 网页版 Minecraft 雏形</title>
 <style>
   * { box-sizing: border-box; }
@@ -146,6 +147,17 @@
     margin-bottom: 26px;
   }
   #overlay:hover #startBtn { background: #4cb04c; }
+  #startStarMap {
+    margin: 0 0 12px;
+    padding: 7px 14px;
+    border: 1px solid #89a8bf;
+    border-radius: 4px;
+    color: #eef8ff;
+    background: #234158;
+    font: inherit;
+    cursor: pointer;
+  }
+  #startStarMap:hover { background: #305c75; }
   .help { list-style: none; padding: 0; margin: 0; color: #cfd8dc; font-size: 13px; line-height: 2; }
   kbd {
     background: #2b2b2b; color: #fff;
@@ -558,6 +570,7 @@
   }
   .mcBtn:hover { background: #8f8f8f; }
   .mcBtn:active { border-color: #4c4c4c #d7d7d7 #d7d7d7 #4c4c4c; }
+  .mcBtn:disabled { opacity: 0.55; cursor: default; }
   .mcBtn.danger { background: #a04b3f; }
   .mcBtn.danger:hover { background: #b25a4e; }
   .mcBtn.small { width: auto; padding: 4px 14px; margin: 0; font-size: 13px; }
@@ -577,6 +590,7 @@
     gap: 10px; margin: 6px 0; font-size: 13px;
   }
   .menuRow input[type=range] { flex: 1; }
+  .menuRow select { flex: 1; min-width: 0; padding: 4px; font: inherit; }
   .menuInfo { font-size: 11px; color: #666; text-align: center; margin-top: 10px; }
   .menuHelp { font-size: 11px; color: #666; margin-top: 8px; line-height: 1.9; text-align: center; }
 </style>
@@ -602,7 +616,38 @@
     <div id="bubblesWrap"><canvas id="bubbles" width="160" height="12"></canvas></div>
     <div><canvas id="hearts" width="160" height="12"></canvas></div>
     <div id="hotbar"></div>
-    <div id="version">MineWeb v1.0 · 配方书 · 工作台 · 动态光照 · 三游戏模式 · 自动存档</div>
+    <div id="version">MineWeb · G 星图</div>
+    <p id="spaceLaunchHint" class="hidden"></p>
+    <div id="spaceHud" class="hidden">
+      <div class="space-hud-header">
+        <div class="space-readout">
+          <span id="spaceMode" class="space-label">星际飞行</span>
+          <strong id="spaceLocation"></strong>
+        </div>
+        <div class="space-readout space-speed">
+          <span class="space-label">航速</span>
+          <output id="spaceSpeed" aria-live="off"></output>
+        </div>
+      </div>
+      <div class="space-reticle" aria-hidden="true"></div>
+      <div id="spaceBearing" class="space-bearing" aria-hidden="true" hidden><i></i></div>
+      <div class="space-hud-footer">
+        <div id="spaceTargetCard" class="space-target" hidden>
+          <span class="space-label">航点</span>
+          <strong id="spaceTarget"></strong>
+          <output id="spaceDistance" aria-live="off"></output>
+        </div>
+        <p class="space-flight-hint">飞近行星即可进入大气层</p>
+        <div class="space-controls">
+          <span>鼠标转向</span>
+          <span><kbd>W</kbd> 朝准星飞行</span>
+          <span><kbd>A S D</kbd> 平移 / 后退</span>
+          <span><kbd>空格 / Shift</kbd> 升降</span>
+          <span><kbd>R</kbd> 加速</span>
+          <span><kbd>G</kbd> 设航点</span>
+        </div>
+      </div>
+    </div>
   </div>
 
   <div id="overlay">
@@ -610,10 +655,11 @@
       <h1>MineWeb</h1>
       <p class="sub">网 页 版 M I N E C R A F T · 雏 形</p>
       <div id="startBtn">▶ 点击开始</div>
+      <div><button id="startStarMap" type="button">打开星图</button></div>
       <ul class="help">
-        <li><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> 移动　<kbd>空格</kbd> 跳跃 / 上浮　<kbd>Shift</kbd> 飞行下降</li>
+        <li><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> 移动　<kbd>空格</kbd> 跳跃 / 上浮 / 飞行上升　<kbd>Shift</kbd> 飞行下降</li>
         <li><kbd>鼠标左键</kbd> 挖掘　<kbd>鼠标右键</kbd> 放置 / 使用方块（工作台）　<kbd>滚轮</kbd>/<kbd>1-9</kbd> 切换方块</li>
-        <li><kbd>F</kbd> 飞行（创造模式）　<kbd>F4</kbd> 切换模式　<kbd>N</kbd> 昼夜　<kbd>E</kbd> 物品栏　<kbd>F3</kbd> 面板　<kbd>Esc</kbd> 暂停</li>
+        <li><kbd>F</kbd> 登舱 / 自动着陆（生存）或切换飞行（创造）　<kbd>F4</kbd> 切换模式　<kbd>N</kbd> 昼夜　<kbd>E</kbd> 物品栏　<kbd>G</kbd> 星图　<kbd>F3</kbd> 面板　<kbd>Esc</kbd> 暂停</li>
       </ul>
       <p id="lockHint"></p>
     </div>
@@ -638,6 +684,13 @@
     <div class="menuPanel">
       <h2>游戏菜单</h2>
       <button id="btnResume" class="mcBtn">返回游戏</button>
+      <button id="btnStarMap" class="mcBtn" type="button">星际导航（G）</button>
+
+      <div id="archiveRow" class="menuRow hidden">
+        <label for="planetSelect">历史地表</label>
+        <select id="planetSelect"></select>
+        <button id="btnVisitPlanet" class="mcBtn small" type="button" disabled>进入</button>
+      </div>
 
       <div class="menuSection">游戏模式</div>
       <div class="menuRow">
@@ -694,15 +747,81 @@
       <div class="menuSection">其他</div>
       <button id="btnSave" class="mcBtn">立即保存</button>
       <button id="btnFull" class="mcBtn">全屏切换</button>
-      <button id="btnNewWorld" class="mcBtn danger">清除存档，开新世界</button>
+      <button id="btnNewWorld" class="mcBtn danger">重置当前地表</button>
 
       <div id="menuInfo" class="menuInfo"></div>
       <div class="menuHelp">
         WASD 移动 · 空格 跳跃（创造双击切换飞行）· 左键 挖掘 · 右键 放置/使用<br>
-        E 物品栏/合成 · M 小地图 · N 切换昼夜 · F4 切换模式 · F3 信息
+        E 物品栏/合成 · G 星图 · M 小地图 · N 切换昼夜 · F4 切换模式 · F3 信息
       </div>
     </div>
   </div>
+
+  <dialog id="starMapScreen" aria-labelledby="starMapTitle">
+    <header class="star-header">
+      <div>
+        <h2 id="starMapTitle">星际导航</h2>
+        <p id="starMapLocation"></p>
+      </div>
+      <button id="starMapClose" class="star-secondary" type="button" autofocus>返回 <kbd>Esc</kbd></button>
+    </header>
+
+    <div class="star-workspace">
+      <section class="star-pane" aria-labelledby="starSectorHeading">
+        <div class="star-pane-header">
+          <h3 id="starSectorHeading">恒星分布 · 俯视投影</h3>
+          <span id="starMapCount" class="star-muted"></span>
+        </div>
+        <div id="starSectorPlot" class="star-plot star-sector-plot" tabindex="0" role="group" aria-label="恒星俯视投影，拖动或用方向键移动">
+          <div id="starSectorChart">
+            <div id="starWaypointLine" class="star-route-line star-waypoint-line" aria-hidden="true" hidden></div>
+            <div id="starRouteLine" class="star-route-line" aria-hidden="true" hidden></div>
+            <div id="starSystemPoints"></div>
+            <div id="starPilotMarker" class="star-pilot" aria-hidden="true" title="当前位置" hidden></div>
+          </div>
+          <div id="starScale" class="star-scale" aria-hidden="true"></div>
+          <div id="starChartCenter" class="star-chart-center"></div>
+        </div>
+        <div class="star-map-tools">
+          <div class="star-pan-buttons" role="group" aria-label="移动星图">
+            <button class="star-secondary" type="button" data-pan="-1,0" aria-label="向西查看">←</button>
+            <button class="star-secondary" type="button" data-pan="0,1" aria-label="向北查看">↑</button>
+            <button class="star-secondary" type="button" data-pan="0,-1" aria-label="向南查看">↓</button>
+            <button class="star-secondary" type="button" data-pan="1,0" aria-label="向东查看">→</button>
+          </div>
+          <button id="starCenterMap" class="star-secondary" type="button">回到当前位置</button>
+        </div>
+        <div id="starSystemList" class="star-system-list" role="group" aria-label="恒星系"></div>
+      </section>
+
+      <section class="star-pane" aria-labelledby="starSystemHeading">
+        <div class="star-pane-header">
+          <h3 id="starSystemHeading"></h3>
+          <span id="starSpectrum" class="star-spectrum"></span>
+        </div>
+        <p id="starSystemFacts" class="star-system-facts"></p>
+        <div id="starOrbitPlot" class="star-plot star-orbit-plot" role="group" aria-label="行星轨道示意图"></div>
+        <div class="star-orbit-caption">
+          <span><i aria-hidden="true"></i>宜居带</span>
+          <span>轨道距离按对数缩放</span>
+        </div>
+        <div id="starPlanetList" class="star-planet-list" role="group" aria-label="恒星与行星"></div>
+      </section>
+    </div>
+
+    <footer class="star-footer">
+      <div>
+        <h3 id="starDestination"></h3>
+        <p id="starPlanetFacts"></p>
+        <p id="starPlanetPeriods" hidden></p>
+        <p id="starTravelStatus" class="star-travel-status" role="status" hidden></p>
+      </div>
+      <div class="star-destination-actions">
+        <button id="btnStarWaypoint" class="star-primary" type="button">设为航点</button>
+        <button id="btnTravelPlanet" class="star-secondary" type="button">快捷跃迁</button>
+      </div>
+    </footer>
+  </dialog>
 
   <script type="module" src="./js/main.js"></script>
 </body>

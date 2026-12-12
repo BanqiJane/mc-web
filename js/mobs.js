@@ -260,6 +260,14 @@ export class Mob {
   }
 
   update(dt, player, light) {
+    const image = this.world.nearestSurfacePoint(this.pos.x, this.pos.z, player.pos.x, player.pos.z);
+    this.pos.x = image.x;
+    this.pos.z = image.z;
+    if (image.flipZ) {
+      this.vel.z *= -1;
+      this.yaw = Math.PI - this.yaw;
+      this.group.scale.x *= -1;
+    }
     this.attackCd -= dt;
     this.hurtCd -= dt;
     this.flash = Math.max(0, this.flash - dt * 3);
@@ -299,7 +307,8 @@ export class Mob {
     this.hurtCd = 0.35;
     this.flash = 1;
     if (fromPos) {
-      const dx = this.pos.x - fromPos.x, dz = this.pos.z - fromPos.z;
+      const source = this.world.nearestSurfacePoint(fromPos.x, fromPos.z, this.pos.x, this.pos.z);
+      const dx = this.pos.x - source.x, dz = this.pos.z - source.z;
       const len = Math.hypot(dx, dz) || 1;
       this.vel.x += (dx / len) * 6;
       this.vel.z += (dz / len) * 6;
@@ -368,11 +377,13 @@ export class Mobs {
     return y === null ? null : { x: x + 0.5, y, z: z + 0.5 };
   }
 
-  initialSpawn(player) {
+  initialSpawn(player, attempts = Math.round(8 * this.world.planet.faunaDensity)) {
     const types = ['pig', 'sheep', 'cow'];
-    for (let i = 0; i < 8; i++) {
+    for (let i = 0; i < attempts; i++) {
       const p = this._randomSpawnPos(player, 8, 40);
       if (!p) continue;
+      if (this.world.planet.type === 'life'
+        && this.world.getBlock(Math.floor(p.x), p.y - 1, Math.floor(p.z)) !== BLOCK.GRASS) continue;
       this.spawn(types[(Math.random() * 3) | 0], p.x, p.y, p.z);
     }
   }
@@ -409,13 +420,15 @@ export class Mobs {
   }
 
   _trySpawn(player, isNight) {
+    const density = this.world.planet.faunaDensity;
+    if (!density) return;
     const passives = this.list.filter((m) => !m.type.hostile).length;
     const hostiles = this.list.filter((m) => m.type.hostile).length;
-    if (isNight && hostiles < 8 && Math.random() < 0.65) {
+    if (isNight && hostiles < Math.round(8 * density) && Math.random() < 0.65) {
       const p = this._randomSpawnPos(player, 16, 44);
       if (p) this.spawn('zombie', p.x, p.y, p.z);
     }
-    if (!isNight && passives < 10 && Math.random() < 0.4) {
+    if (!isNight && passives < Math.round(10 * density) && Math.random() < 0.4) {
       const p = this._randomSpawnPos(player, 20, 48);
       if (p) {
         const below = this.world.getBlock(Math.floor(p.x), Math.floor(p.y) - 1, Math.floor(p.z));
@@ -433,7 +446,8 @@ export class Mobs {
     let best = null;
     for (const m of this.list) {
       if (m.dead) continue;
-      const hit = rayAABB(origin, dir, m, Math.min(maxDist, blockDist));
+      const center = this.world.nearestSurfacePoint(m.pos.x, m.pos.z, origin.x, origin.z);
+      const hit = rayAABB(origin, dir, m, center, Math.min(maxDist, blockDist));
       if (hit && (!best || hit.dist < best.dist)) best = hit;
     }
     return best;
@@ -461,10 +475,10 @@ export class Mobs {
 }
 
 /** 射线与生物 AABB 求交 */
-function rayAABB(origin, dir, m, maxDist) {
+function rayAABB(origin, dir, m, center, maxDist) {
   const w2 = m.type.w / 2;
-  const min = [m.pos.x - w2, m.pos.y, m.pos.z - w2];
-  const max = [m.pos.x + w2, m.pos.y + m.type.h, m.pos.z + w2];
+  const min = [center.x - w2, m.pos.y, center.z - w2];
+  const max = [center.x + w2, m.pos.y + m.type.h, center.z + w2];
   const o = [origin.x, origin.y, origin.z];
   const d = [dir.x, dir.y, dir.z];
   let tmin = 0, tmax = maxDist;

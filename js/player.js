@@ -5,6 +5,10 @@ import * as THREE from 'three';
 import { BLOCK, BLOCKS, ITEMS, ITEM, itemStack } from './blocks.js';
 import { aabbBlocked, blockIntersectsAABB } from './shapes.js';
 import { isWaterReplaceable, waterHeightAt, waterCurrent } from './water.js';
+import {
+  ATMOSPHERIC_CLIMB_SPEED, ATMOSPHERIC_FLIGHT_SPEED, HANDOFF_ALTITUDE,
+  SURFACE_EYE, smoothBand, surfaceFlightSpeedFactor,
+} from './planet-frame.js';
 
 const GRAVITY = 30;      // 重力加速度
 const JUMP_V = 8.5;      // 起跳初速度（≈1.2格）
@@ -14,7 +18,8 @@ const FLY_VSPEED = 10;   // 飞行垂直速度
 const REACH = 5;         // 交互距离（格）
 const HALF_W = 0.3;      // 玩家碰撞盒半宽
 const P_HEIGHT = 1.8;    // 玩家身高
-const EYE = 1.62;        // 眼睛高度
+const EYE = SURFACE_EYE;
+const ROLL_LEVEL_ALTITUDE = 72;
 const ACT_CD = 220;      // 挖掘/放置连发间隔 ms
 // 工具速度倍率（徒手/木/石/铁/钻）与方块材质适配
 const TOOL_SPEED = [1, 2, 4, 6, 8];
@@ -38,8 +43,11 @@ export class Player {
     this.vel = new THREE.Vector3();
     this.yaw = Math.PI * 0.75;
     this.pitch = -0.05;
+    this.surfaceRoll = null;
     this.sensitivity = 1;   // 鼠标灵敏度倍率（Esc 菜单可调）
     this.fly = false;
+    this.inSpace = false;
+    this.autoLand = false;
     this.gamemode = 'survival'; // survival | creative | spectator
     this.onGround = false;
     this.slotIndex = 0;
@@ -76,8 +84,7 @@ export class Player {
     this.onDeath = null;
 
     camera.rotation.order = 'YXZ';
-    camera.rotation.set(this.pitch, this.yaw, 0);
-    camera.position.set(this.pos.x, this.pos.y + EYE, this.pos.z);
+    this.syncCamera();
 
     window.addEventListener('keydown', (e) => this._key(e, true));
     window.addEventListener('keyup', (e) => this._key(e, false));
@@ -92,6 +99,8 @@ export class Player {
 
   get isCreative() { return this.gamemode === 'creative'; }
   get isSpectator() { return this.gamemode === 'spectator'; }
+  get inShuttle() { return this.gamemode === 'survival' && this.fly; }
+  get canInteract() { return !this.isSpectator && !this.inShuttle && !this.inSpace; }
 
   /**
    * 切换游戏模式：survival / creative / spectator
@@ -100,14 +109,18 @@ export class Player {
   setGameMode(mode) {
     if (mode !== 'survival' && mode !== 'creative' && mode !== 'spectator') return false;
     const prev = this.gamemode;
+    if (prev === mode) return prev;
     this.gamemode = mode;
     this.mining = null;
+    this.autoLand = false;
     if (mode !== 'survival') {
       // 创造/旁观不消耗氧气，切换时直接补满
       this.air = this.airMax;
       this.drownTimer = 0;
     }
-    if (mode === 'survival') {
+    if (this.inSpace) {
+      this.fly = true;
+    } else if (mode === 'survival') {
       this.fly = false;
       if (this.vel.y > 0) this.vel.y = 0;
     } else if (mode === 'spectator') {
@@ -120,6 +133,52 @@ export class Player {
       this.fly = true;
     }
     return prev;
+  }
+
+  setSpaceFlight(inSpace) {
+    this.inSpace = inSpace;
+    this.fly = true;
+    this.autoLand = false;
+    this.eyeInWater = false;
+    this._lastSpace = -1e9;
+    this.mining = null;
+    this.mouseL = this.mouseR = false;
+  }
+
+  toggleShuttle() {
+    if (this.inShuttle) {
+      this.autoLand = !this.autoLand;
+      return;
+    }
+    this.fly = true;
+    this.vel.set(0, 0, 0);
+    this.mining = null;
+    this.mouseL = this.mouseR = false;
+  }
+
+  exitShuttle() {
+    this.fly = this.autoLand = false;
+    this.vel.set(0, 0, 0);
+  }
+
+  syncCamera() {
+    this.syncLook();
+    this.camera.position.set(this.pos.x, this.pos.y + EYE, this.pos.z);
+  }
+
+  setSurfaceRoll(roll, feetY = this.pos.y) {
+    this.surfaceRoll = Number.isFinite(roll) && Number.isFinite(feetY) && feetY > ROLL_LEVEL_ALTITUDE
+      ? { angle: Math.atan2(Math.sin(roll), Math.cos(roll)), feetY }
+      : null;
+    this.syncLook(feetY);
+  }
+
+  syncLook(feetY = this.pos.y) {
+    if (feetY <= ROLL_LEVEL_ALTITUDE) this.surfaceRoll = null;
+    const roll = this.surfaceRoll
+      ? this.surfaceRoll.angle * smoothBand(feetY, ROLL_LEVEL_ALTITUDE, this.surfaceRoll.feetY)
+      : 0;
+    this.camera.rotation.set(this.pitch, this.yaw, roll);
   }
 
   /** 离开旁观模式时若卡在方块里，向上找到安全位置（找不到则回出生点） */
@@ -144,7 +203,8 @@ export class Player {
     if (!this.enabled) return;
     if (e.code === 'Space') {
       e.preventDefault();
-      if (!e.repeat && this.gamemode === 'creative') {
+      if (this.inShuttle && !e.repeat) this.autoLand = false;
+      if (!this.inSpace && !e.repeat && this.isCreative) {
         // 原版创造模式：双击空格切换飞行
         const now = performance.now();
         if (now - this._lastSpace < 300) {
@@ -154,7 +214,8 @@ export class Player {
         this._lastSpace = now;
       }
     }
-    if (e.code === 'KeyF' && !e.repeat && this.gamemode === 'creative') {
+    if (e.code === 'KeyF' && !this.inSpace && !e.repeat && this.isCreative) {
+      this._lastSpace = -1e9;
       this.fly = !this.fly;
       this.vel.y = 0;
     }
@@ -169,7 +230,7 @@ export class Player {
     const lim = Math.PI / 2 - 0.001;
     if (this.pitch > lim) this.pitch = lim;
     if (this.pitch < -lim) this.pitch = -lim;
-    this.camera.rotation.set(this.pitch, this.yaw, 0);
+    this.syncLook();
   }
 
   _mouseDown(e) {
@@ -188,10 +249,11 @@ export class Player {
     this.mouseL = this.mouseR = false;
   }
 
-  /** 玩家碰撞盒是否与实体方块相交（旁观模式无碰撞，可穿墙） */
+  /** 生存和创造模式使用玩家碰撞盒，旁观模式可以穿过方块。 */
   _collides() {
-    if (this.gamemode === 'spectator') return false;
     const p = this.pos;
+    if (!this.world.contains(p.x, p.z)) return true;
+    if (this.isSpectator) return false;
     return aabbBlocked(this.world,
       p.x - HALF_W, p.y, p.z - HALF_W,
       p.x + HALF_W, p.y + P_HEIGHT, p.z + HALF_W);
@@ -201,13 +263,14 @@ export class Player {
   _isEyeInWater() {
     const eyeY = this.pos.y + EYE;
     const x = Math.floor(this.pos.x), y = Math.floor(eyeY), z = Math.floor(this.pos.z);
+    if (this.isSpectator && this.world.peekBlock(x, y, z) === undefined) return false;
     const h = waterHeightAt(this.world, x, y, z);
     return h !== null && eyeY < y + h;
   }
 
   /** DDA 体素射线检测：返回视线 5 格内第一个可交互方块及命中面法线 */
   getTarget() {
-    if (this.gamemode === 'spectator') return null;
+    if (!this.canInteract) return null;
     const cam = this.camera;
     cam.getWorldDirection(_dir);
     const o = cam.position;
@@ -260,7 +323,7 @@ export class Player {
     if (def.bucketWater) {
       if (!t) return false;
       let bx = t.x + t.face[0], by = t.y + t.face[1], bz = t.z + t.face[2];
-      if (by < 0 || by >= 64) return false;
+      if (by < 0 || by >= 64 || !this.world.contains(bx, bz)) return false;
       // 原版：水桶可以倒进空气，也会冲掉花草/火把等可替换方块
       if (!isWaterReplaceable(this.world.getBlock(bx, by, bz))) {
         if (isWaterReplaceable(t.id)) {
@@ -298,7 +361,7 @@ export class Player {
   }
 
   update(dt) {
-    this.camera.rotation.set(this.pitch, this.yaw, 0);
+    this.syncLook();
     const now = performance.now();
 
     // 无敌帧 / 缓慢回血
@@ -312,9 +375,9 @@ export class Player {
       }
     }
 
-    // 水下呼吸：15 秒后每秒 2 点溺水伤害（无视盔甲）；创造/旁观不消耗氧气
-    this.eyeInWater = this._isEyeInWater();
-    if (this.isCreative || this.isSpectator) {
+    // 水下呼吸：15 秒后每秒 2 点溺水伤害（无视盔甲）；起降舱内可呼吸。
+    this.eyeInWater = !this.inShuttle && this._isEyeInWater();
+    if (this.isCreative || this.isSpectator || this.inShuttle) {
       this.air = this.airMax;
       this.drownTimer = 0;
     } else if (this.eyeInWater) {
@@ -342,8 +405,7 @@ export class Player {
       return;
     }
 
-    // 旁观模式不能攻击 / 挖掘 / 放置 / 交互
-    if (!this.isSpectator) {
+    if (this.canInteract) {
       // 攻击生物（优先于挖掘）
       let punching = false;
       if (this.mouseL && this.onLeftClick && now - this._lastPunch > 350) {
@@ -427,7 +489,7 @@ export class Player {
       rem -= h;
     }
 
-    this.camera.position.set(this.pos.x, this.pos.y + EYE, this.pos.z);
+    this.syncCamera();
   }
 
   /** 创造模式瞬间破坏：按住左键约每 180ms 破坏一个方块 */
@@ -445,21 +507,30 @@ export class Player {
     const k = this.keys;
     const f = (k.KeyW ? 1 : 0) - (k.KeyS ? 1 : 0);
     const s = (k.KeyD ? 1 : 0) - (k.KeyA ? 1 : 0);
+    const atmosphere = this.fly && this.isCreative
+      ? smoothBand(this.pos.y, ROLL_LEVEL_ALTITUDE, HANDOFF_ALTITUDE) : Number(this.fly);
+    const lookFlight = this.world.surfaceSize !== null ? atmosphere : 0;
+    const forward = f * (1 + (Math.cos(this.pitch) - 1) * lookFlight);
+    let up = (k.Space ? 1 : 0) - (k.ShiftLeft || k.ShiftRight ? 1 : 0);
+    up += f * Math.sin(this.pitch) * lookFlight;
+    if (this.autoLand) up = -1;
     let wx = 0, wz = 0;
     if (f || s) {
       const sy = Math.sin(this.yaw), cy = Math.cos(this.yaw);
-      wx = -sy * f + cy * s;
-      wz = -cy * f - sy * s;
-      const len = Math.hypot(wx, wz);
+      wx = -sy * forward + cy * s;
+      wz = -cy * forward - sy * s;
+      const len = Math.max(1, Math.hypot(wx, wz, up * lookFlight));
       wx /= len; wz /= len;
+      up /= 1 + (len - 1) * lookFlight;
     }
 
-    if (this.fly || this.isSpectator) {
-      const sp = this.isSpectator ? FLY_SPEED * 1.8 : FLY_SPEED;
-      const vs = this.isSpectator ? FLY_VSPEED * 1.5 : FLY_VSPEED;
-      this.vel.x = wx * sp;
-      this.vel.z = wz * sp;
-      this.vel.y = ((k.Space ? 1 : 0) - (k.ShiftLeft || k.ShiftRight ? 1 : 0)) * vs;
+    if (this.fly) {
+      const sp = FLY_SPEED + (ATMOSPHERIC_FLIGHT_SPEED - FLY_SPEED) * atmosphere;
+      const vs = FLY_VSPEED + (ATMOSPHERIC_CLIMB_SPEED - FLY_VSPEED) * atmosphere;
+      const boost = this.world.surfaceSize !== null ? surfaceFlightSpeedFactor(this.pos.y, k.KeyR) : 1;
+      this.vel.x = wx * sp * boost;
+      this.vel.z = wz * sp * boost;
+      this.vel.y = up * vs * boost;
     } else {
       const fx = Math.floor(this.pos.x);
       const fy = Math.floor(this.pos.y + 0.1);
@@ -502,23 +573,33 @@ export class Player {
     this.onGround = false;
     o = this.pos.y;
     this.pos.y += this.vel.y * h;
+    const impactSpeed = this.vel.y;
     if (this._collides()) {
-      if (this.vel.y < 0) {
-        this.onGround = true;
-        // 原版：落入水中不受到摔落伤害
-        const feetWater = waterHeightAt(
-          this.world, Math.floor(this.pos.x), Math.floor(this.pos.y), Math.floor(this.pos.z)
-        ) !== null;
-        // 摔落伤害：从超过 3 格高度开始
-        const impact = (this.vel.y * this.vel.y) / 60 - 3;
-        if (!feetWater && impact > 0.5) this.damage(Math.floor(impact));
-      }
+      const contactY = this.pos.y;
       this.pos.y = o;
       this.vel.y = 0;
+      if (impactSpeed < 0) {
+        this.onGround = true;
+        if (this.inShuttle) {
+          this.exitShuttle();
+        } else {
+          // 原版：落入水中不受到摔落伤害
+          const feetWater = waterHeightAt(
+            this.world, Math.floor(this.pos.x), Math.floor(contactY), Math.floor(this.pos.z)
+          ) !== null;
+          const impact = (impactSpeed * impactSpeed) / 60 - 3;
+          if (!feetWater && impact > 0.5) this.damage(Math.floor(impact));
+        }
+      }
+    } else if (this.inShuttle && impactSpeed < 0) {
+      const x = Math.floor(this.pos.x), y = Math.floor(this.pos.y), z = Math.floor(this.pos.z);
+      const water = waterHeightAt(this.world, x, y, z);
+      if (water !== null && this.pos.y <= y + water) this.exitShuttle();
     }
 
     // 掉出世界时回到出生点（旁观模式可以自由飞入虚空）
     if (!this.isSpectator && this.pos.y < -16) {
+      if (this.inShuttle) this.exitShuttle();
       this.pos.copy(this.spawn);
       this.vel.set(0, 0, 0);
     }
@@ -593,12 +674,13 @@ export class Player {
     if (!bdef) return false;
     if (!t) return false;
     const bx = t.x + t.face[0], by = t.y + t.face[1], bz = t.z + t.face[2];
+    if (by < 0 || by >= 64 || !this.world.contains(bx, bz)) return false;
     const yawDir = facingFromYaw(this.yaw);
     const towardPlayer = (yawDir + 2) & 3;
 
     // 门（木门 / 铁门）：一次放置上下两格，朝向玩家
     if (BLOCKS[item.id] && BLOCKS[item.id].shape === 'door') {
-      if (by < 0 || by + 1 >= 64) return false;
+      if (by + 1 >= 64) return false;
       if (this.world.getBlock(bx, by, bz) !== BLOCK.AIR) return false;
       if (this.world.getBlock(bx, by + 1, bz) !== BLOCK.AIR) return false;
       if (!BLOCKS[this.world.getBlock(bx, by - 1, bz)].solid) return false;
@@ -656,7 +738,8 @@ export class Player {
     this.hp = Math.max(0, this.hp - dmg);
     this.invuln = 0.6;
     if (fromPos) {
-      const dx = this.pos.x - fromPos.x, dz = this.pos.z - fromPos.z;
+      const source = this.world.nearestSurfacePoint(fromPos.x, fromPos.z, this.pos.x, this.pos.z);
+      const dx = this.pos.x - source.x, dz = this.pos.z - source.z;
       const len = Math.hypot(dx, dz) || 1;
       this.vel.x += (dx / len) * 6;
       this.vel.z += (dz / len) * 6;

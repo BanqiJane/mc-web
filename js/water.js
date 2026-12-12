@@ -69,6 +69,7 @@ export function waterCurrent(world, x, y, z) {
   const canSpread = myMeta !== WATER_FALLING && (myMeta === 0 || myMeta < WATER_MAX_LEVEL);
   let vx = 0, vz = 0;
   for (const [dx, dz] of SIDES) {
+    if (!world.contains(x + dx, z + dz)) continue;
     const nid = world.getBlock(x + dx, y, z + dz);
     if (nid === BLOCK.WATER) {
       const nm = world.getMeta(x + dx, y, z + dz) & 15;
@@ -102,9 +103,13 @@ export class WaterSim {
     return typeof performance !== 'undefined' ? performance.now() : Date.now();
   }
 
-  _key(x, y, z) { return x + ',' + y + ',' + z; }
+  _key(x, y, z) { return this.world.blockKey(x, y, z); }
 
   schedule(x, y, z, delay = WATER_TICK_MS) {
+    if (!this.world.contains(x, z)) return;
+    const point = this.world.blockPoint(x, z);
+    x = point.x;
+    z = point.z;
     const t = this._now() + delay;
     const k = this._key(x, y, z);
     const prev = this._scheduled.get(k);
@@ -298,6 +303,7 @@ export class WaterSim {
     const options = [];
     for (const [dx, dz] of SIDES) {
       const nx = x + dx, nz = z + dz;
+      if (!world.contains(nx, nz)) continue;
       if (!isWaterReplaceable(world.getBlock(nx, y, nz))) continue;
       options.push({ nx, nz, weight: this._flowWeight(nx, y, nz) });
     }
@@ -320,6 +326,7 @@ export class WaterSim {
       if (dist >= 4) continue;
       for (const [dx, dz] of SIDES) {
         const nx = cx + dx, nz = cz + dz;
+        if (!world.contains(nx, nz)) continue;
         const nid = world.getBlock(nx, cy, nz);
         if (!isWaterReplaceable(nid) && nid !== BLOCK.WATER) continue;
         const k = this._key(nx, cy, nz);
