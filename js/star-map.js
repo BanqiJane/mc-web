@@ -1,4 +1,4 @@
-import { systemElevationLy } from './galaxy.js';
+import { findBody, planetMoons, systemElevationLy } from './galaxy.js';
 import { orbitAngle, orbitPeriod, rotationAngle, rotationPeriod, solarDayPeriod } from './orbits.js';
 
 const PLANET_COLORS = {
@@ -127,7 +127,7 @@ export class StarMap {
     if (this.root.open) return;
     this.galaxy = galaxy;
     this.currentSystem = galaxy.getSystem(currentSystemId);
-    this.currentPlanet = this.currentSystem?.planets.find(planet => planet.id === currentPlanetId);
+    this.currentPlanet = findBody(this.currentSystem, currentPlanetId);
     this.position = Number.isFinite(position?.x) && Number.isFinite(position?.y)
       ? { x: position.x, y: position.y, elevationLy: position.elevationLy }
       : this.currentSystem;
@@ -150,7 +150,7 @@ export class StarMap {
     const initial = this.waypointSystem ?? this.currentSystem ?? nearest ?? galaxy.getSystem(galaxy.homeSystemId);
     this.selectSystem(initial);
     if (this.waypoint && initial.id === this.waypoint.systemId) {
-      this.selectPlanet(initial.planets.find(planet => planet.id === this.waypoint.planetId) ?? null);
+      this.selectPlanet(findBody(initial, this.waypoint.planetId));
     }
     this.layoutSector();
     if (this.orbitFrame === null) this.orbitFrame = requestAnimationFrame(this.tickOrbits);
@@ -320,7 +320,7 @@ export class StarMap {
     this.renderOrbits();
     this.renderRoutes();
     const preferred = system.id === this.currentSystem?.id && this.currentPlanet
-      ? system.planets.find(planet => planet.id === this.currentPlanet.id)
+      ? findBody(system, this.currentPlanet.id)
       : system.planets.find(planet => planet.config.type === 'life');
     this.selectPlanet(preferred ?? system.planets[0]);
   }
@@ -390,6 +390,32 @@ export class StarMap {
       this.planetMarkers.set(planet.id, { point, chip, ring, planet, distance });
       orbits.append(point);
       list.append(chip);
+
+      for (const moon of planetMoons(this.system, planet.id)) {
+        const moonColor = PLANET_COLORS[moon.config.type];
+        const moonPoint = marker('star-point star-orbit-planet', moon.name, moonColor);
+        moonPoint.tabIndex = -1;
+        moonPoint.style.setProperty('--marker-size', `${3.5 + moon.sizeBlocks / 700}px`);
+        const moonChip = marker('star-chip', `↳ ${moon.name}`, moonColor);
+        const tag = document.createElement('small');
+        tag.textContent = '卫星';
+        moonChip.append(tag);
+        for (const button of [moonPoint, moonChip]) {
+          button.dataset.planet = moon.id;
+          if (this.system.id === this.currentSystem?.id && moon.id === this.currentPlanet?.id) {
+            button.dataset.current = '';
+          }
+          button.title = `${moon.name} · ${moon.config.label}`;
+          button.setAttribute('aria-label', button.title);
+          button.addEventListener('click', () => this.selectPlanet(moon));
+        }
+        this.planetMarkers.set(moon.id, {
+          point: moonPoint, chip: moonChip, ring: null, planet: moon,
+          parentId: planet.id, moonDistance: 2.6 + moon.moonIndex * 1.8,
+        });
+        orbits.append(moonPoint);
+        list.append(moonChip);
+      }
     }
     orbits.append(sun);
     this.orbitTime = null;
@@ -402,11 +428,25 @@ export class StarMap {
     if (seconds === this.orbitTime) return;
     this.orbitTime = seconds;
 
+    const hostCoords = new Map();
     for (const { point, planet, distance } of this.planetMarkers.values()) {
-      if (!planet) continue;
+      if (!planet || planet.isMoon) continue;
       const angle = orbitAngle(this.system, planet, seconds);
       const x = 50 + distance * Math.cos(angle);
       const y = 50 + distance * Math.sin(angle);
+      hostCoords.set(planet.id, { x, y });
+      point.style.left = `${x}%`;
+      point.style.top = `${y}%`;
+      point.toggleAttribute('data-label-above', y > 78);
+      point.style.setProperty('--planet-rotation', `${rotationAngle(this.system, planet, seconds)}rad`);
+    }
+    for (const { point, planet, parentId, moonDistance } of this.planetMarkers.values()) {
+      if (!planet?.isMoon) continue;
+      const host = hostCoords.get(parentId);
+      if (!host) continue;
+      const angle = orbitAngle(this.system, planet, seconds);
+      const x = host.x + moonDistance * Math.cos(angle);
+      const y = host.y + moonDistance * Math.sin(angle);
       point.style.left = `${x}%`;
       point.style.top = `${y}%`;
       point.toggleAttribute('data-label-above', y > 78);
@@ -453,8 +493,10 @@ export class StarMap {
     const localPlanet = !interstellar && !!planet && planet.id === this.currentPlanet?.id;
     const facts = planet ? [
       planet.config.label,
-      planet.inHabitableZone ? '宜居带内' : '宜居带外',
-      `${number(planet.orbitAU)} AU`,
+      planet.config.atmosphere?.hasAtmosphere ? '有大气与云层' : '无大气（真空）',
+      planet.isMoon ? '天然卫星' : (planet.inHabitableZone ? '宜居带内' : '宜居带外'),
+      ...(planet.isMoon ? [] : [`${number(planet.orbitAU)} AU`]),
+      ...(!planet.isMoon && planetMoons(system, planet.id).length ? [`${planetMoons(system, planet.id).length} 颗卫星`] : []),
       `赤道一圈 ${number(planet.sizeBlocks)} 格`,
     ] : [system.star.label, `${system.planets.length} 颗行星`];
     if (interstellar && this.position) {

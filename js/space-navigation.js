@@ -1,4 +1,4 @@
-import { systemElevationLy } from './galaxy.js';
+import { findBody, planetMoons, systemElevationLy } from './galaxy.js';
 import { bodyOrientation, orbitAngle, orbitAngularSpeed } from './orbits.js';
 import {
   APPROACH_ALTITUDE, FLIGHT_PITCH_LIMIT, HANDOFF_ALTITUDE, SURFACE_EYE, orbitRadiusAtHeight,
@@ -21,13 +21,57 @@ export function spaceSystemRadius(system) {
   return 12 + 16 * Math.sqrt(luminosity) * (5772 / temperature) ** 2;
 }
 
+export function spaceMoonOrbit(system, moon) {
+  const parent = system.planets.find(planet => planet.id === moon.parentId);
+  if (!parent) return 0;
+  const siblings = planetMoons(system, parent.id);
+  let outer = spacePlanetEntryRadius(parent) + 10;
+  for (const sibling of siblings) {
+    const r = spacePlanetEntryRadius(sibling);
+    const orbit = outer + r + 8;
+    if (sibling.id === moon.id) return orbit;
+    outer = orbit + r;
+  }
+  return outer + spacePlanetEntryRadius(moon) + 8;
+}
+
+function planetSystemOuterRadius(system, planet) {
+  const moons = planetMoons(system, planet.id);
+  if (!moons.length) return spacePlanetEntryRadius(planet);
+  const last = moons.at(-1);
+  return spaceMoonOrbit(system, last) + spacePlanetEntryRadius(last);
+}
+
 export function spacePlanetOrbit(system, body) {
+  if (body.isMoon) return spaceMoonOrbit(system, body);
   const index = system.planets.findIndex(planet => planet.id === body.id);
-  // 宜居带随光度改变。将同样受光的轨道放在相近可飞距离，并留出大气层的间隔。
-  return 84 + 170 * body.orbitAU / Math.sqrt(system.star.luminosity) + 72 * Math.max(0, index);
+  const lumSqrt = Math.sqrt(system.star.luminosity);
+  let orbit = 0;
+  let prevOuter = spaceSystemRadius(system);
+  for (let i = 0; i <= Math.max(0, index); i++) {
+    const planet = system.planets[i];
+    const outer = planetSystemOuterRadius(system, planet);
+    // 宜居带随光度改变。将同样受光的轨道放在相近可飞距离，并为卫星系统留出安全间隔。
+    const base = 84 + 170 * planet.orbitAU / lumSqrt + 72 * i;
+    orbit = Math.max(base, prevOuter + outer + 18);
+    prevOuter = orbit + outer;
+  }
+  return orbit;
 }
 
 export function spacePlanetPosition(system, body, time = 0) {
+  if (body.isMoon) {
+    const parent = system.planets.find(planet => planet.id === body.parentId);
+    const hostPos = spacePlanetPosition(system, parent, time);
+    const orbit = spaceMoonOrbit(system, body);
+    const angle = orbitAngle(system, body, time);
+    const inc = body.inclination ?? 0;
+    return {
+      x: hostPos.x + orbit * Math.cos(angle),
+      y: hostPos.y + orbit * Math.sin(angle) * Math.sin(inc),
+      z: hostPos.z + orbit * Math.sin(angle) * Math.cos(inc),
+    };
+  }
   const center = spaceSystemPosition(system);
   const orbit = spacePlanetOrbit(system, body);
   const angle = orbitAngle(system, body, time);
@@ -35,6 +79,19 @@ export function spacePlanetPosition(system, body, time = 0) {
 }
 
 export function spacePlanetVelocity(system, body, time = 0) {
+  if (body.isMoon) {
+    const parent = system.planets.find(planet => planet.id === body.parentId);
+    const hostVel = spacePlanetVelocity(system, parent, time);
+    const orbit = spaceMoonOrbit(system, body);
+    const angle = orbitAngle(system, body, time);
+    const speed = orbit * orbitAngularSpeed(system, body);
+    const inc = body.inclination ?? 0;
+    return {
+      x: hostVel.x - speed * Math.sin(angle),
+      y: hostVel.y + speed * Math.cos(angle) * Math.sin(inc),
+      z: hostVel.z + speed * Math.cos(angle) * Math.cos(inc),
+    };
+  }
   const angle = orbitAngle(system, body, time);
   const speed = spacePlanetOrbit(system, body) * orbitAngularSpeed(system, body);
   return { x: -speed * Math.sin(angle), y: 0, z: speed * Math.cos(angle) };
@@ -84,7 +141,7 @@ export function migrateStaticFlight(galaxy, flightState, sourceSystem, sourceBod
   if (!flightState) return flightState;
   const chart = flightState.surfaceChart;
   const chartSystem = chart && galaxy.getSystem(chart.systemId);
-  const chartBody = chartSystem?.planets.find(body => body.id === chart.bodyId);
+  const chartBody = findBody(chartSystem, chart?.bodyId);
   const system = chartBody ? chartSystem : sourceSystem;
   const body = chartBody ?? sourceBody;
   if (!system || !body) return flightState;
@@ -103,10 +160,10 @@ export function readFlightCheckpoint(galaxy, data) {
   if (!data || ![data.x, data.y, data.z, data.yaw, data.pitch].every(Number.isFinite)
     || ![data.x, data.y, data.z].every(value => Math.abs(value) < Number.MAX_SAFE_INTEGER)) return null;
   const system = typeof data.targetSystemId === 'string' ? galaxy.getSystem(data.targetSystemId) : null;
-  const body = system?.planets.find(planet => planet.id === data.targetBodyId);
+  const body = findBody(system, data.targetBodyId);
   const chart = data.surfaceChart;
   const chartSystem = typeof chart?.systemId === 'string' ? galaxy.getSystem(chart.systemId) : null;
-  const chartBody = chartSystem?.planets.find(planet => planet.id === chart.bodyId);
+  const chartBody = findBody(chartSystem, chart?.bodyId);
   const chartValid = chartBody && [chart.x, chart.z].every(value =>
     Number.isFinite(value) && Math.abs(value) < Number.MAX_SAFE_INTEGER);
   return {

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { findBody, systemBodies } from './galaxy.js';
 import { hash2 } from './noise.js';
 import { bodyOrientation, rotationAngularSpeed, unrotateBodyVector } from './orbits.js';
 import { buildOrbitalSurfaceMap, createOrbitalSurfaceMapJob } from './space-terrain.js';
@@ -44,7 +45,7 @@ const PLANET_FRAGMENT = /* glsl */ `
   varying vec2 surfaceUV;
   uniform sampler2D surfaceMap;
   uniform vec3 airColor, sunlight, eyeDirection, sunColor;
-  uniform float cloudCover, mapSeed;
+  uniform float cloudCover, airStrength, mapSeed;
 
   float hash(vec3 value) {
     vec3 p = fract(value * 0.1031 + mapSeed);
@@ -70,7 +71,7 @@ const PLANET_FRAGMENT = /* glsl */ `
     float day = smoothstep(-0.12, 0.82, dot(n, sunlight));
     float rim = pow(1.0 - max(0.0, dot(n, eyeDirection)), 3.8);
     vec3 color = ground * (0.19 + 0.89 * day) * mix(vec3(1.0), sunColor, 0.24 * day);
-    color += airColor * rim * (0.2 + 0.47 * day) * (0.28 + 0.72 * cloudCover);
+    color += airColor * rim * (0.2 + 0.47 * day) * airStrength;
     gl_FragColor = vec4(color, 1.0);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
@@ -84,12 +85,12 @@ function vector(point) {
 function createLayout(system, time) {
   const center = vector(spaceSystemPosition(system));
   const star = { system, body: null, center, radius: spaceSystemRadius(system) };
-  const planets = system.planets.map(body => ({
+  const planets = systemBodies(system).map(body => ({
     system, body, center: vector(spacePlanetPosition(system, body, time)),
     orientation: bodyOrientation(system, body, time),
     radius: spacePlanetEntryRadius(body), orbit: spacePlanetOrbit(system, body),
   }));
-  const radius = Math.max(star.radius, ...planets.map(planet => planet.orbit + planet.radius));
+  const radius = Math.max(star.radius, ...planets.map(planet => planet.center.distanceTo(center) + planet.radius));
   return { system, center, star, planets, radius };
 }
 
@@ -107,6 +108,7 @@ function surfaceTexture({ pixels, width, height }) {
 function makePlanetMaterial(planet, star) {
   const { body } = planet;
   const [air, cloudCover] = PLANET_LIGHT[body.config.type];
+  const hasAtmosphere = body.config.atmosphere?.hasAtmosphere !== false;
   // 小比例底图也来自该行星本身，完整贴图就绪后一次替换。
   const surfaceMap = surfaceTexture(buildOrbitalSurfaceMap(body, 4, 2));
   return new THREE.ShaderMaterial({
@@ -118,7 +120,8 @@ function makePlanetMaterial(planet, star) {
       sunlight: { value: new THREE.Vector3() },
       eyeDirection: { value: new THREE.Vector3() },
       sunColor: { value: new THREE.Color(star.system.star.color) },
-      cloudCover: { value: cloudCover },
+      cloudCover: { value: hasAtmosphere ? cloudCover : 0 },
+      airStrength: { value: hasAtmosphere ? (0.28 + 0.72 * cloudCover) : 0 },
       mapSeed: { value: (body.seed >>> 0) / 4294967296 },
     },
   });
@@ -222,7 +225,7 @@ export class SpaceFlight {
       this.surfaceChart = state.surfaceChart ?? null;
       if (state.targetSystemId) {
         const targetSystem = galaxy.getSystem(state.targetSystemId);
-        this.setTarget(targetSystem, targetSystem.planets.find(planet => planet.id === state.targetBodyId));
+        this.setTarget(targetSystem, findBody(targetSystem, state.targetBodyId));
       }
     } else {
       this.followSurface(system, body, player);
@@ -334,7 +337,7 @@ export class SpaceFlight {
     }
     const actualSystem = this.galaxy.getSystem(system.id);
     if (!actualSystem) return false;
-    const actualBody = body ? actualSystem.planets.find(planet => planet.id === body.id) : null;
+    const actualBody = body ? findBody(actualSystem, body.id) : null;
     if (body && !actualBody) return false;
     const center = vector(actualBody ? spacePlanetPosition(actualSystem, actualBody, this.time) : spaceSystemPosition(actualSystem));
     this.target = { system: actualSystem, body: actualBody, center };
@@ -414,13 +417,24 @@ export class SpaceFlight {
     atmosphere.position.copy(mesh.position);
     group.add(mesh, atmosphere);
     const ring = [];
-    for (let i = 0; i < 128; i++) {
-      const angle = i / 128 * Math.PI * 2;
-      ring.push(new THREE.Vector3(Math.cos(angle) * planet.orbit, 0, Math.sin(angle) * planet.orbit));
+    const inc = planet.body.inclination ?? 0;
+    const segments = planet.body.isMoon ? 72 : 128;
+    for (let i = 0; i < segments; i++) {
+      const angle = i / segments * Math.PI * 2;
+      ring.push(new THREE.Vector3(
+        Math.cos(angle) * planet.orbit,
+        Math.sin(angle) * planet.orbit * Math.sin(inc),
+        Math.sin(angle) * planet.orbit * Math.cos(inc),
+      ));
     }
-    group.add(new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(ring),
-      new THREE.LineBasicMaterial({ color: '#6d91bb', transparent: true, opacity: 0.16, depthWrite: false })));
-    planetViews.push({ mesh, atmosphere, planet, mapLevel: 0, mapJob: null, detailed: false });
+    const orbitLine = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(ring),
+      new THREE.LineBasicMaterial({
+        color: planet.body.isMoon ? '#9bb4d4' : '#6d91bb',
+        transparent: true, opacity: planet.body.isMoon ? 0.14 : 0.16, depthWrite: false,
+      }));
+    group.add(orbitLine);
+    const parentPlanet = planet.body.isMoon ? layout.planets.find(p => p.body.id === planet.body.parentId) ?? null : null;
+    planetViews.push({ mesh, atmosphere, orbitLine, parentPlanet, planet, mapLevel: 0, mapJob: null, detailed: false });
   }
 
   syncCamera() {
@@ -512,11 +526,12 @@ export class SpaceFlight {
       const { group, halo, layout } = this.local;
       group.position.copy(layout.center).sub(this.position);
       halo.position.copy(this.position).sub(layout.center).setLength(layout.star.radius * 0.5);
-      for (const { mesh, atmosphere, planet } of this.local.planetViews) {
+      for (const { mesh, atmosphere, orbitLine, parentPlanet, planet } of this.local.planetViews) {
         const { center, orientation } = planet;
         mesh.position.copy(center).sub(layout.center);
         mesh.quaternion.copy(orientation);
         atmosphere.position.copy(mesh.position);
+        if (parentPlanet) orbitLine.position.copy(parentPlanet.center).sub(layout.center);
         const sunlight = atmosphere.material.uniforms.uSunlight.value.copy(layout.center).sub(center).normalize();
         const eyeDirection = mesh.material.uniforms.eyeDirection.value.copy(this.position).sub(center).normalize();
         eyeDirection.copy(unrotateBodyVector(orientation, eyeDirection));

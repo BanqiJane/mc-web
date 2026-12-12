@@ -542,17 +542,22 @@ void main() {
 `;
 
 export function createAtmosphereMesh(body, radius, outerRadius, sunlight) {
-  const air = AIR_PROFILES[body.config.type] ?? AIR_PROFILES.mineral;
+  const profile = body.config.atmosphere;
+  const fallback = AIR_PROFILES[body.config.type] ?? AIR_PROFILES.mineral;
+  const hasAtmosphere = profile ? profile.hasAtmosphere : fallback.density > 0;
+  const color = profile?.airColor ?? fallback.color;
+  const scaleHeight = profile?.scaleHeight ?? fallback.scaleHeight;
+  const density = hasAtmosphere ? (profile?.density ?? fallback.density) : 0;
   const material = new THREE.ShaderMaterial({
     vertexShader: ATMOSPHERE_VERTEX,
     fragmentShader: ATMOSPHERE_FRAGMENT,
     uniforms: {
-      uAirColor: { value: new THREE.Color(air.color) },
+      uAirColor: { value: new THREE.Color(color) },
       uSunlight: { value: new THREE.Vector3().copy(sunlight).normalize() },
       uSolidRadius: { value: radius },
       uOuterRadius: { value: outerRadius },
-      uScaleHeight: { value: surfaceScale(body) * air.scaleHeight },
-      uDensity: { value: air.density },
+      uScaleHeight: { value: Math.max(1e-4, surfaceScale(body) * (scaleHeight || 1)) },
+      uDensity: { value: density },
       uInsideAtmosphere: { value: false },
     },
     side: THREE.DoubleSide,
@@ -562,10 +567,12 @@ export function createAtmosphereMesh(body, radius, outerRadius, sunlight) {
   });
   const mesh = new THREE.Mesh(new THREE.SphereGeometry(outerRadius, 44, 28), material);
   mesh.renderOrder = 4;
+  mesh.visible = hasAtmosphere;
   return mesh;
 }
 
 export function updateAtmosphereView(mesh, cameraDistance) {
+  if (!mesh.visible) return;
   const { uniforms } = mesh.material;
   const inside = cameraDistance < uniforms.uOuterRadius.value;
   uniforms.uInsideAtmosphere.value = inside;

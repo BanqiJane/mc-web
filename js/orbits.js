@@ -9,8 +9,16 @@ function keplerFactor(system, body) {
   return body.orbitAU * Math.sqrt(body.orbitAU / system.star.mass);
 }
 
-/** 圆轨道周期，单位为仿真秒。同星系的所有轨道共用时间缩放。 */
+function parentPlanet(system, body) {
+  return body.isMoon ? system.planets.find((planet) => planet.id === body.parentId) ?? null : null;
+}
+
+/** 圆轨道周期，单位为仿真秒。卫星绕主星公转，行星绕恒星公转。 */
 export function orbitPeriod(system, body) {
+  if (body.isMoon) {
+    const step = 1 + (body.moonIndex ?? 0) * 0.65;
+    return (160 + Math.floor(hash2(73, 29, body.seed) * 90)) * step * Math.sqrt(step);
+  }
   const firstOrbit = keplerFactor(system, system.planets[0]);
   const scale = Math.max(REFERENCE_YEAR_SECONDS, MIN_INNER_YEAR_SECONDS / firstOrbit);
   return keplerFactor(system, body) * scale;
@@ -37,7 +45,8 @@ export function solarDayPeriod(system, body) {
 }
 
 export function rotationAngularSpeed(system, body) {
-  return orbitAngularSpeed(system, body) + TAU / solarDayPeriod(system, body);
+  const solarHost = parentPlanet(system, body) ?? body;
+  return orbitAngularSpeed(system, solarHost) + TAU / solarDayPeriod(system, body);
 }
 
 /** 相对于恒星背景的恒星日，比太阳日略短。 */
@@ -72,7 +81,8 @@ export function surfaceSunDirection(system, body, seconds, x, z) {
 
 export function rotationAngle(system, body, seconds = 0) {
   // 顺行自转必须同时补偿这一段公转，才会经历完整的太阳日。
-  const phase = orbitAngle(system, body, seconds) + TAU * solarTimeOfDay(system, body, seconds) - Math.PI;
+  const solarHost = parentPlanet(system, body) ?? body;
+  const phase = orbitAngle(system, solarHost, seconds) + TAU * solarTimeOfDay(system, body, seconds) - Math.PI;
   return wrap(phase, TAU);
 }
 

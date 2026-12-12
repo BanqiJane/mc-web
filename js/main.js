@@ -6,8 +6,10 @@ import { World, HEIGHT, CHUNK, isRandomTickable } from './world.js';
 import { openVoyage, surfaceUrl, spaceUrl, archiveUrl } from './voyage.js';
 import { StarMap, SpaceHUD } from './star-map.js';
 import { SpaceFlight } from './space-flight.js';
-import { HANDOFF_ALTITUDE, APPROACH_ALTITUDE, smoothBand, surfaceFrame, surfaceVelocityToOrbit } from './planet-frame.js';
-import { bodyOrientation, secondsForSolarTime, solarTimeOfDay, surfaceSunDirection } from './orbits.js';
+import { planetMoons } from './galaxy.js';
+import { HANDOFF_ALTITUDE, APPROACH_ALTITUDE, orbitVectorToSurface, smoothBand, spacePlanetRadius, surfaceFrame, surfaceVelocityToOrbit } from './planet-frame.js';
+import { bodyOrientation, secondsForSolarTime, solarTimeOfDay, surfaceSunDirection, unrotateBodyVector } from './orbits.js';
+import { spacePlanetPosition } from './space-navigation.js';
 import { PlanetView, PREPARE_HEIGHT } from './planet-view.js';
 import { wrapSurfaceX } from './surface-topology.js';
 import { SurfacePreloader } from './terrain-streaming.js';
@@ -17,6 +19,7 @@ import { hash2 } from './noise.js';
 import { Player } from './player.js';
 import { BLOCK, BLOCKS, ITEM, ITEMS, matOpaque, matTrans, lightUniforms, makeCrackTextures, itemStack, maxStackSize, toolDurability } from './blocks.js';
 import { Clouds } from './clouds.js';
+import { DistantTerrain } from './distant-terrain.js';
 import { Inventory } from './inventory.js';
 import { InventoryUI, thumbURL, nameOf } from './ui.js';
 import { ContainerUI } from './container.js';
@@ -43,6 +46,7 @@ const settings = {
   mobSpawn: true,            // 怪物生成（关闭后不再生成新生物）
   fov: 75,                  // 视野角
   renderDist: RENDER_DIST,  // 渲染距离（区块）
+  viewDist: 16,             // 视野距离（远景 LOD，区块）
   sensitivity: 1,           // 鼠标灵敏度倍率
   smoothLighting: true,     // 平滑光照（逐顶点光照 + AO）
   brightness: 0.5,          // 亮度 0..1（洞穴/夜晚最低亮度）
@@ -73,10 +77,16 @@ let fogFarNow = RENDER_DIST * 16 + 8;
 scene.fog = new THREE.Fog(0x87ceeb, fogNearNow, fogFarNow);
 // 背景色由昼夜循环动态设置
 function recomputeFog() {
-  const d = settings.renderDist * 16;
-  fogNearNow = d * 0.55;
-  fogFarNow = d + 8;
+  const effectiveChunks = Math.max(settings.renderDist, settings.viewDist);
+  const d = effectiveChunks * 16;
+  fogNearNow = d * 0.58;
+  fogFarNow = d + 16;
   if (!underwater) { scene.fog.near = fogNearNow; scene.fog.far = fogFarNow; }
+  const desiredFar = Math.max(450, d + 180);
+  if (camera.far !== desiredFar) {
+    camera.far = desiredFar;
+    camera.updateProjectionMatrix();
+  }
 }
 
 const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 400);
@@ -170,8 +180,9 @@ const highlight = new THREE.LineSegments(
 highlight.visible = false;
 scene.add(highlight);
 
-// ---------- 云层 ----------
+// ---------- 云层与远景地形 ----------
 const clouds = new Clouds(scene, seed, world.surfaceSize);
+const distantTerrain = new DistantTerrain(scene);
 const planetView = new PlanetView(clouds);
 clouds.update(0, player.pos.x, player.pos.z);
 
@@ -197,7 +208,97 @@ function makeBody(size, color) {
   return m;
 }
 const sun = makeBody(26, 0xfff3b0);
-const moon = makeBody(17, 0xdde4ff);
+
+// 真实卫星 / 主星天体（根据轨道实时位置和受光相位绘制）
+const SKY_BODY_COLORS = {
+  life: '#5ca46e',
+  ocean: '#3c82c8',
+  desert: '#d4a86e',
+  mineral: '#9a9da8',
+  ice: '#cce4f5',
+};
+const SKY_BODY_DIST = 330;
+const skyBodyGeo = new THREE.SphereGeometry(1, 24, 16);
+const skyBodies = {
+  group: new THREE.Group(),
+  entries: [],
+  configure(sys, curBody) {
+    for (const entry of this.entries) {
+      this.group.remove(entry.mesh);
+      entry.mesh.material.dispose();
+    }
+    this.entries = [];
+    if (!sys || !curBody) return;
+    const neighbors = curBody.isMoon
+      ? [
+        sys.planets.find(p => p.id === curBody.parentId),
+        ...planetMoons(sys, curBody.parentId).filter(m => m.id !== curBody.id),
+      ].filter(Boolean)
+      : planetMoons(sys, curBody.id);
+    for (const other of neighbors) {
+      const mat = new THREE.ShaderMaterial({
+        transparent: true, depthWrite: false, fog: false,
+        uniforms: {
+          uColor: { value: new THREE.Color(SKY_BODY_COLORS[other.config.type] ?? '#9a9da8') },
+          uSunDir: { value: new THREE.Vector3(0, 1, 0) },
+          uOpacity: { value: 1 },
+        },
+        vertexShader: `
+          varying vec3 vWorldNormal;
+          void main() {
+            vWorldNormal = normalize(normal);
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }`,
+        fragmentShader: `
+          varying vec3 vWorldNormal;
+          uniform vec3 uColor, uSunDir;
+          uniform float uOpacity;
+          void main() {
+            float lit = smoothstep(-0.12, 0.72, dot(normalize(vWorldNormal), uSunDir));
+            vec3 col = uColor * (0.06 + 0.94 * lit);
+            gl_FragColor = vec4(col, uOpacity);
+            #include <colorspace_fragment>
+          }`,
+      });
+      const mesh = new THREE.Mesh(skyBodyGeo, mat);
+      mesh.frustumCulled = false;
+      this.group.add(mesh);
+      this.entries.push({ body: other, mesh });
+    }
+  },
+  update(sys, curBody, seconds, x, z, sunDir, camPos) {
+    this.group.position.copy(camPos);
+    if (!sys || !curBody || !this.entries.length) return;
+    const selfPos = spacePlanetPosition(sys, curBody, seconds);
+    const frame = surfaceFrame(x, z, curBody.sizeBlocks);
+    const orient = bodyOrientation(sys, curBody, seconds);
+    for (const { body: other, mesh } of this.entries) {
+      const otherPos = spacePlanetPosition(sys, other, seconds);
+      const dx = otherPos.x - selfPos.x;
+      const dy = otherPos.y - selfPos.y;
+      const dz = otherPos.z - selfPos.z;
+      const dist = Math.hypot(dx, dy, dz);
+      if (dist <= 1e-6) { mesh.visible = false; continue; }
+      mesh.visible = true;
+      const dirBody = unrotateBodyVector(orient, { x: dx / dist, y: dy / dist, z: dz / dist });
+      const dirLocal = orbitVectorToSurface(frame, dirBody);
+      mesh.position.set(dirLocal.x * SKY_BODY_DIST, dirLocal.y * SKY_BODY_DIST, dirLocal.z * SKY_BODY_DIST);
+      mesh.scale.setScalar(SKY_BODY_DIST * (spacePlanetRadius(other) / dist));
+      mesh.material.uniforms.uSunDir.value.copy(sunDir);
+    }
+  },
+  setOpacity(opacity) {
+    for (const { mesh } of this.entries) mesh.material.uniforms.uOpacity.value = opacity;
+  },
+};
+scene.add(skyBodies.group);
+
+function hasSurfaceAtmosphere() {
+  return world.planet.atmosphere?.hasAtmosphere !== false;
+}
+function hasSurfaceClouds() {
+  return world.planet.atmosphere?.hasClouds !== false;
+}
 
 // 星空（随天球旋转）
 const starGroup = new THREE.Group();
@@ -209,9 +310,13 @@ const skyStars = new THREE.BufferGeometry();
 starGroup.add(new THREE.Points(skyStars, starMat));
 scene.add(starGroup);
 function configureSurfaceSky() {
-  C_DAY.setHex(world.planet.type === 'ice' ? 0xaacbea : 0x87ceeb);
+  clouds.setEnabled(hasSurfaceClouds());
+  skyBodies.configure(system, body);
+  C_DAY.set(world.planet.atmosphere?.skyColor ?? (world.planet.type === 'ice' ? '#aacbea' : '#87ceeb'));
   if (system) {
-    C_DAY.multiply(new THREE.Color(system.star.color).lerp(new THREE.Color(0xffffff), 0.72));
+    if (hasSurfaceAtmosphere()) {
+      C_DAY.multiply(new THREE.Color(system.star.color).lerp(new THREE.Color(0xffffff), 0.72));
+    }
     const radius = Math.sqrt(system.star.luminosity) * (5772 / system.star.temperature) ** 2;
     sun.scale.setScalar(THREE.MathUtils.clamp(radius / body.orbitAU, 0.4, 2.6));
   } else {
@@ -272,24 +377,30 @@ function updateDayNight() {
   }
   const elev = localSun.y;
   const dayF = sstep((elev + 0.14) / 0.28);      // 白天渐变系数
-  const light = 0.22 + 0.78 * dayF;             // 世界亮度（夜晚仍有月光）
+  const light = 0.22 + 0.78 * dayF;             // 世界亮度
   worldLight = light;
-  skyColor.lerpColors(C_NIGHT, C_DAY, dayF);
-  // 晨昏时的橙色调（日出日落各出现一次）
-  skyColor.lerp(C_SUNSET, Math.min(1, dayF * (1 - dayF) * 4) * 0.5);
+  const air = hasSurfaceAtmosphere();
+  if (air) {
+    skyColor.lerpColors(C_NIGHT, C_DAY, dayF);
+    // 晨昏时的橙色调（日出日落各出现一次）
+    skyColor.lerp(C_SUNSET, Math.min(1, dayF * (1 - dayF) * 4) * 0.5);
+  } else {
+    // 无大气星球：直接可见深空背景，无大气散射
+    skyColor.setHex(0x02050d);
+  }
   matOpaque.color.setScalar(light);
   matTrans.color.setScalar(light);
   lightUniforms.uDayLight.value = light;
   clouds.setLight(light);
+  distantTerrain.setLight(light);
   if (!underwaterFlag()) scene.fog.color.copy(skyColor);
 
   const cp = camera.position;
   sun.position.copy(cp).addScaledVector(localSun, SUN_DIST);
   sun.lookAt(cp);
-  moon.position.copy(cp).addScaledVector(localSun, -SUN_DIST);
-  moon.lookAt(cp);
+  skyBodies.update(system, body, simulationSeconds, player.pos.x, player.pos.z, localSun, cp);
   starGroup.position.copy(cp);
-  starMat.opacity = sstep((-elev + 0.02) / 0.2) * 0.9;
+  starMat.opacity = air ? sstep((-elev + 0.02) / 0.2) * 0.9 : 0.95;
 }
 
 // ---------- 挖掘裂纹覆盖层 ----------
@@ -1437,6 +1548,10 @@ function refreshMenuUI() {
   fovVal.textContent = settings.fov;
   rdRange.value = settings.renderDist;
   rdVal.textContent = settings.renderDist;
+  if (typeof vdRange !== 'undefined' && vdRange) {
+    vdRange.value = settings.viewDist;
+    vdVal.textContent = settings.viewDist;
+  }
   senRange.value = Math.round(settings.sensitivity * 100);
   senVal.textContent = Math.round(settings.sensitivity * 100) + '%';
   btnSmoothLight.textContent = settings.smoothLighting ? '开' : '关';
@@ -1487,6 +1602,15 @@ rdRange.addEventListener('input', () => {
   applySettings();
   rdVal.textContent = settings.renderDist;
 });
+const vdRange = document.getElementById('vdRange');
+const vdVal = document.getElementById('vdVal');
+if (vdRange) {
+  vdRange.addEventListener('input', () => {
+    settings.viewDist = +vdRange.value;
+    applySettings();
+    vdVal.textContent = settings.viewDist;
+  });
+}
 senRange.addEventListener('input', () => {
   settings.sensitivity = +senRange.value / 100;
   applySettings();
@@ -1970,6 +2094,7 @@ function adoptIncoming() {
   randomTickAccum = randomTickCount = 0;
   mapLastX = mapLastZ = Infinity;
   clouds.reset(seed, world.surfaceSize);
+  distantTerrain.reset();
   configureSurfaceSky();
 }
 
@@ -2002,28 +2127,31 @@ function enterAtmosphere(destination) {
 
 function renderSurface() {
   updateFlightHint();
-  if (!orbitalAddress() || (!player.fly && camera.position.y < 58 && fallbackTerrain === 0)) {
+  if (!orbitalAddress() || (!player.fly && camera.position.y < 128 && fallbackTerrain === 0)) {
     spaceHud.hide();
+    distantTerrain.update(world, player.pos.x, player.pos.z, settings.renderDist, settings.viewDist);
     renderer.render(scene, camera);
     hand.render();
     return;
   }
   if (camera.position.y >= PREPARE_HEIGHT || fallbackTerrain > 0 || !surfaceOrbit || planetView.warmPhase <= 5) alignOrbitView();
-  const mix = smoothBand(camera.position.y, 130, 158);
+  const mix = smoothBand(camera.position.y, 170, 198);
   spaceHud.blend(mix);
   if (mix > 0) {
     const status = surfaceOrbit.status();
     const position = { x: camera.position.x - chartOffset.x, y: camera.position.y, z: camera.position.z - chartOffset.y };
     const velocity = surfaceVelocityToOrbit(orbitalAddress().body, position, player.vel);
     status.speed = gameState === 'playing' ? Math.hypot(velocity.x, velocity.y, velocity.z) : 0;
-    status.location = `${orbitalAddress().body.name} · 高层大气`;
+    status.location = `${orbitalAddress().body.name} · ${hasSurfaceAtmosphere() ? '高层大气' : '近地轨道'}`;
     spaceHud.update(status);
   }
-  if (camera.position.y < 58 && fallbackTerrain === 0) {
+  if (camera.position.y < 128 && fallbackTerrain === 0) {
+    distantTerrain.update(world, player.pos.x, player.pos.z, settings.renderDist, settings.viewDist);
     renderer.render(scene, camera);
   } else {
+    if (distantTerrain.mesh) distantTerrain.mesh.visible = false;
     planetView.render(renderer, scene, camera, surfaceOrbit, world, {
-      sun, moon, stars: starMat, entities: surfaceEntities, skyColor, light: worldLight, chartOffset,
+      sun, skyBodies, stars: starMat, entities: surfaceEntities, skyColor, light: worldLight, chartOffset,
       system: orbitalAddress().system, fallbackTerrain,
     });
   }

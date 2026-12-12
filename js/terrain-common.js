@@ -2,7 +2,7 @@ import { BLOCK } from './block-ids.js';
 import { hash2 } from './noise.js';
 
 export const CHUNK = 16;
-export const HEIGHT = 64;
+export const HEIGHT = 128;
 
 /** 将一株树落在本区块内的部分写入缓冲区。树冠的形状只依赖树根坐标和种子。 */
 export function writeTree(data, bx, bz, wx, groundY, wz, trunkHeight, seed, root = null) {

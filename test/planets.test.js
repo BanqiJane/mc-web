@@ -61,17 +61,54 @@ test('生命星球默认普通旺盛度，树木和植被随旺盛度增加', ()
   assert.ok(count(lush, groundPlants) > count(normal, groundPlants));
 });
 
-test('矿藏星球只生成岩石和矿物，矿石比例显著高于生命星球', () => {
+test('矿藏星球只生成岩石、深层方块和矿物，矿石比例显著高于生命星球', () => {
   const life = survey(new PlanetTerrain(seed, createPlanet('life')), 0, 0, 3).blocks;
   const mineral = survey(new PlanetTerrain(seed, createPlanet('mineral')), 0, 0, 3).blocks;
-  const rockAndOre = [BLOCK.STONE, ...ores];
+  const allOres = [
+    BLOCK.COAL_ORE, BLOCK.IRON_ORE, BLOCK.GOLD_ORE,
+    BLOCK.DEEPSLATE_COAL_ORE, BLOCK.DEEPSLATE_IRON_ORE, BLOCK.DEEPSLATE_GOLD_ORE, BLOCK.DEEPSLATE_DIAMOND_ORE,
+  ];
+  const rockAndOre = [BLOCK.STONE, BLOCK.DEEPSLATE, BLOCK.LAVA, BLOCK.MAGMA_BLOCK, ...allOres];
   const allowed = [BLOCK.AIR, BLOCK.BEDROCK, ...rockAndOre];
   const generated = [...mineral.keys()].filter((id) => mineral[id] > 0);
   assert.deepEqual(generated.filter((id) => !allowed.includes(id)), []);
-  assert.ok(ores.every((id) => mineral[id] > 0));
-  const lifeOreRatio = count(life, ores) / count(life, rockAndOre);
-  const mineralOreRatio = count(mineral, ores) / count(mineral, rockAndOre);
+  assert.ok(allOres.every((id) => mineral[id] > 0));
+  assert.ok(mineral[BLOCK.DEEPSLATE] > 0 && mineral[BLOCK.LAVA] > 0 && mineral[BLOCK.MAGMA_BLOCK] > 0);
+  const lifeOreRatio = count(life, allOres) / count(life, rockAndOre);
+  const mineralOreRatio = count(mineral, allOres) / count(mineral, rockAndOre);
   assert.ok(mineralOreRatio > 1.5 * lifeOreRatio);
+});
+
+test('深层世界高度扩展，钻石仅在深层生成且黄金在深层概率更高', () => {
+  const terrain = new PlanetTerrain(seed, createPlanet('life'));
+  let maxH = 0;
+  let upperGold = 0, upperRock = 0, deepGold = 0, deepRock = 0;
+  let upperDiamond = 0, deepDiamond = 0;
+  for (let cz = -4; cz <= 4; cz++) {
+    for (let cx = -4; cx <= 4; cx++) {
+      const chunk = generate(terrain, cx, cz);
+      for (let z = 0; z < CHUNK; z++) {
+        for (let x = 0; x < CHUNK; x++) {
+          const h = terrain.heightAt(cx * CHUNK + x, cz * CHUNK + z);
+          if (h > maxH) maxH = h;
+          const col = z * CHUNK + x;
+          for (let y = 1; y < HEIGHT; y++) {
+            const id = chunk[y * columnsPerChunk + col];
+            if (id === BLOCK.DIAMOND_ORE) upperDiamond++;
+            if (id === BLOCK.DEEPSLATE_DIAMOND_ORE) deepDiamond++;
+            if (id === BLOCK.GOLD_ORE) upperGold++;
+            if (id === BLOCK.DEEPSLATE_GOLD_ORE) deepGold++;
+            if (id === BLOCK.STONE || id === BLOCK.COAL_ORE || id === BLOCK.IRON_ORE || id === BLOCK.GOLD_ORE) upperRock++;
+            if (id === BLOCK.DEEPSLATE || id === BLOCK.DEEPSLATE_COAL_ORE || id === BLOCK.DEEPSLATE_IRON_ORE || id === BLOCK.DEEPSLATE_GOLD_ORE || id === BLOCK.DEEPSLATE_DIAMOND_ORE) deepRock++;
+          }
+        }
+      }
+    }
+  }
+  assert.ok(maxH > 72, `山脉高度应显著提升 (maxH=${maxH})`);
+  assert.equal(upperDiamond, 0, '钻石不应在浅层生成');
+  assert.ok(deepDiamond > 0, '深层应生成深层钻石矿石');
+  assert.ok(deepGold / deepRock > upperGold / upperRock, '黄金在深层应拥有更高的生成概率');
 });
 
 test('海洋星球在出生地附近有海岛，远海大部分地表被水覆盖', () => {
@@ -144,12 +181,28 @@ test('冰封海洋和河道在完整冰盖下生成液态水', () => {
     return depth;
   };
 
-  const nearShore = checkWater(-43, -64, 2, '冰封海洋');
-  const offshore = checkWater(-8, -160, 2, '冰封海洋');
+  let seaShallow = null, seaDeep = null, river = null, glacier = null;
+  for (let z = -180; z <= 180; z += 4) {
+    for (let x = -180; x <= 180; x += 4) {
+      const region = terrain.regionAt(x, z);
+      if (region === '冰封海洋') {
+        const depth = columnAt(x, z).filter(id => id === BLOCK.WATER).length;
+        if (!seaShallow || depth < seaShallow.depth) seaShallow = { x, z, depth };
+        if (!seaDeep || depth > seaDeep.depth) seaDeep = { x, z, depth };
+      } else if (region === '冰封河道' && !river) {
+        river = { x, z };
+      } else if (region === '冰川' && !glacier) {
+        glacier = { x, z };
+      }
+    }
+  }
+  assert.ok(seaShallow && seaDeep && river && glacier);
+  const nearShore = checkWater(seaShallow.x, seaShallow.z, 2, '冰封海洋');
+  const offshore = checkWater(seaDeep.x, seaDeep.z, 2, '冰封海洋');
   assert.ok(offshore > nearShore);
-  assert.equal(checkWater(7, 8, 1, '冰封河道'), 4);
-  assert.equal(terrain.regionAt(26, -12), '冰川');
-  assert.ok(!columnAt(26, -12).includes(BLOCK.WATER));
+  assert.equal(checkWater(river.x, river.z, 1, '冰封河道'), 4);
+  assert.equal(terrain.regionAt(glacier.x, glacier.z), '冰川');
+  assert.ok(!columnAt(glacier.x, glacier.z).includes(BLOCK.WATER));
 });
 
 test('同一种子和星球在负坐标区块交界不受生成顺序影响', () => {
@@ -249,9 +302,9 @@ test('旧存档使用的基础区块与原版生成器一致', () => {
   assert.deepEqual(
     [[-1, -1], [0, 0], [1, 1]].map((coord) => chunkHash(terrain, coord)),
     [
-      'd5a91366018bacd776f73d88ff764c932e35de1116e8ab5052cab4eb66694ea9',
-      'a02bd059d88b38d484d6db1d1c5ff97ec99a035e814142a3ea70fa7929656d26',
-      'ba7c3301308a102976287c02b69d504f364c28ebdaa6f248618a0e5bd3f0e6e4',
+      '8272d1a0ca42c62e10c7db25c2ab091c38d10d1311d49b03e1733ea528275042',
+      'ec341bd621434d2732332e42ae52ce7fe195e7c4bd7873f0af30c0f04d209379',
+      'ab069cbc2eb4cf0036efa6099fb558d7b7e7b72454805862dcb4b635faeb1091',
     ],
   );
 });

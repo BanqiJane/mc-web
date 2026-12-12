@@ -1,4 +1,4 @@
-import { createGalaxy } from './galaxy.js';
+import { createGalaxy, findBody } from './galaxy.js';
 import { createPlanet } from './planets.js';
 import { loadSave } from './save.js';
 import { secondsForSolarTime } from './orbits.js';
@@ -157,7 +157,7 @@ function targetAt(galaxy, systemId, bodyId) {
   if (!system) return null;
   const body = bodyId === null
     ? system.planets.find((body) => body.config.type === 'life') ?? system.planets[0]
-    : system.planets.find((body) => body.id === bodyId);
+    : findBody(system, bodyId);
   return body ? { system, body } : null;
 }
 
@@ -194,7 +194,7 @@ function legacySimulationSeconds(surfaces, recent, home) {
 function readWaypoint(galaxy, waypoint) {
   const system = galaxy.getSystem(waypoint?.systemId);
   const planetId = waypoint?.planetId;
-  if (!system || (planetId !== null && !system.planets.some(body => body.id === planetId))) return null;
+  if (!system || (planetId !== null && !findBody(system, planetId))) return null;
   return { systemId: system.id, planetId };
 }
 

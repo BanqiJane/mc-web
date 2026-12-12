@@ -6,8 +6,8 @@ import { CHUNK } from './terrain-common.js';
 import { prepareAtmosphereMaterials, SurfacePreview } from './surface-preview.js';
 
 // 两端各留一段完全相同的渲染：低处是普通方块场景，高处只有轨道场景。
-export const PREPARE_HEIGHT = 46;
-const LOWER_SKY = 58;
+export const PREPARE_HEIGHT = 118;
+const LOWER_SKY = 128;
 const UPPER_SKY = HANDOFF_ALTITUDE - 16;
 
 function fullscreenScene(material) {
@@ -176,19 +176,21 @@ export class PlanetView {
     this.preview = null;
   }
 
-  render(renderer, scene, camera, orbit, world, { sun, moon, stars, entities, skyColor, light, chartOffset, system, fallbackTerrain }) {
+  render(renderer, scene, camera, orbit, world, { sun, skyBodies, stars, entities, skyColor, light, chartOffset, system, fallbackTerrain }) {
     const body = this.preview.body;
+    const hasAtmosphere = body.config.atmosphere?.hasAtmosphere !== false;
     const x = camera.position.x - chartOffset.x, z = camera.position.z - chartOffset.y;
     const y = camera.position.y;
     renderer.render(orbit.scene, orbit.camera);
     if (y >= UPPER_SKY) return;
 
-    const curve = smoothBand(y, LOWER_SKY, 108);
-    const detail = 1 - smoothBand(y, 95, 132);
-    const relief = 1 - smoothBand(y, 116, UPPER_SKY);
-    const distantTerrain = smoothBand(y, LOWER_SKY, 80);
-    const landscape = Math.max(fallbackTerrain, distantTerrain) * (1 - smoothBand(y, 128, UPPER_SKY));
-    const density = 1 - smoothBand(y, 78, 150);
+    const curve = smoothBand(y, LOWER_SKY, LOWER_SKY + 44);
+    const detail = 1 - smoothBand(y, LOWER_SKY + 32, LOWER_SKY + 64);
+    const relief = 1 - smoothBand(y, LOWER_SKY + 48, UPPER_SKY);
+    const distantTerrain = smoothBand(y, LOWER_SKY, LOWER_SKY + 22);
+    const landscape = Math.max(fallbackTerrain, distantTerrain) * (1 - smoothBand(y, LOWER_SKY + 60, UPPER_SKY));
+    const density = 1 - smoothBand(y, LOWER_SKY + 16, LOWER_SKY + 78);
+    const airDensity = hasAtmosphere ? density : 0;
     const { fog } = scene;
     const oldNear = fog.near, oldFar = fog.far, oldClip = camera.far;
     const background = scene.background, autoClear = renderer.autoClear;
@@ -197,7 +199,7 @@ export class PlanetView {
     renderer.autoClear = false;
     scene.background = null;
     // 相机位于真实块坐标。扩大高空地形绘制距离，逐步露出弯曲地平线。
-    const distance = smoothBand(y, LOWER_SKY, 146);
+    const distance = smoothBand(y, LOWER_SKY, LOWER_SKY + 76);
     const far = Math.max(oldClip, body.sizeBlocks);
     camera.far = far;
     camera.updateProjectionMatrix();
@@ -219,10 +221,10 @@ export class PlanetView {
     });
 
     try {
-      if (density > 0) {
+      if (airDensity > 0) {
         const u = this.air.uniforms;
         const tangent = Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2);
-        u.density.value = density;
+        u.density.value = airDensity;
         u.sky.value.copy(skyColor);
         u.upInView.value.set(0, 1, 0).applyQuaternion(this.inverseView.copy(camera.quaternion).invert());
         u.viewExtent.value.set(tangent * camera.aspect, tangent);
@@ -244,12 +246,13 @@ export class PlanetView {
         groundSun.x -= chartOffset.x; groundSun.z -= chartOffset.y;
         groundSun.normalize();
         this.sunTurn.setFromUnitVectors(groundSun, this.orbitSun);
-        this.sunBasis.identity().slerp(this.sunTurn, smoothBand(y, 58, 98));
+        this.sunBasis.identity().slerp(this.sunTurn, smoothBand(y, LOWER_SKY, LOWER_SKY + 40));
         sun.position.applyQuaternion(this.sunBasis).multiplyScalar(340).add(camera.position);
         sun.position.x += chartOffset.x; sun.position.z += chartOffset.y;
         sun.lookAt(camera.position);
       }
-      sun.material.opacity = moon.material.opacity = density;
+      sun.material.opacity = density;
+      if (skyBodies) skyBodies.setOpacity(density);
       stars.opacity *= density;
       world.scene.visible = detail > 0;
       // 展开图跨极时，贴近极点的曲面三角形会换面。
@@ -288,7 +291,8 @@ export class PlanetView {
       for (const mesh of world.scene.children) mesh.frustumCulled = true;
       entities.scale.setScalar(1);
       entities.position.set(0, 0, 0);
-      sun.material.opacity = moon.material.opacity = 1;
+      sun.material.opacity = 1;
+      if (skyBodies) skyBodies.setOpacity(1);
       sun.position.copy(this.originalSun);
       stars.opacity = starOpacity;
       fog.near = oldNear;

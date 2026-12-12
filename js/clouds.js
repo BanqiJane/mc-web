@@ -7,7 +7,7 @@ import { surfaceBlock } from './surface-topology.js';
 
 const CS = 8;        // 云单元边长（格）
 const R = 36;        // 生成半径（单元数）
-const CLOUD_Y = 80;  // 云层高度
+const CLOUD_Y = 122; // 云层高度
 const DRIFT = 0.6;    // 漂移速度（格/秒）
 
 export class Clouds {
@@ -21,6 +21,7 @@ export class Clouds {
       fog: false, depthWrite: false, side: THREE.DoubleSide,
     });
     this.mesh = null;
+    this.enabled = true;
     this._bx = 1e9;
     this._bz = 1e9;
     this._driftBuilt = -1e9;
@@ -48,7 +49,13 @@ export class Clouds {
     this._driftBuilt = -Infinity;
   }
 
+  setEnabled(enabled) {
+    this.enabled = !!enabled;
+    if (this.mesh) this.mesh.visible = this.enabled;
+  }
+
   update(dt, px, pz) {
+    if (!this.enabled) return;
     this.drift += dt * DRIFT;
     const bx = Math.floor((px + this.drift) / CS);
     const bz = Math.floor(pz / CS);
@@ -79,6 +86,7 @@ export class Clouds {
     geo.setIndex(ind);
     this.mesh = new THREE.Mesh(geo, this.mat);
     this.mesh.frustumCulled = false;
+    this.mesh.visible = this.enabled;
     this.scene.add(this.mesh);
   }
 

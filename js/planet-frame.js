@@ -1,10 +1,10 @@
 import { nearestSurfacePoint, surfacePoint, wrapSurfaceX } from './surface-topology.js';
 import { rotateBodyVector, unrotateBodyVector } from './orbits.js';
 
-export const SURFACE_DATUM = 16;
+export const SURFACE_DATUM = 44;
 export const SURFACE_EYE = 1.62;
-export const HANDOFF_ALTITUDE = 176;
-export const APPROACH_ALTITUDE = 700;
+export const HANDOFF_ALTITUDE = 216;
+export const APPROACH_ALTITUDE = 740;
 export const ATMOSPHERIC_FLIGHT_SPEED = 21.6;
 export const ATMOSPHERIC_CLIMB_SPEED = 15;
 
@@ -18,7 +18,7 @@ export function smoothBand(value, from, to) {
 }
 
 export function spacePlanetRadius(body) {
-  return 8 + body.sizeBlocks / 192;
+  return (body.isMoon ? 3 : 8) + body.sizeBlocks / 192;
 }
 
 export function surfaceScale(body) {

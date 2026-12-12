@@ -28,6 +28,8 @@ const T = {
   BIG_CHEST_TOP_L: 50, BIG_CHEST_TOP_R: 51,
   IRON_BLOCK: 52, IRON_BARS: 53, IRON_DOOR: 54, IRON_TRAPDOOR: 55,
   ICE: 56,
+  DEEPSLATE: 57, LAVA: 58, MAGMA_BLOCK: 59,
+  DEEPSLATE_COAL_ORE: 60, DEEPSLATE_IRON_ORE: 61, DEEPSLATE_GOLD_ORE: 62, DEEPSLATE_DIAMOND_ORE: 63,
 };
 
 /** 可复现的小型随机数生成器 */
@@ -118,6 +120,62 @@ drawOre(T.COAL_ORE, [38, 38, 40], 114);
 drawOre(T.IRON_ORE, [206, 166, 140], 115);
 drawOre(T.GOLD_ORE, [247, 233, 78], 116);
 drawOre(T.DIAMOND_ORE, [98, 231, 216], 117);
+// 深板岩底（深灰层理纹）
+function drawDeepslateBase(ti, seed) {
+  const [ox, oy] = tileOrigin(ti);
+  const rng = mulberry32(seed);
+  for (let y = 0; y < TILE; y++) {
+    const band = (y % 4 === 0) ? -10 : (y % 4 === 2 ? 6 : 0);
+    for (let x = 0; x < TILE; x++) {
+      const n = (rng() - 0.5) * 20 + band;
+      px(ox, oy, x, y, 64 + n, 64 + n, 70 + n);
+    }
+  }
+}
+drawDeepslateBase(T.DEEPSLATE, 201);
+function drawDeepslateOre(ti, color, seed) {
+  drawDeepslateBase(ti, seed);
+  const [ox, oy] = tileOrigin(ti);
+  const rng = mulberry32(seed + 11);
+  for (let i = 0; i < 5; i++) {
+    const bx = 1 + ((rng() * (TILE - 3)) | 0);
+    const by = 1 + ((rng() * (TILE - 3)) | 0);
+    for (let dy = 0; dy < 2; dy++)
+      for (let dx = 0; dx < 2; dx++) {
+        const n = (rng() - 0.5) * 24;
+        px(ox, oy, bx + dx, by + dy, color[0] + n, color[1] + n, color[2] + n);
+      }
+  }
+}
+drawDeepslateOre(T.DEEPSLATE_COAL_ORE, [30, 30, 34], 202);
+drawDeepslateOre(T.DEEPSLATE_IRON_ORE, [212, 172, 144], 203);
+drawDeepslateOre(T.DEEPSLATE_GOLD_ORE, [252, 235, 76], 204);
+drawDeepslateOre(T.DEEPSLATE_DIAMOND_ORE, [92, 238, 224], 205);
+// 岩浆（炽热橙红流动纹）
+{
+  const [ox, oy] = tileOrigin(T.LAVA);
+  const rng = mulberry32(206);
+  for (let y = 0; y < TILE; y++)
+    for (let x = 0; x < TILE; x++) {
+      const wave = Math.sin(x * 0.7 + y * 0.4) * 0.5 + 0.5;
+      const r = rng();
+      if (wave > 0.72 || r > 0.85) px(ox, oy, x, y, 255, 220 + (r * 30 | 0), 75);
+      else if (wave > 0.35) px(ox, oy, x, y, 238, 112 + (r * 45 | 0), 22);
+      else px(ox, oy, x, y, 185 + (r * 25 | 0), 48 + (r * 20 | 0), 12);
+    }
+}
+// 岩浆块（暗红玄武岩 + 炽热裂纹）
+{
+  const [ox, oy] = tileOrigin(T.MAGMA_BLOCK);
+  const rng = mulberry32(207);
+  for (let y = 0; y < TILE; y++)
+    for (let x = 0; x < TILE; x++) {
+      const crack = ((x * 3 + y * 5) % 11 === 0) || ((x * 5 - y * 3 + 32) % 13 === 0);
+      const r = rng();
+      if (crack) px(ox, oy, x, y, 250, 140 + (r * 80 | 0), 25);
+      else px(ox, oy, x, y, 48 + (r * 18 | 0), 24 + (r * 12 | 0), 22 + (r * 10 | 0));
+    }
+}
 // 圆石
 {
   const [ox, oy] = tileOrigin(T.COBBLE);
@@ -990,6 +1048,13 @@ export const BLOCKS = [
   { name: '铁活板门', solid: true, transparent: true, partial: true, shape: 'trapdoor',
     tiles: { top: T.IRON_TRAPDOOR, side: T.IRON_TRAPDOOR, bottom: T.IRON_TRAPDOOR }, hard: 5, mat: 'stone', minTier: 1 },
   { name: '冰块', solid: true, transparent: false, tiles: { top: T.ICE, side: T.ICE, bottom: T.ICE }, hard: 0.8, mat: 'stone' },
+  { name: '深板岩', solid: true, transparent: false, tiles: { top: T.DEEPSLATE, side: T.DEEPSLATE, bottom: T.DEEPSLATE }, hard: 4.5, mat: 'stone', minTier: 1 },
+  { name: '岩浆', solid: false, transparent: false, liquid: true, tiles: { top: T.LAVA, side: T.LAVA, bottom: T.LAVA }, hard: -1, light: 15 },
+  { name: '岩浆块', solid: true, transparent: false, tiles: { top: T.MAGMA_BLOCK, side: T.MAGMA_BLOCK, bottom: T.MAGMA_BLOCK }, hard: 1.5, mat: 'stone', minTier: 1, light: 6 },
+  { name: '深层煤矿石', solid: true, transparent: false, tiles: { top: T.DEEPSLATE_COAL_ORE, side: T.DEEPSLATE_COAL_ORE, bottom: T.DEEPSLATE_COAL_ORE }, hard: 4.5, drop: 105, dropBonus: ORE_DROP_BONUS, mat: 'stone', minTier: 1 },
+  { name: '深层铁矿石', solid: true, transparent: false, tiles: { top: T.DEEPSLATE_IRON_ORE, side: T.DEEPSLATE_IRON_ORE, bottom: T.DEEPSLATE_IRON_ORE }, hard: 5, drop: BLOCK.IRON_ORE, dropBonus: ORE_DROP_BONUS, mat: 'stone', minTier: 2 },
+  { name: '深层金矿石', solid: true, transparent: false, tiles: { top: T.DEEPSLATE_GOLD_ORE, side: T.DEEPSLATE_GOLD_ORE, bottom: T.DEEPSLATE_GOLD_ORE }, hard: 5, drop: BLOCK.GOLD_ORE, dropBonus: ORE_DROP_BONUS, mat: 'stone', minTier: 2 },
+  { name: '深层钻石矿石', solid: true, transparent: false, tiles: { top: T.DEEPSLATE_DIAMOND_ORE, side: T.DEEPSLATE_DIAMOND_ORE, bottom: T.DEEPSLATE_DIAMOND_ORE }, hard: 5.5, drop: 107, dropBonus: ORE_DROP_BONUS, mat: 'stone', minTier: 3 },
 ];
 
 // ---------- 光照属性表 ----------

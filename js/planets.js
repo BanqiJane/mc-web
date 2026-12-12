@@ -4,11 +4,26 @@ import { surfaceBlock } from './surface-topology.js';
 import { CHUNK, HEIGHT, writeTree } from './terrain-common.js';
 
 const PLANETS = {
-  life: { label: '生命星球', seaLevel: 16 },
-  mineral: { label: '矿藏星球', seaLevel: -1 },
-  ocean: { label: '海洋星球', seaLevel: 31 },
-  desert: { label: '沙漠星球', seaLevel: -1 },
-  ice: { label: '冰封星球', seaLevel: -1 },
+  life: {
+    label: '生命星球', seaLevel: 44,
+    atmosphere: Object.freeze({ hasAtmosphere: true, hasClouds: true, density: 1.55, scaleHeight: 42, skyColor: '#87ceeb', airColor: '#78c8ee', cloudCover: 0.8 }),
+  },
+  mineral: {
+    label: '矿藏星球', seaLevel: -1,
+    atmosphere: Object.freeze({ hasAtmosphere: false, hasClouds: false, density: 0, scaleHeight: 0, skyColor: '#02050d', airColor: '#000000', cloudCover: 0 }),
+  },
+  ocean: {
+    label: '海洋星球', seaLevel: 58,
+    atmosphere: Object.freeze({ hasAtmosphere: true, hasClouds: true, density: 1.7, scaleHeight: 46, skyColor: '#87ceeb', airColor: '#7dcbff', cloudCover: 0.6 }),
+  },
+  desert: {
+    label: '沙漠星球', seaLevel: -1,
+    atmosphere: Object.freeze({ hasAtmosphere: false, hasClouds: false, density: 0, scaleHeight: 0, skyColor: '#02050d', airColor: '#000000', cloudCover: 0 }),
+  },
+  ice: {
+    label: '冰封星球', seaLevel: -1,
+    atmosphere: Object.freeze({ hasAtmosphere: true, hasClouds: true, density: 0.95, scaleHeight: 34, skyColor: '#aacbea', airColor: '#b5dff5', cloudCover: 0.33 }),
+  },
 };
 
 const RICHNESS = {
@@ -22,13 +37,14 @@ export function createPlanet(type = 'life', richness = 'normal') {
   richness = typeof richness === 'string' ? richness.trim().toLowerCase() : '';
   if (!Object.hasOwn(PLANETS, type)) type = 'life';
   if (!Object.hasOwn(RICHNESS, richness)) richness = 'normal';
-  const { label, seaLevel } = PLANETS[type];
+  const { label, seaLevel, atmosphere } = PLANETS[type];
   return Object.freeze({
     type,
     richness: type === 'life' ? richness : null,
     label: type === 'life' ? `${label} · ${RICHNESS[richness].label}` : label,
     seaLevel,
     faunaDensity: type === 'life' ? RICHNESS[richness].fauna : 0,
+    atmosphere,
   });
 }
 
@@ -52,8 +68,10 @@ const SNOW_RIDGE = { label: '雪岭', top: BLOCK.SNOW, soil: BLOCK.STONE, depth:
 const LAYER = CHUNK * CHUNK;
 const HOME_X = 8;
 const HOME_Z = 8;
-const FROZEN_SEA_HEIGHT = 18;
-const POLAR_HEIGHT = { life: 40, mineral: 34, ocean: 13, desert: 20, ice: 44 };
+const FROZEN_SEA_HEIGHT = 46;
+export const DEEPSLATE_TOP = 28;
+const LAVA_LEVEL = 9;
+const POLAR_HEIGHT = { life: 74, mineral: 68, ocean: 36, desert: 52, ice: 78 };
 
 function smooth01(value) {
   const t = Math.max(0, Math.min(value, 1));
@@ -63,10 +81,10 @@ function smooth01(value) {
 const mix = (a, b, weight) => a + (b - a) * weight;
 
 function frozenReliefAt(x, z, seed) {
-  const basin = fbm2D(x * 0.005 + 59, z * 0.005 - 93, seed ^ 0x4c2f, 4);
-  const ridge = 1 - Math.abs(2 * fbm2D(x * 0.019 - 71, z * 0.013 + 45, seed ^ 0x86d3, 3) - 1);
-  const drift = fbm2D(x * 0.035 + 26, z * 0.035 + 57, seed ^ 0x73e5, 2) - 0.5;
-  return (basin - 0.5) * 48 + drift * 9 + ridge ** 3 * Math.max(0, basin - 0.4) * 80;
+  const basin = fbm2D(x * 0.004 + 59, z * 0.004 - 93, seed ^ 0x4c2f, 4);
+  const ridge = 1 - Math.abs(2 * fbm2D(x * 0.014 - 71, z * 0.011 + 45, seed ^ 0x86d3, 3) - 1);
+  const drift = fbm2D(x * 0.032 + 26, z * 0.032 + 57, seed ^ 0x73e5, 2) - 0.5;
+  return (basin - 0.48) * 62 + drift * 10 + ridge ** 3 * Math.max(0, basin - 0.34) * 115;
 }
 
 function frozenRiverOffsetAt(x, z, seed) {
@@ -131,54 +149,78 @@ export class PlanetTerrain {
     let height;
 
     if (type === 'mineral') {
-      const uplift = fbm2D(x * 0.009 + 81, z * 0.009 - 92, seed ^ 0xc538, 3);
-      const fold = 1 - Math.abs(2 * fbm2D(x * 0.022, z * 0.019, seed ^ 0xb2f5, 3) - 1);
-      const erosion = fbm2D(x * 0.06, z * 0.06, seed ^ 0xb58e, 2) - 0.5;
-      const rock = 7 + uplift * 33 + fold * fold * 21;
-      const step = Math.floor(rock / 5) * 5;
-      height = step + Math.max(0, rock - step - 2) * 1.65 + erosion * 5;
+      // 构造裂谷与阶梯状高耸岩岭（Tectonic 风格）
+      const warpX = (fbm2D(x * 0.005 + 13, z * 0.005 - 29, seed ^ 0x2f1a, 2) - 0.5) * 42;
+      const warpZ = (fbm2D(x * 0.005 - 41, z * 0.005 + 17, seed ^ 0x7c3b, 2) - 0.5) * 42;
+      const uplift = fbm2D((x + warpX) * 0.007 + 81, (z + warpZ) * 0.007 - 92, seed ^ 0xc538, 4);
+      const fold = 1 - Math.abs(2 * fbm2D((x + warpX) * 0.015, (z + warpZ) * 0.014, seed ^ 0xb2f5, 3) - 1);
+      const erosion = fbm2D(x * 0.048, z * 0.048, seed ^ 0xb58e, 2) - 0.5;
+      const rock = 34 + uplift * 44 + fold * fold * fold * 42;
+      const step = Math.floor(rock / 7) * 7;
+      height = step + Math.max(0, rock - step - 2.5) * 1.55 + erosion * 6;
     } else if (type === 'ocean') {
-      const basin = fbm2D(x * 0.005 + 47, z * 0.005 + 79, seed ^ 0xdce5, 3);
-      const chain = fbm2D(x * 0.006 - 82, z * 0.006 + 39, seed ^ 0x86cd, 3);
-      const reef = fbm2D(x * 0.031, z * 0.031, seed ^ 0x7aed, 3) - 0.5;
+      const basin = fbm2D(x * 0.004 + 47, z * 0.004 + 79, seed ^ 0xdce5, 4);
+      const chain = fbm2D(x * 0.005 - 82, z * 0.005 + 39, seed ^ 0x86cd, 3);
+      const peak = 1 - Math.abs(2 * fbm2D(x * 0.012 + 19, z * 0.012 - 23, seed ^ 0x41a7, 3) - 1);
+      const reef = fbm2D(x * 0.028, z * 0.028, seed ^ 0x7aed, 3) - 0.5;
       const dx = x - HOME_X;
       const dz = z - HOME_Z;
       const distance = Math.hypot(dx * 0.88 + dz * 0.24, dz * 1.15);
 
-      // 为出生岛留出环绕的水域，外海的岛链逐渐恢复到正常高度。
+      // 深海海盆与高耸火山岛链
       const islandWeight = Math.max(0, Math.min(1, (distance - 36) / 90));
-      height = 8 + basin * 13 + reef * 8 + Math.max(0, chain - 0.59) * 112 * islandWeight;
+      height = 24 + basin * 24 + reef * 9 + Math.max(0, chain - 0.58) * (118 + peak * peak * 52) * islandWeight;
       if (distance < 160) {
-        // 中心维持干地。离开中心后，较小尺度的起伏切出湾口和岬角。
         const coast = fbm2D(x * 0.046 + 17, z * 0.046 - 37, seed ^ 0x31ad, 3) - 0.5;
-        const island = seaLevel + 7 + reef * 7 - distance * 0.33;
+        const island = seaLevel + 9 + reef * 8 - distance * 0.33;
         height = Math.max(height, island + coast * Math.min(23, distance));
       }
     } else if (type === 'desert') {
-      const basin = fbm2D(x * 0.006 + 65, z * 0.006 - 71, seed ^ 0xa4e8, 3);
-      const warp = fbm2D(x * 0.011, z * 0.011, seed ^ 0x8ccf, 3);
-      const wind = x * this.windX + z * this.windZ + warp * 1.3;
+      const basin = fbm2D(x * 0.0045 + 65, z * 0.0045 - 71, seed ^ 0xa4e8, 4);
+      const warp = fbm2D(x * 0.009, z * 0.009, seed ^ 0x8ccf, 3);
+      const mesa = smooth01((fbm2D(x * 0.0035 - 31, z * 0.0035 + 47, seed ^ 0x91e2, 3) - 0.62) / 0.12);
+      const wind = x * this.windX + z * this.windZ + warp * 1.5;
       const phase = wind - Math.floor(wind);
-      // 迎风坡平缓，背风坡陡。低频噪声让沙丘走向与间距逐渐变化。
+      // 迎风坡平缓，背风坡陡，穿插风蚀台地（Mesa）
       const crest = phase < 0.68 ? phase / 0.68 : (1 - phase) / 0.32;
-      height = 10 + basin * 12 + crest * crest * (5 + basin * 16) + (warp - 0.5) * 5;
+      height = 36 + basin * 18 + crest * crest * (7 + basin * 20) + mesa * 24 + (warp - 0.5) * 6;
     } else if (type === 'ice') {
       // 海面以上取地形高度，海面以下用平坦冰盖做地表。
       height = FROZEN_SEA_HEIGHT + Math.max(0, frozenReliefAt(x, z, seed));
     } else {
-      const continent = fbm2D(x * 0.004 + 43, z * 0.004 - 91, seed ^ 0x57a1, 4);
-      const mountain = fbm2D(x * 0.007 - 61, z * 0.007 + 34, seed ^ 0xfa94, 3);
-      const rolling = fbm2D(x * 0.029, z * 0.029, seed ^ 0x1f37, 3) - 0.5;
-      height = seaLevel + (continent - 0.44) * 56 + rolling * 14;
-      height += Math.max(0, mountain - 0.60) * Math.max(0, continent - 0.34) * 255;
+      // Tectonic / Terralith 风格：大陆性 + 侵蚀度 + 域扭曲构造山脊 + 河谷下切
+      const warpX = (fbm2D(x * 0.003 + 17, z * 0.003 - 31, seed ^ 0x3b71, 2) - 0.5) * 56;
+      const warpZ = (fbm2D(x * 0.003 - 43, z * 0.003 + 23, seed ^ 0x6d93, 2) - 0.5) * 56;
+      const wx = x + warpX, wz = z + warpZ;
+      const continent = fbm2D(wx * 0.0028 + 43, wz * 0.0028 - 91, seed ^ 0x57a1, 4);
+      const erosion = fbm2D(wx * 0.0042 - 61, wz * 0.0042 + 34, seed ^ 0xfa94, 3);
+      const ridge1 = 1 - Math.abs(2 * fbm2D(wx * 0.0068 + 11, wz * 0.0068 - 19, seed ^ 0x8a2d, 4) - 1);
+      const ridge2 = 1 - Math.abs(2 * fbm2D(x * 0.016 - 29, z * 0.016 + 53, seed ^ 0x4c19, 3) - 1);
+      const rolling = fbm2D(x * 0.025, z * 0.025, seed ^ 0x1f37, 3) - 0.5;
 
-      // 出生区域的丘陵保留局部起伏，上下界朝外围逐渐放宽。
+      // 大陆架与深海基础高度
+      const inland = smooth01((continent - 0.38) / 0.24);
+      height = seaLevel + (continent - 0.43) * 64 + rolling * (10 + (1 - erosion) * 10);
+
+      // 低侵蚀内陆隆起高耸山脉，高侵蚀区形成宽阔平缓谷地与阶地
+      const mountainMask = inland * smooth01((0.68 - erosion) / 0.42);
+      const alpinePeak = (ridge1 ** 2.4) * 64 + (ridge2 ** 3) * 18 * ridge1;
+      height += mountainMask * alpinePeak;
+
+      // 河谷下切：在平缓内陆沿低频等值线刻出蜿蜒河道
+      const riverBand = Math.abs(fbm2D(wx * 0.0048 + 95, wz * 0.0048 - 67, seed ^ 0x1ede, 3) - 0.5);
+      if (inland > 0.15 && riverBand < 0.036 && height < seaLevel + 28) {
+        const carve = (1 - riverBand / 0.036) ** 2;
+        height = mix(height, seaLevel - 5, carve * 0.85);
+      }
+
+      // 出生区域保留宜居丘陵，向外平滑过渡到真实巨型山脉与河谷。
       const dx = x - HOME_X;
       const dz = z - HOME_Z;
       const distance = Math.hypot(dx * 0.91 + dz * 0.17, dz);
       const hill = seaLevel + 7 + rolling * 8;
-      const low = hill - distance * 0.19;
-      const high = hill + 6 + distance * (0.12 + distance * 0.003);
+      const low = hill - distance * 0.22;
+      const high = hill + 8 + distance * (0.18 + distance * 0.004);
       height = Math.max(low, Math.min(height, high));
     }
 
@@ -191,12 +233,12 @@ export class PlanetTerrain {
 
   surfaceAt(x, z, height) {
     const { type, seaLevel } = this.planet;
-    if (type === 'mineral') return height >= 36 ? ROCK_PLATEAU : ROCK_PLAIN;
-    if (type === 'desert') return height >= 19 ? DUNES : DUNE_VALLEY;
+    if (type === 'mineral') return height >= 68 ? ROCK_PLATEAU : ROCK_PLAIN;
+    if (type === 'desert') return height >= 48 ? DUNES : DUNE_VALLEY;
     if (type === 'ice') {
       if (height <= FROZEN_SEA_HEIGHT) return FROZEN_SEA;
-      if (height >= 40) return SNOW_RIDGE;
-      if (height >= 31) return GLACIER;
+      if (height >= 76) return SNOW_RIDGE;
+      if (height >= 62) return GLACIER;
       // 用噪声的等值线在沿海低地找到蜿蜒的河道。
       if (height <= FROZEN_SEA_HEIGHT + 5) {
         if (this.outsideChart(x, z)) ({ x, z } = surfaceBlock(x, z, this.surfaceSize));
@@ -205,13 +247,14 @@ export class PlanetTerrain {
       return SNOW_FIELD;
     }
     if (type === 'ocean') {
-      if (height <= seaLevel - 12) return OCEAN_FLOOR;
+      if (height <= seaLevel - 16) return OCEAN_FLOOR;
       if (height < seaLevel) return SHALLOWS;
       return height <= seaLevel + 3 ? COAST : ISLAND;
     }
     if (height < seaLevel) return SHALLOWS;
     if (height <= seaLevel + 1) return COAST;
-    if (height >= 38) return RIDGE;
+    if (height >= 86) return SNOW_RIDGE;
+    if (height >= 70) return RIDGE;
     if (this.outsideChart(x, z)) ({ x, z } = surfaceBlock(x, z, this.surfaceSize));
     const moisture = fbm2D(x * 0.013 + 113, z * 0.013 - 145, this.seed ^ 0xbd27, 3);
     const seam = this.longitudeBlend(x);
@@ -250,20 +293,37 @@ export class PlanetTerrain {
     return result;
   }
 
-  oreAt(x, y, z, mineral) {
+  isDeepslateAt(x, y, z) {
+    if (y <= DEEPSLATE_TOP - 3) return true;
+    if (y > DEEPSLATE_TOP + 2) return false;
+    // 在 y = 26..30 之间锯齿过渡，还原原版深板岩过渡带
+    const t = (DEEPSLATE_TOP + 2 - y) / 5;
+    return hash3(x, y, z, this.seed ^ 0x51a7) < t;
+  }
+
+  oreAt(x, y, z, mineral, deepslate = false) {
     const scale = mineral ? 3 : 2;
     const r = hash3(Math.floor(x / scale), y >> 1, Math.floor(z / scale), this.seed ^ 0x6957);
-    if (r >= (mineral ? 0.22 : 0.032)) return BLOCK.AIR;
+    if (r >= (mineral ? 0.24 : 0.038)) return BLOCK.AIR;
     if (hash3(x, y, z, this.seed ^ 0xb97e) >= 0.83) return BLOCK.AIR;
 
     if (mineral) {
-      if (y <= 26 && r < 0.023) return BLOCK.DIAMOND_ORE;
-      if (y <= 38 && r < 0.067) return BLOCK.GOLD_ORE;
-      return r < 0.13 ? BLOCK.IRON_ORE : BLOCK.COAL_ORE;
+      // 钻石仅在深层生成；黄金在深层拥有更高的生成概率
+      if (deepslate && r < 0.030) return BLOCK.DEEPSLATE_DIAMOND_ORE;
+      if (deepslate && r < 0.095) return BLOCK.DEEPSLATE_GOLD_ORE;
+      if (!deepslate && y <= 54 && r < 0.040) return BLOCK.GOLD_ORE;
+      if (r < 0.15) return deepslate ? BLOCK.DEEPSLATE_IRON_ORE : BLOCK.IRON_ORE;
+      return deepslate ? BLOCK.DEEPSLATE_COAL_ORE : BLOCK.COAL_ORE;
     }
-    if (y <= 13 && r < 0.003) return BLOCK.DIAMOND_ORE;
-    if (y <= 19 && r < 0.007) return BLOCK.GOLD_ORE;
-    return y <= 34 && r < 0.017 ? BLOCK.IRON_ORE : BLOCK.COAL_ORE;
+    if (deepslate) {
+      if (r < 0.0055) return BLOCK.DEEPSLATE_DIAMOND_ORE;
+      if (r < 0.0155) return BLOCK.DEEPSLATE_GOLD_ORE;
+      if (r < 0.026) return BLOCK.DEEPSLATE_IRON_ORE;
+      return BLOCK.DEEPSLATE_COAL_ORE;
+    }
+    if (y <= 48 && r < 0.0035) return BLOCK.GOLD_ORE;
+    if (y <= 64 && r < 0.018) return BLOCK.IRON_ORE;
+    return BLOCK.COAL_ORE;
   }
 
   generateChunk(cx, cz, data) {
@@ -298,12 +358,23 @@ export class PlanetTerrain {
         data[column] = BLOCK.BEDROCK;
 
         for (let y = 1; y <= stoneTop; y++) {
+          const deepslate = this.isDeepslateAt(wx, y, wz);
           if (y >= 3 && y <= caveTop) {
-            const density = valueNoise3D(caveX, y * 0.101, caveZ, caveSeed);
-            const joined = caveSeam ? mix(density, valueNoise3D(wrapCaveX, y * 0.101, caveZ, caveSeed), caveSeam) : density;
-            if (joined > caveThreshold) continue;
+            const density = valueNoise3D(caveX, y * 0.085, caveZ, caveSeed);
+            const joined = caveSeam ? mix(density, valueNoise3D(wrapCaveX, y * 0.085, caveZ, caveSeed), caveSeam) : density;
+            const threshold = deepslate ? caveThreshold - 0.03 : caveThreshold;
+            if (joined > threshold) {
+              if (y <= LAVA_LEVEL) data[column + y * LAYER] = BLOCK.LAVA;
+              continue;
+            }
+            // 深层岩浆湖边缘点缀岩浆块
+            if (y <= LAVA_LEVEL + 2 && joined > threshold - 0.035 && hash3(wx, y, wz, this.seed ^ 0x9a31) < 0.35) {
+              data[column + y * LAYER] = BLOCK.MAGMA_BLOCK;
+              continue;
+            }
           }
-          data[column + y * LAYER] = this.oreAt(wx, y, wz, mineral) || BLOCK.STONE;
+          const baseRock = deepslate ? BLOCK.DEEPSLATE : BLOCK.STONE;
+          data[column + y * LAYER] = this.oreAt(wx, y, wz, mineral, deepslate) || baseRock;
         }
         for (let y = stoneTop + 1; y <= coverBase; y++) data[column + y * LAYER] = BLOCK.WATER;
         for (let y = coverBase + 1; y < height; y++) data[column + y * LAYER] = surface.soil;

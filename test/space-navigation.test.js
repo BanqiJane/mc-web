@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { BLOCK } from '../js/block-ids.js';
-import { createGalaxy, systemElevationLy } from '../js/galaxy.js';
+import { createGalaxy, planetMoons, systemElevationLy } from '../js/galaxy.js';
 import { PlanetTerrain } from '../js/planets.js';
 import { orbitPeriod } from '../js/orbits.js';
 import {
@@ -166,4 +166,31 @@ test('从太空看到的海陆边界和地貌来自实际着陆经纬的地形',
     if (body.config.type === 'ice') assert.ok(ice > 0 && snow > 0 && water === 0);
     assert.deepEqual(pixels, buildOrbitalSurfaceMap(body).pixels);
   }
+});
+
+test('卫星绕主星公转且轨道速度与位置一致，不与主星或兄弟卫星重叠', () => {
+  const galaxy = createGalaxy(12345);
+  const home = galaxy.getSystem('home');
+  const host = home.planets.find(p => p.id === 'p2');
+  const moons = planetMoons(home, host.id);
+  assert.ok(moons.length >= 1);
+  const moon = moons[0];
+  const hostPos = spacePlanetPosition(home, host, 120);
+  const moonPos = spacePlanetPosition(home, moon, 120);
+  const dist = Math.hypot(moonPos.x - hostPos.x, moonPos.y - hostPos.y, moonPos.z - hostPos.z);
+  assert.ok(dist > spacePlanetEntryRadius(host) + spacePlanetEntryRadius(moon), '卫星入口不与主星重叠');
+
+  const step = 1e-3;
+  const before = spacePlanetPosition(home, moon, 120 - step);
+  const after = spacePlanetPosition(home, moon, 120 + step);
+  const velocity = spacePlanetVelocity(home, moon, 120);
+  assert.ok(Math.abs((after.x - before.x) / (2 * step) - velocity.x) < 1e-4);
+  assert.ok(Math.abs((after.y - before.y) / (2 * step) - velocity.y) < 1e-4);
+  assert.ok(Math.abs((after.z - before.z) / (2 * step) - velocity.z) < 1e-4);
+
+  const moonCheckpoint = readFlightCheckpoint(galaxy, {
+    x: 10, y: 20, z: 30, yaw: 0.4, pitch: -0.2,
+    targetSystemId: 'home', targetBodyId: moon.id,
+  });
+  assert.equal(moonCheckpoint.targetBodyId, moon.id);
 });

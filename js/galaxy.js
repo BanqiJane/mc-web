@@ -21,7 +21,10 @@ const SYSTEM_NAMES = [
   '秋水', '紫穹', '北辰', '流银', '雁回', '日晕', '青峦', '弦月',
 ];
 const ORBIT_NAMES = ['Ⅰ', 'Ⅱ', 'Ⅲ', 'Ⅳ', 'Ⅴ', 'Ⅵ', 'Ⅶ'];
+const MOON_NAMES = ['卫一', '卫二', '卫三', '卫四'];
 const HOME_NAMES = ['赤砂', '青屿', '远潮', '灰脊', '寒镜'];
+const MIN_MOON_SIZE = 512;
+const MAX_MOON_SIZE = 1536;
 const HOME_TYPES = ['desert', 'life', 'ocean', 'mineral'];
 const SIZE_RANGES = {
   life: [2560, 4096],
@@ -57,6 +60,79 @@ function createOrbits(zone, draw) {
     ...spacedOrbits(habitableCount, zone.inner, zone.outer, draw, 20),
     ...spacedOrbits(outerCount, zone.outer * 1.12, zone.outer * 3.7, draw, 30),
   ];
+}
+
+function chooseMoonTerrain(inHabitableZone, roll) {
+  if (roll < 0.50) return 'mineral';
+  if (roll < 0.88) return 'desert';
+  if (!inHabitableZone) return 'ice';
+  if (roll < 0.94) return 'ice';
+  if (roll < 0.98) return 'ocean';
+  return 'life';
+}
+
+function createMoons(seed, systemIndex, planet, orbitIndex, isHomePlanet) {
+  const roll = (channel) => hash3(systemIndex, orbitIndex, channel, seed ^ 0x6a09e667);
+  const sizeNorm = Math.max(0, Math.min(1, (planet.sizeBlocks - 1024) / (4096 - 1024)));
+  const hasMoonChance = 0.25 + 0.60 * sizeNorm;
+  if (!isHomePlanet && roll(1) >= hasMoonChance) return [];
+  const maxMoons = planet.sizeBlocks < 1792 ? 1 : planet.sizeBlocks < 2816 ? 2 : planet.sizeBlocks < 3584 ? 3 : 4;
+  let count = 1;
+  for (let m = 1; m < maxMoons; m++) {
+    if (roll(10 + m) < 0.22 + 0.44 * sizeNorm) count++;
+    else break;
+  }
+  const maxForHost = Math.max(
+    MIN_MOON_SIZE,
+    Math.min(MAX_MOON_SIZE, Math.floor(planet.sizeBlocks * 0.45 / SIZE_STEP) * SIZE_STEP),
+  );
+  const steps = Math.floor((maxForHost - MIN_MOON_SIZE) / SIZE_STEP);
+  const sizeExponent = 1.35 - 0.65 * sizeNorm;
+  const moons = [];
+  for (let m = 0; m < count; m++) {
+    const base = 100 + m * 10;
+    const skewed = Math.pow(roll(base + 1), sizeExponent);
+    const sizeBlocks = Math.min(maxForHost, MIN_MOON_SIZE + Math.floor(skewed * (steps + 1)) * SIZE_STEP);
+    const type = chooseMoonTerrain(planet.inHabitableZone, roll(base + 2));
+    let richness;
+    if (type === 'life') {
+      const r = roll(base + 3);
+      if (r < 0.45) richness = 'sparse';
+      else if (r > 0.85) richness = 'lush';
+    }
+    moons.push(Object.freeze({
+      id: `${planet.id}m${m + 1}`,
+      parentId: planet.id,
+      isMoon: true,
+      moonIndex: m,
+      name: `${planet.name} ${MOON_NAMES[m]}`,
+      orbitAU: planet.orbitAU,
+      angle: roll(base + 4) * TAU,
+      inclination: (roll(base + 5) - 0.5) * 0.26,
+      inHabitableZone: planet.inHabitableZone,
+      sizeBlocks,
+      seed: ((roll(base + 6) * UINT32_RANGE) | 0),
+      config: Object.freeze({ ...createPlanet(type, richness), allowLife: planet.inHabitableZone }),
+    }));
+  }
+  return moons;
+}
+
+export function systemBodies(system) {
+  if (!system) return [];
+  return system.moons?.length ? [...system.planets, ...system.moons] : [...system.planets];
+}
+
+export function findBody(system, bodyId) {
+  if (!system || typeof bodyId !== 'string') return null;
+  return system.planets.find((body) => body.id === bodyId)
+    ?? system.moons?.find((body) => body.id === bodyId)
+    ?? null;
+}
+
+export function planetMoons(system, planetId) {
+  if (!system?.moons?.length) return [];
+  return system.moons.filter((moon) => moon.parentId === planetId);
 }
 
 function chooseTerrain(orbitAU, zone, habitability, spectralClass, roll) {
@@ -128,8 +204,15 @@ function createSystem(seed, index, x, y, identity) {
       config: Object.freeze({ ...createPlanet(type, richness), allowLife: inHabitableZone }),
     });
   });
+  const moons = planets.flatMap((planet, orbitIndex) =>
+    createMoons(seed, index, planet, orbitIndex, home && planet.config.type === 'life'),
+  );
   const id = identity?.id ?? (home ? 'home' : `s${index}`);
-  return Object.freeze({ id, name, x, y, star, habitableZone: zone, planets: Object.freeze(planets) });
+  return Object.freeze({
+    id, name, x, y, star, habitableZone: zone,
+    planets: Object.freeze(planets),
+    moons: Object.freeze(moons),
+  });
 }
 
 function createStarterSystems(seed) {

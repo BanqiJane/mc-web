@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { createGalaxy, GALAXY_CELL_SIZE } from '../js/galaxy.js';
+import { createGalaxy, findBody, GALAXY_CELL_SIZE, planetMoons } from '../js/galaxy.js';
 import { CHUNK } from '../js/terrain-common.js';
 
 test('恒星系、星图位置和行星地址由同一个种子稳定生成', () => {
@@ -10,8 +10,14 @@ test('恒星系、星图位置和行星地址由同一个种子稳定生成', ()
   assert.notDeepEqual(createGalaxy(12346).systems, galaxy.systems);
   assert.equal(galaxy.systems.length, 25);
   // 已有行星的地址、尺寸、轨道和地形种子继续沿用旧版数据。
-  const existingSystems = galaxy.systems.map(system => ({
-    ...system, planets: system.planets.filter(planet => planet.config.type !== 'ice'),
+  const existingSystems = galaxy.systems.map(({ moons: _moons, ...system }) => ({
+    ...system,
+    planets: system.planets
+      .filter(planet => planet.config.type !== 'ice')
+      .map(({ config: { type, richness, label, faunaDensity, allowLife }, ...planet }) => ({
+        ...planet,
+        config: { type, richness, label, seaLevel: type === 'life' ? 16 : type === 'ocean' ? 31 : -1, faunaDensity, allowLife },
+      })),
   }));
   const fingerprint = createHash('sha256').update(JSON.stringify(existingSystems)).digest('hex');
   assert.equal(fingerprint, 'ba5ffdb7df6ac3990bf5d0cecd8e2ff6037fe8e8f5bcce9ef93dd1b32aa82906');
@@ -118,4 +124,58 @@ test('所有生命星球位于各自恒星的宜居带，轨道有序且地表�
       }
     }
   }
+});
+
+test('卫星系统按主星大小概率生成，大概率为矿藏和沙漠星球，且大气层按类型区分', () => {
+  let smallPlanets = 0, smallWithMoons = 0, smallMoonTotal = 0, smallMoonSizeSum = 0;
+  let largePlanets = 0, largeWithMoons = 0, largeMoonTotal = 0, largeMoonSizeSum = 0;
+  let totalMoons = 0, barrenMoons = 0;
+
+  for (let seed = 1; seed <= 24; seed++) {
+    const galaxy = createGalaxy(seed);
+    const home = galaxy.getSystem('home');
+    const homeMoons = planetMoons(home, galaxy.homePlanetId);
+    assert.ok(homeMoons.length >= 1, '家园应至少有一颗天然卫星');
+
+    for (const system of galaxy.systems) {
+      for (const planet of system.planets) {
+        const air = planet.config.atmosphere;
+        const isBarren = planet.config.type === 'mineral' || planet.config.type === 'desert';
+        assert.equal(air.hasAtmosphere, !isBarren);
+        assert.equal(air.hasClouds, !isBarren);
+        assert.equal(air.density === 0, isBarren);
+
+        const moons = planetMoons(system, planet.id);
+        if (planet.sizeBlocks <= 1792) {
+          smallPlanets++;
+          if (moons.length) smallWithMoons++;
+          smallMoonTotal += moons.length;
+          for (const m of moons) smallMoonSizeSum += m.sizeBlocks;
+        } else if (planet.sizeBlocks >= 3328) {
+          largePlanets++;
+          if (moons.length) largeWithMoons++;
+          largeMoonTotal += moons.length;
+          for (const m of moons) largeMoonSizeSum += m.sizeBlocks;
+        }
+        for (const moon of moons) {
+          totalMoons++;
+          assert.equal(moon.isMoon, true);
+          assert.equal(moon.parentId, planet.id);
+          assert.equal(findBody(system, moon.id), moon);
+          assert.ok(moon.sizeBlocks >= 512 && moon.sizeBlocks < planet.sizeBlocks);
+          assert.equal(moon.sizeBlocks % (CHUNK * 2), 0);
+          if (moon.config.type === 'mineral' || moon.config.type === 'desert') {
+            barrenMoons++;
+            assert.equal(moon.config.atmosphere.hasAtmosphere, false);
+            assert.equal(moon.config.atmosphere.hasClouds, false);
+          }
+        }
+      }
+    }
+  }
+
+  assert.ok(largeWithMoons / largePlanets > smallWithMoons / smallPlanets, '大行星生成卫星的概率应高于小行星');
+  assert.ok(largeMoonTotal / largePlanets > smallMoonTotal / smallPlanets, '大行星平均卫星数量应高于小行星');
+  assert.ok(largeMoonSizeSum / largeMoonTotal > smallMoonSizeSum / smallMoonTotal, '大行星的卫星平均尺寸应更大');
+  assert.ok(barrenMoons / totalMoons > 0.78, '卫星大概率应为矿藏或沙漠星球');
 });
