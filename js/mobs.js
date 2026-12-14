@@ -1,24 +1,22 @@
 // ============================================================
-// mobs.js — 生物系统：猪/羊/牛（被动游荡）+ 僵尸（夜晚追击）
-// 盒体模型 + 走路动画 + 简易AI（游荡/逃跑/追击/攻击）
+// mobs.js — 生物系统：猪/羊/牛/鸡/鸭/鹅（被动游荡）+ 僵尸（夜晚追击）
+// 盒体模型 + 走路/振翅动画 + 简易AI（游荡/逃跑/追击/攻击/低概率下蛋）
 // ============================================================
 import * as THREE from 'three';
-import { BLOCK, BLOCKS, ITEM } from './blocks.js';
+import { BLOCK, BLOCKS } from './blocks.js';
 import { aabbBlocked } from './shapes.js';
+import { HEIGHT } from './terrain-common.js';
+import {
+  MOB_TYPES, PASSIVE_TYPES,
+  initialPassiveCount, passiveCap, hostileCap, normalizeSpawnSettings,
+  findSkySurfaceY, findSpawnGroundY, pickSpawnPosition,
+  initialEggTimer, stepEggLay,
+} from './mob-rules.js';
 
-// —— 生物类型配置 ——
-export const MOB_TYPES = {
-  pig:    { name: '猪',   hp: 8,  speed: 1.7, w: 0.7, h: 0.9,  hostile: false, drops: [[100, 1, 2], [ITEM.BONE, 1, 2]],
-             colors: { body: 0xf0a5a2, head: 0xf0a5a2, leg: 0xdb8f8c } },
-  sheep:  { name: '羊',   hp: 6,  speed: 1.6, w: 0.7, h: 1.2,  hostile: false, drops: [[ITEM.MUTTON, 1, 2], [BLOCK.WOOL, 1, 2], [ITEM.BONE, 1, 2]],
-             colors: { body: 0xe8e8e8, head: 0xd6cfc4, leg: 0xb0a89a } },
-  cow:    { name: '牛',   hp: 10, speed: 1.5, w: 0.75, h: 1.25, hostile: false, drops: [[101, 1, 2], [ITEM.LEATHER, 1, 2], [ITEM.BONE, 1, 2]],
-             colors: { body: 0x5b4436, head: 0x5b4436, leg: 0x4a352a } },
-  zombie: { name: '僵尸', hp: 12, speed: 2.3, w: 0.6, h: 1.9,  hostile: true,  drops: [[102, 0, 1], [ITEM.BONE, 1, 2]],
-             colors: { body: 0x3a7a3a, head: 0x4a8a4a, leg: 0x34345e } },
-};
+export { MOB_TYPES, PASSIVE_TYPES, initialPassiveCount, normalizeSpawnSettings };
 
 const _red = new THREE.Color(1, 0.15, 0.15);
+const _isSolid = (id) => Boolean(BLOCKS[id]?.solid);
 
 // —— 头部正面贴图（眼睛/口鼻） ——
 const _faceTex = new Map();
@@ -27,7 +25,15 @@ function faceTexture(typeName) {
   const c = document.createElement('canvas');
   c.width = c.height = 16;
   const g = c.getContext('2d');
-  const base = { pig: '#f0a5a2', sheep: '#d6cfc4', cow: '#5b4436', zombie: '#4a8a4a' }[typeName];
+  const base = {
+    pig: '#f0a5a2',
+    sheep: '#d6cfc4',
+    cow: '#5b4436',
+    chicken: '#f4f2ec',
+    duck: '#246b47',
+    goose: '#fbfaf6',
+    zombie: '#4a8a4a',
+  }[typeName] || '#cccccc';
   g.fillStyle = base;
   g.fillRect(0, 0, 16, 16);
   const P = (x, y, col) => { g.fillStyle = col; g.fillRect(x, y, 1, 1); };
@@ -42,6 +48,15 @@ function faceTexture(typeName) {
     P(3, 5, '#fff'); P(4, 5, '#1a1a2a'); P(11, 5, '#1a1a2a'); P(12, 5, '#fff');
     g.fillStyle = '#d8c8c0'; g.fillRect(4, 9, 8, 5); // 口鼻
     P(6, 11, '#a08078'); P(9, 11, '#a08078');
+  } else if (typeName === 'chicken') {
+    P(2, 5, '#ffffff'); P(3, 5, '#181820'); P(3, 6, '#181820');
+    P(13, 5, '#ffffff'); P(12, 5, '#181820'); P(12, 6, '#181820');
+  } else if (typeName === 'duck') {
+    P(2, 5, '#e8f4ec'); P(3, 5, '#121814'); P(3, 6, '#121814');
+    P(13, 5, '#e8f4ec'); P(12, 5, '#121814'); P(12, 6, '#121814');
+  } else if (typeName === 'goose') {
+    P(2, 5, '#ffffff'); P(3, 5, '#1a1a24'); P(3, 6, '#1a1a24');
+    P(13, 5, '#ffffff'); P(12, 5, '#1a1a24'); P(12, 6, '#1a1a24');
   } else { // zombie
     g.fillStyle = '#132a13';
     g.fillRect(3, 5, 3, 2); g.fillRect(10, 5, 3, 2); // 眼睛
@@ -95,6 +110,8 @@ export class Mob {
     this.fleeTimer = 0;
     this.burnTimer = 0;
     this.walkPhase = 0;
+    this.flapPhase = Math.random() * Math.PI * 2;
+    this.eggTimer = this.type.eggItem ? initialEggTimer() : 0;
     this.dead = false;
     this._build();
     this.applyLight(1);
@@ -105,6 +122,7 @@ export class Mob {
     this.group = new THREE.Group();
     this.mats = [];
     this.legs = [];
+    this.wings = [];
     const mkMat = (hex) => {
       const m = new THREE.MeshBasicMaterial({ vertexColors: true });
       m.userData.base = new THREE.Color(hex);
@@ -147,6 +165,98 @@ export class Mob {
         this.group.add(leg);
         this.legs.push(leg);
       }
+    } else if (t.bird) {
+      // 禽类（鸡 / 鸭 / 鹅）：双足 + 双翼 + 喙与冠/颈细节
+      const bodyM = mkMat(t.colors.body);
+      const headM = mkMat(t.colors.head);
+      const wingM = mkMat(t.colors.wing);
+      const legM = mkMat(t.colors.leg);
+      const beakM = mkMat(t.colors.beak);
+
+      if (this.typeName === 'chicken') {
+        const combM = mkMat(t.colors.comb);
+        box(0.34, 0.28, 0.42, bodyM, 0, 0.34, 0);
+        box(0.16, 0.14, 0.10, wingM, 0, 0.42, -0.24); // 尾羽
+        const head = new THREE.Mesh(shadedBoxGeo(0.24, 0.26, 0.22),
+          [headM, headM, headM, headM, mkFaceMat(), headM]);
+        head.position.set(0, 0.52, 0.22);
+        this.group.add(head);
+        box(0.14, 0.08, 0.12, beakM, 0, 0.50, 0.38); // 尖喙
+        box(0.06, 0.10, 0.16, combM, 0, 0.69, 0.22); // 红鸡冠
+        box(0.08, 0.09, 0.08, combM, 0, 0.42, 0.34); // 红肉垂
+        for (const sx of [-1, 1]) {
+          const wing = new THREE.Mesh(shadedBoxGeo(0.06, 0.20, 0.30), wingM);
+          wing.geometry.translate(sx * 0.03, -0.10, 0);
+          wing.position.set(sx * 0.17, 0.46, 0);
+          wing.userData.side = sx;
+          this.group.add(wing);
+          this.wings.push(wing);
+
+          const leg = new THREE.Mesh(shadedBoxGeo(0.06, 0.20, 0.06), legM);
+          leg.geometry.translate(0, -0.10, 0);
+          leg.position.set(sx * 0.09, 0.20, -0.02);
+          const foot = new THREE.Mesh(shadedBoxGeo(0.10, 0.03, 0.12), legM);
+          foot.position.set(0, -0.19, 0.02);
+          leg.add(foot);
+          this.group.add(leg);
+          this.legs.push(leg);
+        }
+      } else if (this.typeName === 'duck') {
+        const ringM = mkMat(t.colors.ring);
+        box(0.38, 0.27, 0.50, bodyM, 0, 0.32, -0.02);
+        box(0.20, 0.12, 0.14, wingM, 0, 0.40, -0.30); // 翘尾
+        box(0.24, 0.07, 0.22, ringM, 0, 0.46, 0.20);  // 绿头鸭白颈环
+        const head = new THREE.Mesh(shadedBoxGeo(0.25, 0.24, 0.24),
+          [headM, headM, headM, headM, mkFaceMat(), headM]);
+        head.position.set(0, 0.57, 0.21);
+        this.group.add(head);
+        box(0.19, 0.06, 0.18, beakM, 0, 0.53, 0.40); // 扁平鸭嘴
+        for (const sx of [-1, 1]) {
+          const wing = new THREE.Mesh(shadedBoxGeo(0.06, 0.19, 0.36), wingM);
+          wing.geometry.translate(sx * 0.03, -0.095, 0);
+          wing.position.set(sx * 0.19, 0.43, -0.02);
+          wing.userData.side = sx;
+          this.group.add(wing);
+          this.wings.push(wing);
+
+          const leg = new THREE.Mesh(shadedBoxGeo(0.07, 0.20, 0.07), legM);
+          leg.geometry.translate(0, -0.10, 0);
+          leg.position.set(sx * 0.11, 0.20, -0.03);
+          const webbed = new THREE.Mesh(shadedBoxGeo(0.12, 0.03, 0.15), legM);
+          webbed.position.set(0, -0.19, 0.03);
+          leg.add(webbed);
+          this.group.add(leg);
+          this.legs.push(leg);
+        }
+      } else { // goose
+        const knobM = mkMat(t.colors.knob);
+        box(0.44, 0.34, 0.58, bodyM, 0, 0.43, -0.02);
+        box(0.24, 0.15, 0.14, wingM, 0, 0.52, -0.35); // 鹅尾
+        box(0.16, 0.30, 0.16, bodyM, 0, 0.68, 0.20);  // 修长鹅颈
+        const head = new THREE.Mesh(shadedBoxGeo(0.24, 0.22, 0.24),
+          [headM, headM, headM, headM, mkFaceMat(), headM]);
+        head.position.set(0, 0.87, 0.23);
+        this.group.add(head);
+        box(0.16, 0.08, 0.18, beakM, 0, 0.84, 0.42); // 橙喙
+        box(0.10, 0.09, 0.08, knobM, 0, 0.91, 0.36); // 鹅额瘤
+        for (const sx of [-1, 1]) {
+          const wing = new THREE.Mesh(shadedBoxGeo(0.07, 0.24, 0.42), wingM);
+          wing.geometry.translate(sx * 0.035, -0.12, 0);
+          wing.position.set(sx * 0.22, 0.57, -0.02);
+          wing.userData.side = sx;
+          this.group.add(wing);
+          this.wings.push(wing);
+
+          const leg = new THREE.Mesh(shadedBoxGeo(0.08, 0.28, 0.08), legM);
+          leg.geometry.translate(0, -0.14, 0);
+          leg.position.set(sx * 0.12, 0.28, -0.02);
+          const webbed = new THREE.Mesh(shadedBoxGeo(0.14, 0.03, 0.17), legM);
+          webbed.position.set(0, -0.27, 0.03);
+          leg.add(webbed);
+          this.group.add(leg);
+          this.legs.push(leg);
+        }
+      }
     } else {
       // 四足动物
       const legH = this.typeName === 'pig' ? 0.34 : 0.5;
@@ -187,17 +297,32 @@ export class Mob {
   }
 
   _step(dt) {
-    const inWater = this.world.getBlock(
+    const footBlock = this.world.getBlock(
       Math.floor(this.pos.x), Math.floor(this.pos.y + 0.1), Math.floor(this.pos.z)
-    ) === BLOCK.WATER;
+    );
+    const inWater = footBlock === BLOCK.WATER;
+    const inLava = footBlock === BLOCK.LAVA;
     if (inWater) {
       this.vel.y += 26 * dt; // 浮力（漂浮在水面）
       if (this.vel.y > 2.2) this.vel.y = 2.2;
       this.vel.x *= 0.9; this.vel.z *= 0.9;
       // 爬岸助力：贴墙给跳跃冲量（不受浮力限速，否则掉进水塘爬不上岸）
       if (this._hitWall) this.vel.y = 9;
+    } else if (inLava) {
+      this.vel.y += 18 * dt;
+      if (this.vel.y > 1.6) this.vel.y = 1.6;
+      if (this.vel.y < -2.0) this.vel.y = -2.0;
+      this.vel.x *= 0.78; this.vel.z *= 0.78;
+      if (this._hitWall) this.vel.y = 7.5;
+      this.lavaTimer = (this.lavaTimer || 0) + dt;
+      if (this.lavaTimer >= 0.5) {
+        this.lavaTimer = 0;
+        this.hurt(4, null);
+      }
     } else {
+      this.lavaTimer = 0;
       this.vel.y -= 30 * dt;
+      if (this.type.bird && this.vel.y < -3.8) this.vel.y = -3.8; // 禽类拍翅缓降
       if (this.vel.y < -40) this.vel.y = -40;
     }
     let blocked = false;
@@ -216,8 +341,8 @@ export class Mob {
       this.pos.y = o;
       this.vel.y = 0;
     }
-    // 被墙挡住且在地面 → 自动跳一格
-    if (blocked && this.onGround && !inWater) this.vel.y = 8.2;
+      // 被墙挡住且在地面 → 自动跳一格
+    if (blocked && this.onGround && !inWater && !inLava) this.vel.y = 8.2;
     if (this.pos.y < -10) this.hp = 0; // 掉出世界
   }
 
@@ -289,10 +414,21 @@ export class Mob {
 
     // 走路腿部动画
     const moving = Math.hypot(this.vel.x, this.vel.z) > 0.2;
-    this.walkPhase += dt * (moving ? 7 : 0);
+    this.walkPhase += dt * (moving ? (this.type.bird ? 10 : 7) : 0);
     for (let i = 0; i < this.legs.length; i++) {
       const ph = this.legs.length === 2 ? (i % 2) * Math.PI : ((i === 0 || i === 3) ? 0 : Math.PI);
       this.legs[i].rotation.x = moving ? Math.sin(this.walkPhase + ph) * 0.55 : 0;
+    }
+    // 禽类翅膀扇动（腾空或受惊逃跑时快速扑翼，平时行走轻微摆动）
+    if (this.wings.length) {
+      let flap = 0;
+      if (!this.onGround || this.fleeTimer > 0) {
+        this.flapPhase += dt * 18;
+        flap = 0.35 + Math.abs(Math.sin(this.flapPhase)) * 0.75;
+      } else if (moving) {
+        flap = Math.abs(Math.sin(this.walkPhase)) * 0.16;
+      }
+      for (const w of this.wings) w.rotation.z = w.userData.side * flap;
     }
 
     this.group.position.copy(this.pos);
@@ -339,7 +475,8 @@ export class Mobs {
     this.list = [];
     this.onDrops = null; // (id, count, x, y, z)
     this.spawnTimer = 0;
-    this.spawning = true; // 是否生成新生物（Esc 菜单可关）
+    this.passiveSpawning = true; // 是否生成中立/被动生物（Esc 菜单可关）
+    this.hostileSpawning = true; // 是否生成敌对生物（Esc 菜单可关）
   }
 
   get count() { return this.list.length; }
@@ -357,54 +494,94 @@ export class Mobs {
     this.spawnTimer = 0;
   }
 
-  /** 地表 Y（第一个实体方块上方）；列中有水返回 null */
+  /** 按类别立即清除现有生物（关闭对应生成开关时调用，不产生掉落） */
+  clearByKind({ passive = false, hostile = false } = {}) {
+    if (!passive && !hostile) return;
+    for (let i = this.list.length - 1; i >= 0; i--) {
+      const m = this.list[i];
+      if ((m.type.hostile && hostile) || (!m.type.hostile && passive)) {
+        m.dispose();
+        this.list.splice(i, 1);
+      }
+    }
+  }
+
+  /** 天空直射地表 Y（包含树冠遮阳）；列中有水/岩浆返回 null */
   surfaceY(x, z) {
-    const ix = Math.floor(x), iz = Math.floor(z);
-    for (let y = 63; y > 0; y--) {
-      const id = this.world.getBlock(ix, y, iz);
-      if (id === BLOCK.WATER) return null;
-      if (BLOCKS[id].solid) return y + 1;
-    }
-    return null;
+    return findSkySurfaceY(
+      (bx, by, bz) => this.world.getBlock(bx, by, bz),
+      _isSolid,
+      x,
+      z,
+    );
   }
 
-  _randomSpawnPos(player, rMin, rMax) {
-    const a = Math.random() * Math.PI * 2;
-    const r = rMin + Math.random() * (rMax - rMin);
-    const x = Math.floor(player.pos.x + Math.cos(a) * r);
-    const z = Math.floor(player.pos.z + Math.sin(a) * r);
-    const y = this.surfaceY(x, z);
-    return y === null ? null : { x: x + 0.5, y, z: z + 0.5 };
+  /** 可站立地面 Y（跳过树叶/树干，确认头顶空间畅通）；列中有水/岩浆返回 null */
+  groundY(x, z) {
+    return findSpawnGroundY(
+      (bx, by, bz) => this.world.getBlock(bx, by, bz),
+      _isSolid,
+      x,
+      z,
+    );
   }
 
-  initialSpawn(player, attempts = Math.round(8 * this.world.planet.faunaDensity)) {
-    const types = ['pig', 'sheep', 'cow'];
+  _mobCollidesAt(typeName, px, py, pz) {
+    const t = MOB_TYPES[typeName];
+    const w2 = t.w / 2;
+    return aabbBlocked(this.world, px - w2, py, pz - w2, px + w2, py + t.h, pz + w2);
+  }
+
+  _findSpawnPos(player, rMin, rMax, typeName, requireGrass, maxTries = 8) {
+    return pickSpawnPosition({
+      playerPos: player.pos,
+      rMin,
+      rMax,
+      getBlock: (bx, by, bz) => this.world.getBlock(bx, by, bz),
+      isSolid: _isSolid,
+      requireGrass,
+      collides: (px, py, pz) => this._mobCollidesAt(typeName, px, py, pz),
+      maxTries,
+    });
+  }
+
+  initialSpawn(player, attempts = initialPassiveCount(this.world.planet.faunaDensity)) {
+    if (this.passiveSpawning === false || !this.world.planet.faunaDensity || attempts <= 0) return 0;
+    const requireGrass = this.world.planet.type === 'life';
+    let spawned = 0;
     for (let i = 0; i < attempts; i++) {
-      const p = this._randomSpawnPos(player, 8, 40);
+      const typeName = PASSIVE_TYPES[(Math.random() * PASSIVE_TYPES.length) | 0];
+      const p = this._findSpawnPos(player, 8, 40, typeName, requireGrass, 8);
       if (!p) continue;
-      if (this.world.planet.type === 'life'
-        && this.world.getBlock(Math.floor(p.x), p.y - 1, Math.floor(p.z)) !== BLOCK.GRASS) continue;
-      this.spawn(types[(Math.random() * 3) | 0], p.x, p.y, p.z);
+      this.spawn(typeName, p.x, p.y, p.z);
+      spawned++;
     }
+    return spawned;
   }
 
   update(dt, player, isNight, light) {
     this.spawnTimer -= dt;
     if (this.spawnTimer <= 0) {
       this.spawnTimer = 1.5;
-      if (this.spawning !== false) this._trySpawn(player, isNight);
+      this._trySpawn(player, isNight);
     }
     for (let i = this.list.length - 1; i >= 0; i--) {
       const m = this.list[i];
-      // 白天僵尸暴露在地表则燃烧
+      // 白天僵尸暴露在地表则燃烧（树荫下可避光）
       if (m.typeName === 'zombie' && !isNight) {
         m.burnTimer += dt;
         if (m.burnTimer > 1) {
           m.burnTimer = 0;
-          if (m.pos.y >= (this.surfaceY(m.pos.x, m.pos.z) ?? 99) - 1.5) m.hurt(4, null);
+          if (m.pos.y >= (this.surfaceY(m.pos.x, m.pos.z) ?? HEIGHT) - 1.5) m.hurt(4, null);
         }
       }
-      if (!m.dead) m.update(dt, player, light);
+      if (!m.dead) {
+        m.update(dt, player, light);
+        const eggId = stepEggLay(m, dt);
+        if (eggId && this.onDrops) {
+          this.onDrops(eggId, 1, m.pos.x, m.pos.y + 0.25, m.pos.z);
+        }
+      }
       const distP = Math.hypot(player.pos.x - m.pos.x, player.pos.z - m.pos.z);
       if (m.dead || distP > 80) {
         if (m.dead && this.onDrops) {
@@ -424,19 +601,14 @@ export class Mobs {
     if (!density) return;
     const passives = this.list.filter((m) => !m.type.hostile).length;
     const hostiles = this.list.filter((m) => m.type.hostile).length;
-    if (isNight && hostiles < Math.round(8 * density) && Math.random() < 0.65) {
-      const p = this._randomSpawnPos(player, 16, 44);
+    if (isNight && this.hostileSpawning !== false && hostiles < hostileCap(density) && Math.random() < 0.65) {
+      const p = this._findSpawnPos(player, 16, 44, 'zombie', false, 6);
       if (p) this.spawn('zombie', p.x, p.y, p.z);
     }
-    if (!isNight && passives < Math.round(10 * density) && Math.random() < 0.4) {
-      const p = this._randomSpawnPos(player, 20, 48);
-      if (p) {
-        const below = this.world.getBlock(Math.floor(p.x), Math.floor(p.y) - 1, Math.floor(p.z));
-        if (below === BLOCK.GRASS) {
-          const types = ['pig', 'sheep', 'cow'];
-          this.spawn(types[(Math.random() * 3) | 0], p.x, p.y, p.z);
-        }
-      }
+    if (!isNight && this.passiveSpawning !== false && passives < passiveCap(density) && Math.random() < 0.55) {
+      const typeName = PASSIVE_TYPES[(Math.random() * PASSIVE_TYPES.length) | 0];
+      const p = this._findSpawnPos(player, 18, 48, typeName, true, 8);
+      if (p) this.spawn(typeName, p.x, p.y, p.z);
     }
   }
 
@@ -468,7 +640,7 @@ export class Mobs {
       else { t = tmz; tmz += tdz; iz += sz; }
       if (t > maxDist) return maxDist;
       const id = this.world.getBlock(ix, iy, iz);
-      if (id !== BLOCK.AIR && id !== BLOCK.WATER) return t;
+      if (id !== BLOCK.AIR && id !== BLOCK.WATER && id !== BLOCK.LAVA) return t;
     }
     return maxDist;
   }

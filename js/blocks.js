@@ -2,8 +2,8 @@
 // blocks.js — 方块定义 + 程序化像素纹理图集（无需任何外部素材）
 // ============================================================
 import * as THREE from 'three';
-import { BLOCK } from './block-ids.js';
-export { BLOCK };
+import { BLOCK, ITEM } from './block-ids.js';
+export { BLOCK, ITEM };
 
 /** 图集尺寸：8x8 个 16px 贴图 */
 export const TILE = 16;
@@ -23,7 +23,7 @@ const T = {
   DOOR: 36, TRAPDOOR: 37, CHEST_FRONT: 38, CHEST_SIDE: 39, CHEST_TOP: 40,
   BARREL_SIDE: 41, BARREL_TOP: 42, SIGN: 43, BOOKSHELF: 44,
   // 大箱子（2 格宽）：左右两半贴图必须位于图集同一行且相邻
-  BIG_CHEST_FRONT_L: 45, BIG_CHEST_FRONT_R: 46,
+  BIG_CHEST_FRONT_L: 45, BIG_CHEST_FRONT_R: 46, OBSIDIAN: 47,
   BIG_CHEST_BACK_L: 48, BIG_CHEST_BACK_R: 49,
   BIG_CHEST_TOP_L: 50, BIG_CHEST_TOP_R: 51,
   IRON_BLOCK: 52, IRON_BARS: 53, IRON_DOOR: 54, IRON_TRAPDOOR: 55,
@@ -174,6 +174,19 @@ drawDeepslateOre(T.DEEPSLATE_DIAMOND_ORE, [92, 238, 224], 205);
       const r = rng();
       if (crack) px(ox, oy, x, y, 250, 140 + (r * 80 | 0), 25);
       else px(ox, oy, x, y, 48 + (r * 18 | 0), 24 + (r * 12 | 0), 22 + (r * 10 | 0));
+    }
+}
+// 黑曜石（深邃紫黑火山玻璃 + 晶面微光）
+{
+  const [ox, oy] = tileOrigin(T.OBSIDIAN);
+  const rng = mulberry32(208);
+  for (let y = 0; y < TILE; y++)
+    for (let x = 0; x < TILE; x++) {
+      const r = rng();
+      const glint = ((x * 5 + y * 3) % 13 === 0) && r > 0.45;
+      if (glint) px(ox, oy, x, y, 66 + (r * 24 | 0), 42 + (r * 20 | 0), 96 + (r * 30 | 0));
+      else if (r > 0.72) px(ox, oy, x, y, 36, 24, 54);
+      else px(ox, oy, x, y, 18 + (r * 12 | 0), 14 + (r * 10 | 0), 28 + (r * 16 | 0));
     }
 }
 // 圆石
@@ -1049,12 +1062,16 @@ export const BLOCKS = [
     tiles: { top: T.IRON_TRAPDOOR, side: T.IRON_TRAPDOOR, bottom: T.IRON_TRAPDOOR }, hard: 5, mat: 'stone', minTier: 1 },
   { name: '冰块', solid: true, transparent: false, tiles: { top: T.ICE, side: T.ICE, bottom: T.ICE }, hard: 0.8, mat: 'stone' },
   { name: '深板岩', solid: true, transparent: false, tiles: { top: T.DEEPSLATE, side: T.DEEPSLATE, bottom: T.DEEPSLATE }, hard: 4.5, mat: 'stone', minTier: 1 },
-  { name: '岩浆', solid: false, transparent: false, liquid: true, tiles: { top: T.LAVA, side: T.LAVA, bottom: T.LAVA }, hard: -1, light: 15 },
+  { name: '岩浆', solid: false, transparent: true, partial: true, liquid: true, tiles: { top: T.LAVA, side: T.LAVA, bottom: T.LAVA }, hard: Infinity, drop: 0, opacity: 15, light: 15 },
   { name: '岩浆块', solid: true, transparent: false, tiles: { top: T.MAGMA_BLOCK, side: T.MAGMA_BLOCK, bottom: T.MAGMA_BLOCK }, hard: 1.5, mat: 'stone', minTier: 1, light: 6 },
   { name: '深层煤矿石', solid: true, transparent: false, tiles: { top: T.DEEPSLATE_COAL_ORE, side: T.DEEPSLATE_COAL_ORE, bottom: T.DEEPSLATE_COAL_ORE }, hard: 4.5, drop: 105, dropBonus: ORE_DROP_BONUS, mat: 'stone', minTier: 1 },
   { name: '深层铁矿石', solid: true, transparent: false, tiles: { top: T.DEEPSLATE_IRON_ORE, side: T.DEEPSLATE_IRON_ORE, bottom: T.DEEPSLATE_IRON_ORE }, hard: 5, drop: BLOCK.IRON_ORE, dropBonus: ORE_DROP_BONUS, mat: 'stone', minTier: 2 },
   { name: '深层金矿石', solid: true, transparent: false, tiles: { top: T.DEEPSLATE_GOLD_ORE, side: T.DEEPSLATE_GOLD_ORE, bottom: T.DEEPSLATE_GOLD_ORE }, hard: 5, drop: BLOCK.GOLD_ORE, dropBonus: ORE_DROP_BONUS, mat: 'stone', minTier: 2 },
   { name: '深层钻石矿石', solid: true, transparent: false, tiles: { top: T.DEEPSLATE_DIAMOND_ORE, side: T.DEEPSLATE_DIAMOND_ORE, bottom: T.DEEPSLATE_DIAMOND_ORE }, hard: 5.5, drop: 107, dropBonus: ORE_DROP_BONUS, mat: 'stone', minTier: 3 },
+  { name: '顶层雪', solid: true, transparent: true, partial: true, shape: 'snowLayer',
+    tiles: { top: T.SNOW, side: T.SNOW, bottom: T.SNOW }, hard: 0.15, mat: 'dirt' },
+  { name: '黑曜石', solid: true, transparent: false,
+    tiles: { top: T.OBSIDIAN, side: T.OBSIDIAN, bottom: T.OBSIDIAN }, hard: 12, mat: 'stone', minTier: 4 },
 ];
 
 // ---------- 光照属性表 ----------
@@ -1070,27 +1087,6 @@ for (let i = 0; i < BLOCKS.length; i++) {
 }
 
 // ---------- 非方块物品（食物 / 材料 / 工具 / 麦种） ----------
-/** 物品 ID（>=100 的都不是方块） */
-export const ITEM = {
-  PORK: 100, BEEF: 101, ROTTEN_FLESH: 102,
-  COAL: 104, IRON_INGOT: 105, GOLD_INGOT: 106, DIAMOND: 107, STICK: 108,
-  WOOD_PICKAXE: 110, STONE_PICKAXE: 111, IRON_PICKAXE: 112, DIAMOND_PICKAXE: 113,
-  WOOD_AXE: 114, STONE_AXE: 115, WOOD_SHOVEL: 116, STONE_SHOVEL: 117,
-  IRON_AXE: 118, IRON_SHOVEL: 119,
-  SEEDS: 120, WHEAT: 121, BREAD: 122,
-  DIAMOND_AXE: 123, DIAMOND_SHOVEL: 124,
-  COOKED_PORK: 125, STEAK: 126,
-  MUTTON: 127, COOKED_MUTTON: 128,
-  WOOD_SWORD: 129, STONE_SWORD: 130, IRON_SWORD: 131, DIAMOND_SWORD: 132,
-  WOOD_HOE: 133, STONE_HOE: 134, IRON_HOE: 135, DIAMOND_HOE: 136,
-  BONE: 137, BONE_MEAL: 138,
-  LEATHER: 139, BOOK: 140, BOAT: 141, BOWL: 142,
-  WOOD_BUCKET: 143, WOOD_BUCKET_WATER: 144,
-  IRON_BUCKET: 145, IRON_BUCKET_WATER: 146,
-  IRON_NUGGET: 147,
-  IRON_HELMET: 148, IRON_CHESTPLATE: 149, IRON_LEGGINGS: 150, IRON_BOOTS: 151,
-};
-
 export const ITEMS = {
   [ITEM.PORK]: { name: '生猪排', food: 4 },
   [ITEM.BEEF]: { name: '生牛肉', food: 4 },
@@ -1133,15 +1129,43 @@ export const ITEMS = {
   [ITEM.BOOK]: { name: '书' },
   [ITEM.BOAT]: { name: '橡木船' },
   [ITEM.BOWL]: { name: '木碗' },
-  [ITEM.WOOD_BUCKET]: { name: '木桶', bucket: true, bucketWater: false, bucketOther: ITEM.WOOD_BUCKET_WATER },
-  [ITEM.WOOD_BUCKET_WATER]: { name: '木桶（水）', bucket: true, bucketWater: true, bucketOther: ITEM.WOOD_BUCKET },
-  [ITEM.IRON_BUCKET]: { name: '铁桶', bucket: true, bucketWater: false, bucketOther: ITEM.IRON_BUCKET_WATER },
-  [ITEM.IRON_BUCKET_WATER]: { name: '铁桶（水）', bucket: true, bucketWater: true, bucketOther: ITEM.IRON_BUCKET },
+  [ITEM.WOOD_BUCKET]: {
+    name: '木桶', bucket: true, canHoldLava: false, bucketLiquid: null,
+    bucketWaterId: ITEM.WOOD_BUCKET_WATER, bucketEmpty: ITEM.WOOD_BUCKET,
+    bucketWater: false, bucketOther: ITEM.WOOD_BUCKET_WATER,
+  },
+  [ITEM.WOOD_BUCKET_WATER]: {
+    name: '木桶（水）', bucket: true, bucketLiquid: BLOCK.WATER, bucketEmpty: ITEM.WOOD_BUCKET,
+    bucketWater: true, bucketOther: ITEM.WOOD_BUCKET,
+  },
+  [ITEM.IRON_BUCKET]: {
+    name: '铁桶', bucket: true, canHoldLava: true, bucketLiquid: null,
+    bucketWaterId: ITEM.IRON_BUCKET_WATER, bucketLavaId: ITEM.IRON_BUCKET_LAVA, bucketEmpty: ITEM.IRON_BUCKET,
+    bucketWater: false, bucketOther: ITEM.IRON_BUCKET_WATER,
+  },
+  [ITEM.IRON_BUCKET_WATER]: {
+    name: '铁桶（水）', bucket: true, bucketLiquid: BLOCK.WATER, bucketEmpty: ITEM.IRON_BUCKET,
+    bucketWater: true, bucketOther: ITEM.IRON_BUCKET,
+  },
+  [ITEM.IRON_BUCKET_LAVA]: {
+    name: '铁桶（岩浆）', bucket: true, bucketLiquid: BLOCK.LAVA, bucketLava: true, bucketEmpty: ITEM.IRON_BUCKET,
+    bucketWater: false, bucketOther: ITEM.IRON_BUCKET,
+  },
   [ITEM.IRON_NUGGET]: { name: '铁粒' },
   [ITEM.IRON_HELMET]: { name: '铁头盔', armor: 'helmet', defense: 2 },
   [ITEM.IRON_CHESTPLATE]: { name: '铁胸甲', armor: 'chest', defense: 6 },
   [ITEM.IRON_LEGGINGS]: { name: '铁护腿', armor: 'legs', defense: 5 },
   [ITEM.IRON_BOOTS]: { name: '铁靴子', armor: 'boots', defense: 2 },
+  [ITEM.CHICKEN]: { name: '鸡肉', food: 3 },
+  [ITEM.COOKED_CHICKEN]: { name: '熟鸡肉', food: 6 },
+  [ITEM.DUCK]: { name: '鸭肉', food: 3 },
+  [ITEM.COOKED_DUCK]: { name: '熟鸭肉', food: 7 },
+  [ITEM.GOOSE]: { name: '鹅肉', food: 4 },
+  [ITEM.COOKED_GOOSE]: { name: '熟鹅肉', food: 8 },
+  [ITEM.FEATHER]: { name: '羽毛' },
+  [ITEM.EGG]: { name: '鸡蛋', food: 2 },
+  [ITEM.DUCK_EGG]: { name: '鸭蛋', food: 2 },
+  [ITEM.GOOSE_EGG]: { name: '鹅蛋', food: 3 },
 };
 
 /** 工具耐久上限（按材质等级：木 / 石 / 铁 / 钻石） */
@@ -1433,6 +1457,14 @@ function drawBlockShapeIcon(ic, id) {
     F(4, 7, 6, 1, P.d);
     F(7, 10, 2, 5, '#4a3016');
     F(8, 11, 1, 4, P.m);
+  } else if (id === BLOCK.SNOW_LAYER) {
+    // 顶层雪：薄薄一层积雪板 + 冰蓝底边阴影
+    F(1, 10, 14, 4, '#8fa6bd');
+    F(2, 9, 12, 1, '#eef5fc');
+    F(1, 10, 14, 2, '#f8fbff');
+    F(2, 10, 5, 1, '#ffffff');
+    F(9, 11, 4, 1, '#ffffff');
+    F(1, 12, 14, 1, '#cfddea');
   }
 }
 
@@ -1521,10 +1553,11 @@ export function getItemIcon(id) {
     F(5, 11, 6, 2, '#855d2e'); F(6, 13, 4, 1, '#6e4a22');
     F(4, 7, 8, 1, '#c9a060'); F(5, 8, 6, 1, '#5a3a1a');
   } else if (id === ITEM.WOOD_BUCKET || id === ITEM.WOOD_BUCKET_WATER
-    || id === ITEM.IRON_BUCKET || id === ITEM.IRON_BUCKET_WATER) {
-    // 桶：上宽下窄的桶身 + 提手；装水后桶口显示蓝色水面
+    || id === ITEM.IRON_BUCKET || id === ITEM.IRON_BUCKET_WATER || id === ITEM.IRON_BUCKET_LAVA) {
+    // 桶：上宽下窄的桶身 + 提手；装水显示蓝水，装岩浆显示炽热橙黄熔岩
     const wood = id === ITEM.WOOD_BUCKET || id === ITEM.WOOD_BUCKET_WATER;
-    const filled = id === ITEM.WOOD_BUCKET_WATER || id === ITEM.IRON_BUCKET_WATER;
+    const filledWater = id === ITEM.WOOD_BUCKET_WATER || id === ITEM.IRON_BUCKET_WATER;
+    const filledLava = id === ITEM.IRON_BUCKET_LAVA;
     const body = wood ? '#a3783f' : '#aeb3bc';
     const light = wood ? '#c99a5a' : '#e0e3e9';
     const dark = wood ? '#6e4c24' : '#6c717a';
@@ -1532,16 +1565,20 @@ export function getItemIcon(id) {
     F(4, 4, 8, 1, edge);
     F(5, 3, 6, 1, edge);
     F(3, 5, 10, 1, edge);
-    F(3, 6, 10, 2, filled ? '#2f66b0' : dark);
+    F(3, 6, 10, 2, filledWater ? '#2f66b0' : (filledLava ? '#d94c14' : dark));
     F(4, 8, 8, 5, body);
     F(4, 8, 1, 5, dark);
     F(11, 8, 1, 5, dark);
     F(5, 8, 6, 1, light);
     F(5, 12, 6, 1, dark);
     F(5, 13, 5, 1, edge);
-    if (filled) {
+    if (filledWater) {
       F(4, 5, 8, 1, '#4b8fe0');
       F(5, 6, 6, 1, '#7fb5f2');
+    } else if (filledLava) {
+      F(4, 5, 8, 1, '#f4861e');
+      F(5, 6, 6, 1, '#ffd44c');
+      F(7, 5, 2, 1, '#ffe97a');
     }
   } else if (id === ITEM.IRON_NUGGET) {
     // 铁粒：三小块金属碎屑
@@ -1574,6 +1611,66 @@ export function getItemIcon(id) {
       F(x + 2, 5, 2, 6, '#d8dbe2');
       F(x, 13, 7, 1, '#4f535b');
     }
+  } else if (id === ITEM.FEATHER) {
+    // 羽毛：左下羽轴 + 右上洁白羽片
+    F(2, 13, 2, 2, '#9c9688');
+    F(3, 12, 2, 2, '#b8b2a4');
+    for (let i = 0; i < 8; i++) {
+      const x = 4 + i, y = 11 - i;
+      F(x - 1, y - 1, 4, 3, '#e6eaef');
+      F(x, y - 1, 3, 2, '#ffffff');
+      F(x + 1, y + 1, 2, 1, '#c5ccd6');
+    }
+    for (let i = 0; i < 9; i++) F(4 + i, 11 - i, 1, 1, '#d8dde5');
+    F(11, 2, 2, 2, '#ffffff');
+  } else if (id === ITEM.EGG || id === ITEM.DUCK_EGG || id === ITEM.GOOSE_EGG) {
+    // 禽蛋：椭圆形蛋壳（鸡蛋米黄 / 鸭蛋青白 / 鹅蛋象牙大蛋）
+    const eggPal = id === ITEM.DUCK_EGG
+      ? { out: '#638075', mid: '#d8ece3', hi: '#f3fcf8', sh: '#adc8bc' }
+      : id === ITEM.GOOSE_EGG
+        ? { out: '#837d70', mid: '#f6f3ea', hi: '#ffffff', sh: '#d3cdc0' }
+        : { out: '#8b7356', mid: '#f3e4c8', hi: '#fffaf0', sh: '#cfb998' };
+    const tall = id === ITEM.GOOSE_EGG ? 1 : 0;
+    const rows = tall
+      ? [[6, 4], [5, 6], [4, 8], [4, 8], [3, 10], [3, 10], [3, 10], [3, 10], [4, 8], [4, 8], [5, 6], [6, 4]]
+      : [[6, 4], [5, 6], [4, 8], [4, 8], [4, 8], [3, 10], [3, 10], [4, 8], [4, 8], [5, 6], [6, 4]];
+    const y0 = tall ? 2 : 3;
+    for (let r = 0; r < rows.length; r++) {
+      const [rx, rw] = rows[r];
+      const y = y0 + r;
+      F(rx, y, rw, 1, eggPal.out);
+      if (r > 0 && r < rows.length - 1 && rw > 2) {
+        F(rx + 1, y, rw - 2, 1, r >= rows.length - 3 ? eggPal.sh : eggPal.mid);
+        if (rw > 4) F(rx + rw - 2, y, 1, 1, eggPal.sh);
+      }
+    }
+    F(5, y0 + 2, 2, 2, eggPal.hi);
+    F(5, y0 + 4, 1, 1, eggPal.hi);
+  } else if (id === ITEM.CHICKEN || id === ITEM.COOKED_CHICKEN
+    || id === ITEM.DUCK || id === ITEM.COOKED_DUCK
+    || id === ITEM.GOOSE || id === ITEM.COOKED_GOOSE) {
+    // 禽肉（鸡/鸭/鹅生肉与烤肉）：饱满禽腿轮廓 + 左下露出的骨头端
+    const birdPal = {
+      [ITEM.CHICKEN]:        { out: '#a86462', mid: '#f3b8b0', hi: '#fcdbd5', sh: '#d48782' },
+      [ITEM.COOKED_CHICKEN]: { out: '#6e3a18', mid: '#cf7f32', hi: '#efb062', sh: '#9e5620' },
+      [ITEM.DUCK]:           { out: '#85363a', mid: '#d46a68', hi: '#ee9c98', sh: '#a8484a' },
+      [ITEM.COOKED_DUCK]:    { out: '#5c2814', mid: '#b05524', hi: '#d98448', sh: '#843a18' },
+      [ITEM.GOOSE]:          { out: '#782c32', mid: '#c25458', hi: '#e2888a', sh: '#983c42' },
+      [ITEM.COOKED_GOOSE]:   { out: '#4d2010', mid: '#98441c', hi: '#c6723c', sh: '#702e12' },
+    }[id];
+    // 禽腿骨柄
+    F(2, 11, 2, 3, '#d8d4c8'); F(3, 12, 3, 2, '#d8d4c8');
+    F(2, 11, 2, 1, '#f7f5ec'); F(4, 10, 2, 2, '#ebe7dc');
+    // 饱满肉身
+    F(6, 3, 6, 9, birdPal.out);
+    F(5, 4, 8, 7, birdPal.out);
+    F(4, 6, 8, 5, birdPal.out);
+    F(6, 4, 5, 7, birdPal.mid);
+    F(5, 6, 6, 4, birdPal.mid);
+    F(7, 4, 3, 2, birdPal.hi);
+    F(6, 5, 2, 2, birdPal.hi);
+    F(9, 8, 2, 3, birdPal.sh);
+    F(6, 10, 4, 1, birdPal.sh);
   } else {
     // 肉类（生 / 熟）
     const palettes = {

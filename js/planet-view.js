@@ -2,12 +2,12 @@ import * as THREE from 'three';
 import { matChunkOpaque, matChunkTrans } from './blocks.js';
 import { HANDOFF_ALTITUDE, SURFACE_DATUM, smoothBand, surfaceFrame, orbitVectorToSurface } from './planet-frame.js';
 import { unrotateBodyVector } from './orbits.js';
-import { CHUNK } from './terrain-common.js';
+import { CHUNK, HEIGHT } from './terrain-common.js';
 import { prepareAtmosphereMaterials, SurfacePreview } from './surface-preview.js';
 
 // 两端各留一段完全相同的渲染：低处是普通方块场景，高处只有轨道场景。
-export const PREPARE_HEIGHT = 118;
-const LOWER_SKY = 128;
+export const PREPARE_HEIGHT = HEIGHT - 10;
+export const LOWER_SKY = HEIGHT;
 const UPPER_SKY = HANDOFF_ALTITUDE - 16;
 
 function fullscreenScene(material) {

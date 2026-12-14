@@ -126,6 +126,15 @@ function slabBoxes(meta) {
   return [top ? box(0, 0.5, 0, 1, 1, 1) : box(0, 0, 0, 1, 0.5, 1)];
 }
 
+/** 顶层雪层数（1..8），meta 低 3 位存储 0..7 */
+export function snowLayerCount(meta) {
+  return Math.min(8, (meta & 7) + 1);
+}
+
+function snowLayerBoxes(meta) {
+  return [box(0, 0, 0, 1, snowLayerCount(meta) / 8, 1)];
+}
+
 /** 铁栏杆：中央立柱 + 朝相邻实体方块/栏杆伸出的上下两道金属杆 */
 function barsBoxes(world, wx, wy, wz) {
   const out = [box(7 / 16, 0, 7 / 16, 9 / 16, 1, 9 / 16)];
@@ -209,6 +218,7 @@ export function getShapeBoxes(id, meta, world, wx, wy, wz) {
     case 'barrel': return [box(1 / 16, 0, 1 / 16, 15 / 16, 1, 15 / 16)];
     case 'bars': return barsBoxes(world, wx, wy, wz);
     case 'sign': return signBoxes(meta);
+    case 'snowLayer': return snowLayerBoxes(meta);
     default: return null;
   }
 }
@@ -249,6 +259,11 @@ function collisionBoxes(shape, id, meta, world, wx, wy, wz) {
       return getShapeBoxes(id, meta, world, wx, wy, wz);
     }
     case 'sign': return [];
+    case 'snowLayer': {
+      // 参照原版 MC：1 层顶层雪无碰撞（可直接踩入），2~8 层碰撞高度为 (layers - 1) / 8
+      const layers = snowLayerCount(meta);
+      return layers <= 1 ? [] : [box(0, 0, 0, 1, (layers - 1) / 8, 1)];
+    }
     default: {
       const boxes = getShapeBoxes(id, meta, world, wx, wy, wz);
       return boxes || null;

@@ -7,7 +7,7 @@ import { surfaceBlock } from './surface-topology.js';
 
 const CS = 8;        // 云单元边长（格）
 const R = 36;        // 生成半径（单元数）
-const CLOUD_Y = 122; // 云层高度
+const CLOUD_Y = 176; // 云层高度
 const DRIFT = 0.6;    // 漂移速度（格/秒）
 
 export class Clouds {

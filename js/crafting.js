@@ -32,6 +32,7 @@ export const RECIPES = [
   { name: '工作台',   cats: ['建筑'], pattern: ['XX', 'XX'], key: { X: BLOCK.PLANKS }, out: [BLOCK.CRAFTING_TABLE, 1] },
   { name: '熔炉',     cats: ['建筑'], pattern: ['XXX', 'X X', 'XXX'], key: { X: BLOCK.COBBLE }, out: [BLOCK.FURNACE, 1] },
   { name: '石砖',     cats: ['建筑'], pattern: ['XX', 'XX'], key: { X: BLOCK.COBBLE }, out: [BLOCK.STONE_BRICKS, 4] },
+  { name: '顶层雪',   cats: ['建筑'], pattern: ['XXX'], key: { X: BLOCK.SNOW }, out: [BLOCK.SNOW_LAYER, 6] },
   { name: '火把',     cats: ['建筑'], pattern: ['C', 'S'], key: { C: ITEM.COAL, S: ITEM.STICK }, out: [BLOCK.TORCH, 4] },
   { name: '红石灯',   cats: ['建筑'], pattern: [' G ', 'GCG', ' G '], key: { G: BLOCK.GLASS, C: ITEM.COAL }, out: [BLOCK.LAMP_OFF, 1] },
 
@@ -77,6 +78,9 @@ export const RECIPES = [
   { name: '熟猪排',   cats: ['食物', '熔炼'], smelt: { input: [[ITEM.PORK, 4]],       fuel: [[ITEM.COAL, 1]] }, out: [ITEM.COOKED_PORK, 4] },
   { name: '牛排',     cats: ['食物', '熔炼'], smelt: { input: [[ITEM.BEEF, 4]],       fuel: [[ITEM.COAL, 1]] }, out: [ITEM.STEAK, 4] },
   { name: '熟羊肉',   cats: ['食物', '熔炼'], smelt: { input: [[ITEM.MUTTON, 4]],     fuel: [[ITEM.COAL, 1]] }, out: [ITEM.COOKED_MUTTON, 4] },
+  { name: '熟鸡肉',   cats: ['食物', '熔炼'], smelt: { input: [[ITEM.CHICKEN, 4]],    fuel: [[ITEM.COAL, 1]] }, out: [ITEM.COOKED_CHICKEN, 4] },
+  { name: '熟鸭肉',   cats: ['食物', '熔炼'], smelt: { input: [[ITEM.DUCK, 4]],       fuel: [[ITEM.COAL, 1]] }, out: [ITEM.COOKED_DUCK, 4] },
+  { name: '熟鹅肉',   cats: ['食物', '熔炼'], smelt: { input: [[ITEM.GOOSE, 4]],      fuel: [[ITEM.COAL, 1]] }, out: [ITEM.COOKED_GOOSE, 4] },
 ];
 
 // ---------- 工具（原版 3×3 形状） ----------

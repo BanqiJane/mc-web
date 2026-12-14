@@ -412,7 +412,7 @@ export class SpaceFlight {
     const radius = spacePlanetRadius(planet.body);
     mesh.scale.setScalar(radius);
     mesh.position.copy(planet.center).sub(layout.center);
-    const atmosphere = createAtmosphereMesh(planet.body, radius, orbitRadiusAtHeight(planet.body, 420),
+    const atmosphere = createAtmosphereMesh(planet.body, radius, orbitRadiusAtHeight(planet.body, 484),
       layout.star.center.clone().sub(planet.center));
     atmosphere.position.copy(mesh.position);
     group.add(mesh, atmosphere);

@@ -36,7 +36,8 @@ const LIB_ALIASES = {
   [BLOCK.FURNACE]: '炉子 熔炉',
   [BLOCK.CRAFTING_TABLE]: '工作台 台子',
   [BLOCK.FARMLAND]: '农田 耕地 田 种田',
-  [BLOCK.SNOW]: '雪块',
+  [BLOCK.SNOW]: '雪块 积雪',
+  [BLOCK.SNOW_LAYER]: '顶层雪 雪片 雪层 薄雪 积雪',
   [BLOCK.CACTUS]: '仙人掌',
   [BLOCK.SAPLING]: '树苗 橡树苗 种树 木头',
   [BLOCK.TALL_GRASS]: '杂草 草丛 野草 草',
@@ -51,13 +52,25 @@ const LIB_ALIASES = {
   [BLOCK.BARREL]: '橡木桶 木桶 储物桶 容器',
   [ITEM.WOOD_BUCKET]: '木桶 水桶 装水 舀水 桶',
   [ITEM.WOOD_BUCKET_WATER]: '木桶 水桶 装水 水 桶',
-  [ITEM.IRON_BUCKET]: '铁桶 水桶 装水 舀水 桶',
+  [ITEM.IRON_BUCKET]: '铁桶 水桶 岩浆桶 装水 装岩浆 舀水 舀岩浆 桶',
   [ITEM.IRON_BUCKET_WATER]: '铁桶 水桶 装水 水 桶',
+  [ITEM.IRON_BUCKET_LAVA]: '铁桶 岩浆桶 熔岩桶 装岩浆 岩浆 燃料 桶',
+  [BLOCK.OBSIDIAN]: '黑曜石 曜石 火山玻璃 水浇岩浆',
   [ITEM.IRON_NUGGET]: '铁粒 铁碎片 铁屑',
   [ITEM.IRON_HELMET]: '铁头盔 头盔 盔甲 防具',
   [ITEM.IRON_CHESTPLATE]: '铁胸甲 胸甲 盔甲 防具',
   [ITEM.IRON_LEGGINGS]: '铁护腿 护腿 盔甲 防具',
   [ITEM.IRON_BOOTS]: '铁靴子 靴子 盔甲 防具',
+  [ITEM.CHICKEN]: '生鸡肉 鸡腿 禽肉 鸡',
+  [ITEM.COOKED_CHICKEN]: '烤鸡 烧鸡 鸡腿 禽肉 鸡肉',
+  [ITEM.DUCK]: '生鸭肉 鸭腿 禽肉 鸭',
+  [ITEM.COOKED_DUCK]: '烤鸭 酱鸭 鸭腿 禽肉 鸭肉',
+  [ITEM.GOOSE]: '生鹅肉 鹅腿 禽肉 鹅',
+  [ITEM.COOKED_GOOSE]: '烤鹅 烧鹅 鹅腿 禽肉 鹅肉',
+  [ITEM.FEATHER]: '羽毛 鸡毛 鸭毛 鹅毛 翎毛',
+  [ITEM.EGG]: '鸡蛋 禽蛋 蛋 下蛋',
+  [ITEM.DUCK_EGG]: '鸭蛋 禽蛋 蛋 下蛋',
+  [ITEM.GOOSE_EGG]: '鹅蛋 禽蛋 蛋 下蛋',
 };
 
 /** 物品库“木头 / 铁”材质筛选 */
@@ -73,7 +86,7 @@ const WOOD_LIB_IDS = new Set([
 const IRON_LIB_IDS = new Set([
   BLOCK.IRON_ORE, BLOCK.IRON_BLOCK, BLOCK.IRON_BARS, BLOCK.IRON_DOOR,
   BLOCK.IRON_TRAPDOOR,
-  ITEM.IRON_INGOT, ITEM.IRON_NUGGET, ITEM.IRON_BUCKET, ITEM.IRON_BUCKET_WATER,
+  ITEM.IRON_INGOT, ITEM.IRON_NUGGET, ITEM.IRON_BUCKET, ITEM.IRON_BUCKET_WATER, ITEM.IRON_BUCKET_LAVA,
   ITEM.IRON_PICKAXE, ITEM.IRON_AXE, ITEM.IRON_SHOVEL, ITEM.IRON_SWORD, ITEM.IRON_HOE,
   ITEM.IRON_HELMET, ITEM.IRON_CHESTPLATE, ITEM.IRON_LEGGINGS, ITEM.IRON_BOOTS,
 ]);
@@ -619,7 +632,10 @@ export class InventoryUI {
     }
     const miss = [];
     for (const [id, n] of need) {
-      const c = have.get(id) || 0;
+      let c = have.get(id) || 0;
+      if (r.smelt && id === ITEM.COAL && c < n) {
+        c += have.get(ITEM.IRON_BUCKET_LAVA) || 0;
+      }
       if (c < n) miss.push(`${nameOf(id)} ${c}/${n}`);
     }
     return miss;
@@ -720,7 +736,7 @@ export class InventoryUI {
         item.tool ? TOOL_ALIASES[item.tool] : '',
         item.tool ? TIER_NAMES[item.tier] : '',
         item.food ? '食物 吃' : '',
-        item.bucket ? '装水 舀水 水桶 桶' : '',
+        item.bucket ? '装水 舀水 岩浆 水桶 岩浆桶 桶' : '',
         item.armor ? '装备 防具 盔甲' : '',
       ].filter(Boolean).join(' ');
       entries.push({
@@ -741,7 +757,11 @@ export class InventoryUI {
     }
     if (item.armor) return `装备 · 防御 +${item.defense}`;
     if (item.food) return `食物 +${item.food}`;
-    if (item.bucket) return item.bucketWater ? '水容器 · 已装水' : '水容器 · 可装水';
+    if (item.bucket) {
+      if (item.bucketLava) return '流体容器 · 已装岩浆';
+      if (item.bucketWater) return '流体容器 · 已装水';
+      return item.canHoldLava ? '流体容器 · 可装水/岩浆' : '水容器 · 可装水';
+    }
     return '材料';
   }
 
@@ -944,7 +964,14 @@ export class InventoryUI {
     while (true) {
       if (this._missing(r).length) break;
       if (this._invCapacity(r.out[0]) < r.out[1]) break;
-      this._consumeEntries(recipeIngredients(r));
+      this._consumeEntries(r.smelt.input);
+      if (this.inv.countOf(ITEM.COAL) >= 1) {
+        this._consumeEntries([[ITEM.COAL, 1]]);
+      } else {
+        this._consumeEntries([[ITEM.IRON_BUCKET_LAVA, 1]]);
+        const leftBucket = this.inv.add(ITEM.IRON_BUCKET, 1);
+        if (leftBucket > 0) this.onLeftover(ITEM.IRON_BUCKET, leftBucket);
+      }
       const left = this.inv.add(r.out[0], r.out[1]);
       if (left > 0) this.onLeftover(r.out[0], left);
       crafts++;
@@ -1344,6 +1371,7 @@ export class InventoryUI {
     } else if (s.id < 100) {
       lines.push('方块');
       if (s.id === BLOCK.FARMLAND) lines.push('用锄头开垦草方块/泥土得到');
+      if (s.id === BLOCK.SNOW_LAYER) lines.push('每层 1/8 格厚，右键叠放至 8 层合并为整格雪块');
     }
     if (item && item.armor) {
       const armorNames = { helmet: '头盔', chest: '胸甲', legs: '护腿', boots: '靴子' };
@@ -1355,14 +1383,30 @@ export class InventoryUI {
       lines.push('在物品栏中拖入对应盔甲槽穿戴');
     }
     if (item && item.bucket) {
-      lines.push(item.bucketWater ? '右键方块倒出水' : '右键水面舀水');
-      lines.push('容量：1 格水');
+      if (item.bucketLava) {
+        lines.push('右键方块倒出岩浆');
+        lines.push('可在熔炉中替代煤炭作为燃料（返还空铁桶）');
+        lines.push('容量：1 格岩浆');
+      } else if (item.bucketWater) {
+        lines.push('右键方块倒出水');
+        lines.push('容量：1 格水');
+      } else if (item.canHoldLava) {
+        lines.push('右键水源舀水，右键岩浆源装岩浆');
+        lines.push('容量：1 格流体');
+      } else {
+        lines.push('右键水源舀水（木桶不可装岩浆）');
+        lines.push('容量：1 格水');
+      }
     }
     if (item && item.food) lines.push(`食物 +${item.food} 生命`);
     if (s.id === ITEM.SEEDS) lines.push('种在耕地上');
     if (s.id === BLOCK.SAPLING) lines.push('种在草方块/泥土上，随机刻推进生长（约 2–3 分钟，骨粉可催熟）');
     if (s.id === ITEM.BONE) lines.push('合成骨粉：1 骨头 → 3 骨粉');
     if (s.id === ITEM.BONE_MEAL) lines.push('右键树苗/作物催熟，右键草地长出花草');
+    if (s.id === ITEM.FEATHER) lines.push('鸡、鸭、鹅掉落');
+    if (s.id === ITEM.EGG || s.id === ITEM.DUCK_EGG || s.id === ITEM.GOOSE_EGG) {
+      lines.push('禽类有很低概率产下');
+    }
     if (s.count > 1) lines.push(`数量：${s.count}`);
     return { title: nameOf(s.id), lines };
   }

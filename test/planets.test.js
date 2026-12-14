@@ -151,8 +151,11 @@ test('冰封星球有冰雪地表、冰层与地下矿脉', () => {
   const { blocks, surfaces, dryColumns, waterColumns } = survey(terrain, 0, 0, 4);
   assert.equal(config.label, '冰封星球');
   assert.equal(config.faunaDensity, 0);
-  assert.ok(surfaces[BLOCK.ICE] > 0 && surfaces[BLOCK.SNOW] > 0);
-  assert.equal(surfaces[BLOCK.ICE] + surfaces[BLOCK.SNOW], dryColumns);
+  assert.ok(surfaces[BLOCK.ICE] > 0 && surfaces[BLOCK.SNOW] > 0 && surfaces[BLOCK.SNOW_LAYER] > 0);
+  assert.equal(
+    surfaces[BLOCK.ICE] + surfaces[BLOCK.SNOW] + surfaces[BLOCK.SNOW_LAYER] + surfaces[BLOCK.STONE],
+    dryColumns,
+  );
   assert.ok(blocks[BLOCK.ICE] > surfaces[BLOCK.ICE]);
   assert.ok(blocks[BLOCK.STONE] > 0 && count(blocks, ores) > 0);
   assert.equal(waterColumns, 0);
@@ -299,12 +302,206 @@ test('过去两极继续同一块地表，球面贴图的极点各自收拢', ()
 
 test('旧存档使用的基础区块与原版生成器一致', () => {
   const terrain = new LegacyTerrain(seed);
+  const classicTop = columnsPerChunk * 64;
   assert.deepEqual(
-    [[-1, -1], [0, 0], [1, 1]].map((coord) => chunkHash(terrain, coord)),
+    [[-1, -1], [0, 0], [1, 1]].map((coord) => {
+      const data = generate(terrain, ...coord);
+      assert.ok(data.subarray(classicTop).every((id) => id === BLOCK.AIR));
+      return createHash('sha256').update(data.subarray(0, classicTop)).digest('hex');
+    }),
     [
-      '8272d1a0ca42c62e10c7db25c2ab091c38d10d1311d49b03e1733ea528275042',
-      'ec341bd621434d2732332e42ae52ce7fe195e7c4bd7873f0af30c0f04d209379',
-      'ab069cbc2eb4cf0036efa6099fb558d7b7e7b72454805862dcb4b635faeb1091',
+      'd5a91366018bacd776f73d88ff764c932e35de1116e8ab5052cab4eb66694ea9',
+      'a02bd059d88b38d484d6db1d1c5ff97ec99a035e814142a3ea70fa7929656d26',
+      'ba7c3301308a102976287c02b69d504f364c28ebdaa6f248618a0e5bd3f0e6e4',
     ],
   );
+});
+
+test('高山可自然突破 119 格且山顶不会被强行削平', () => {
+  for (const [type, testSeed, minPeak] of [['life', seed, 140], ['ice', 3, 135]]) {
+    const terrain = new PlanetTerrain(testSeed, createPlanet(type));
+    let peak = { x: 0, z: 0, h: 0 };
+    let countAt118 = 0;
+    let countAbove118 = 0;
+    for (let z = -1536; z < 1536; z += 8) {
+      for (let x = -1536; x < 1536; x += 8) {
+        const h = terrain.heightAt(x, z);
+        if (h === 118) countAt118++;
+        if (h > 118) countAbove118++;
+        if (h > peak.h) peak = { x, z, h };
+      }
+    }
+    assert.ok(peak.h >= minPeak, `${type} 星球主峰高度应突破旧上限 (${peak.h} < ${minPeak})`);
+    assert.ok(countAbove118 > countAt118 * 4, `${type} 星球不应在 y=118 堆积截断平台`);
+
+    const cx = Math.floor(peak.x / CHUNK);
+    const cz = Math.floor(peak.z / CHUNK);
+    const data = generate(terrain, cx, cz);
+    const lx = ((peak.x % CHUNK) + CHUNK) % CHUNK;
+    const lz = ((peak.z % CHUNK) + CHUNK) % CHUNK;
+    const col = lz * CHUNK + lx;
+    assert.notEqual(data[peak.h * columnsPerChunk + col], BLOCK.AIR, '主峰顶点应实际生成实体方块');
+    assert.equal(data[(HEIGHT - 1) * columnsPerChunk + col], BLOCK.AIR, '世界顶部仍留有余量空间');
+  }
+});
+
+test('高山参照原版生成多格厚雪块、陡崖裸岩与雪线顶层雪', () => {
+  const terrain = new PlanetTerrain(seed, createPlanet('life'));
+  // 先找到一座高山主峰所在的区域进行逐列核查
+  let peak = { x: 0, z: 0, h: 0 };
+  for (let z = -1536; z < 1536; z += 16) {
+    for (let x = -1536; x < 1536; x += 16) {
+      const h = terrain.heightAt(x, z);
+      if (h > peak.h) peak = { x, z, h };
+    }
+  }
+  const pcx = Math.floor(peak.x / CHUNK);
+  const pcz = Math.floor(peak.z / CHUNK);
+
+  let multiBlockSnow = 0;
+  let maxSnowDepth = 0;
+  let summitSnowCaps = 0;
+  let transitionSnowCaps = 0;
+  let steepBareRock = 0;
+
+  for (let cz = pcz - 6; cz <= pcz + 6; cz++) {
+    for (let cx = pcx - 6; cx <= pcx + 6; cx++) {
+      const data = generate(terrain, cx, cz);
+      for (let lz = 0; lz < CHUNK; lz++) {
+        for (let lx = 0; lx < CHUNK; lx++) {
+          const wx = cx * CHUNK + lx;
+          const wz = cz * CHUNK + lz;
+          const h = terrain.heightAt(wx, wz);
+          const snowLine = terrain.snowLineAt(wx, wz);
+          const col = lz * CHUNK + lx;
+          let snowCount = 0;
+          for (let y = h; y > 0 && data[y * columnsPerChunk + col] === BLOCK.SNOW; y--) {
+            snowCount++;
+          }
+          if (snowCount >= 3) multiBlockSnow++;
+          if (snowCount > maxSnowDepth) maxSnowDepth = snowCount;
+
+          const cap = data[(h + 1) * columnsPerChunk + col] === BLOCK.SNOW_LAYER;
+          if (h >= snowLine && cap) summitSnowCaps++;
+          if (h < snowLine && h >= snowLine - 6 && cap) transitionSnowCaps++;
+          if (h >= snowLine && terrain.slopeAt(wx, wz, h) >= 3 && data[h * columnsPerChunk + col] === BLOCK.STONE) {
+            steepBareRock++;
+          }
+        }
+      }
+    }
+  }
+
+  assert.ok(multiBlockSnow > 100, `山顶与缓坡应生成大面积 3 格以上积雪 (multiBlockSnow=${multiBlockSnow})`);
+  assert.ok(maxSnowDepth >= 5 && maxSnowDepth <= 6, `高山积雪厚度应达 5~6 格 (maxSnowDepth=${maxSnowDepth})`);
+  assert.ok(summitSnowCaps > 50, `积雪表面应铺设 1/8 格顶层雪 (summitSnowCaps=${summitSnowCaps})`);
+  assert.ok(transitionSnowCaps > 10, `雪线过渡带应生成参差的顶层雪 (transitionSnowCaps=${transitionSnowCaps})`);
+  assert.ok(steepBareRock > 0, '高山陡峭崖壁应裸露岩石而非悬空挂厚雪');
+});
+
+test('生命星球内陆河流具备充足河道宽度、水深与平滑河岸过渡', () => {
+  const planet = createPlanet('life');
+  const terrain = new PlanetTerrain(seed, planet);
+  const { seaLevel } = planet;
+  const crossings = [];
+
+  for (let z = -1400; z <= 1400; z += 40) {
+    let runStart = null;
+    let deepest = null;
+    let leftLand = false;
+    let dryStreak = 0;
+
+    for (let x = -1400; x <= 1400; x++) {
+      const h = terrain.heightAt(x, z);
+      if (h < seaLevel) {
+        if (runStart === null) {
+          runStart = x;
+          deepest = { x, z, depth: seaLevel - h };
+          leftLand = dryStreak >= 20;
+        } else if (seaLevel - h > deepest.depth) {
+          deepest = { x, z, depth: seaLevel - h };
+        }
+        dryStreak = 0;
+      } else {
+        if (runStart !== null) {
+          const width = x - runStart;
+          // 两侧都有连续陆地且跨度不超过海洋尺度，即为内陆河道断面
+          if (leftLand && width <= 80) {
+            let rightDry = 0;
+            for (let rx = x; rx < x + 20; rx++) {
+              if (terrain.heightAt(rx, z) >= seaLevel) rightDry++;
+              else break;
+            }
+            if (rightDry >= 20) crossings.push({ xStart: runStart, xEnd: x, width, ...deepest });
+          }
+          runStart = null;
+          deepest = null;
+        }
+        dryStreak++;
+      }
+    }
+  }
+
+  assert.ok(crossings.length >= 20, `应能稳定探测到多条内陆河道断面 (count=${crossings.length})`);
+  const sortedWidths = crossings.map(c => c.width).sort((a, b) => a - b);
+  const sortedDepths = crossings.map(c => c.depth).sort((a, b) => a - b);
+  const medianWidth = sortedWidths[Math.floor(sortedWidths.length / 2)];
+  const medianDepth = sortedDepths[Math.floor(sortedDepths.length / 2)];
+
+  assert.ok(medianWidth >= 12, `内陆河道中位宽度应充足 (medianWidth=${medianWidth})`);
+  assert.ok(medianDepth >= 6, `内陆河道中位中心水深应达 6 格以上 (medianDepth=${medianDepth})`);
+
+  // 核查河岸带既有自然起伏（不全是人工抹平缓坡），又无垂直断崖，且包含草地、沙子、泥土、石头多元材质
+  let bankSteps = 0;
+  let twoBlockSteps = 0;
+  let smoothSteps = 0;
+  let maxShoreStep = 0;
+  const shoreTops = new Map();
+  const bedTops = new Map();
+  for (const c of crossings) {
+    let prev = terrain.heightAt(c.xStart - 10, c.z);
+    for (let x = c.xStart - 9; x <= c.xEnd + 10; x++) {
+      const curr = terrain.heightAt(x, c.z);
+      const step = Math.abs(curr - prev);
+      bankSteps++;
+      if (step === 2) twoBlockSteps++;
+      if (step <= 2) smoothSteps++;
+      const nearShore = Math.abs(x - c.xStart) <= 6 || Math.abs(x - c.xEnd) <= 6;
+      if (nearShore && step > maxShoreStep) maxShoreStep = step;
+      const top = terrain.surfaceAt(x, c.z, curr).top;
+      if (curr < seaLevel) {
+        bedTops.set(top, (bedTops.get(top) ?? 0) + 1);
+      } else if (Math.abs(x - c.xStart) <= 4 || Math.abs(x - c.xEnd) <= 4) {
+        shoreTops.set(top, (shoreTops.get(top) ?? 0) + 1);
+      }
+      prev = curr;
+    }
+  }
+  assert.ok(maxShoreStep <= 3, `河岸水陆交界处不应出现断崖跳变 (maxShoreStep=${maxShoreStep})`);
+  assert.ok(smoothSteps / bankSteps >= 0.99, `河岸过渡(<=2格)比例应达 99% 以上 (${smoothSteps}/${bankSteps})`);
+  assert.ok(twoBlockSteps >= 80, `河岸应保留自然起伏微坎而非完全抹平 (twoBlockSteps=${twoBlockSteps})`);
+
+  const totalShore = [...shoreTops.values()].reduce((a, b) => a + b, 0);
+  for (const id of [BLOCK.GRASS, BLOCK.SAND, BLOCK.DIRT, BLOCK.STONE]) {
+    assert.ok((shoreTops.get(id) ?? 0) > 0, `河岸应生成材质 ${id}`);
+  }
+  assert.ok((shoreTops.get(BLOCK.SAND) ?? 0) < totalShore * 0.45, '河岸不应全由沙子覆盖');
+  for (const id of [BLOCK.SAND, BLOCK.DIRT, BLOCK.STONE]) {
+    assert.ok((bedTops.get(id) ?? 0) > 0, `河床应生成材质 ${id}`);
+  }
+
+  // 抽样最深处实际生成区块，核实水体方块连续填充且河床不漏空
+  const sample = crossings[Math.floor(crossings.length / 2)];
+  const cx = Math.floor(sample.x / CHUNK);
+  const cz = Math.floor(sample.z / CHUNK);
+  const data = generate(terrain, cx, cz);
+  const lx = ((sample.x % CHUNK) + CHUNK) % CHUNK;
+  const lz = ((sample.z % CHUNK) + CHUNK) % CHUNK;
+  const col = lz * CHUNK + lx;
+  let waterCount = 0;
+  for (let y = 1; y <= seaLevel; y++) {
+    if (data[y * columnsPerChunk + col] === BLOCK.WATER) waterCount++;
+  }
+  assert.equal(waterCount, sample.depth, '河道区块中的实际水体厚度应与河床深度一致');
+  assert.notEqual(data[(seaLevel - sample.depth) * columnsPerChunk + col], BLOCK.AIR, '河床底部应为密实沙土/岩石');
 });

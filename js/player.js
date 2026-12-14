@@ -3,11 +3,12 @@
 // ============================================================
 import * as THREE from 'three';
 import { BLOCK, BLOCKS, ITEMS, ITEM, itemStack } from './blocks.js';
-import { aabbBlocked, blockIntersectsAABB } from './shapes.js';
-import { isWaterReplaceable, waterHeightAt, waterCurrent } from './water.js';
+import { aabbBlocked, blockIntersectsAABB, snowLayerCount } from './shapes.js';
+import { isWaterReplaceable, waterHeightAt, lavaHeightAt, waterCurrent, lavaCurrent } from './water.js';
+import { HEIGHT } from './terrain-common.js';
 import {
   ATMOSPHERIC_CLIMB_SPEED, ATMOSPHERIC_FLIGHT_SPEED, HANDOFF_ALTITUDE,
-  SURFACE_EYE, smoothBand, surfaceFlightSpeedFactor,
+  ROLL_LEVEL_ALTITUDE, SURFACE_EYE, smoothBand, surfaceFlightSpeedFactor,
 } from './planet-frame.js';
 
 const GRAVITY = 30;      // 重力加速度
@@ -19,7 +20,6 @@ const REACH = 5;         // 交互距离（格）
 const HALF_W = 0.3;      // 玩家碰撞盒半宽
 const P_HEIGHT = 1.8;    // 玩家身高
 const EYE = SURFACE_EYE;
-const ROLL_LEVEL_ALTITUDE = 72;
 const ACT_CD = 220;      // 挖掘/放置连发间隔 ms
 // 工具速度倍率（徒手/木/石/铁/钻）与方块材质适配
 const TOOL_SPEED = [1, 2, 4, 6, 8];
@@ -78,6 +78,10 @@ export class Player {
     this.air = this.airMax;
     this.drownTimer = 0;
     this.eyeInWater = false;
+    this.eyeInLava = false;
+    this.lavaDmgTimer = 0;
+    this.fireTimer = 0;
+    this.fireTick = 0;
     this.mobs = null;        // 生物管理器（攻击判定）
     this.onHpChange = null;
     this.onDamaged = null;
@@ -114,9 +118,12 @@ export class Player {
     this.mining = null;
     this.autoLand = false;
     if (mode !== 'survival') {
-      // 创造/旁观不消耗氧气，切换时直接补满
+      // 创造/旁观不消耗氧气与灼烧，切换时直接清除状态
       this.air = this.airMax;
       this.drownTimer = 0;
+      this.lavaDmgTimer = 0;
+      this.fireTimer = 0;
+      this.fireTick = 0;
     }
     if (this.inSpace) {
       this.fly = true;
@@ -140,6 +147,10 @@ export class Player {
     this.fly = true;
     this.autoLand = false;
     this.eyeInWater = false;
+    this.eyeInLava = false;
+    this.lavaDmgTimer = 0;
+    this.fireTimer = 0;
+    this.fireTick = 0;
     this._lastSpace = -1e9;
     this.mining = null;
     this.mouseL = this.mouseR = false;
@@ -186,7 +197,7 @@ export class Player {
     if (this.gamemode === 'spectator') return true;
     if (!this._collides()) return true;
     const x = Math.floor(this.pos.x), z = Math.floor(this.pos.z);
-    for (let y = Math.max(0, Math.floor(this.pos.y)); y < 64; y++) {
+    for (let y = Math.max(0, Math.floor(this.pos.y)); y < HEIGHT; y++) {
       this.pos.set(x + 0.5, y, z + 0.5);
       if (!this._collides()) {
         this.vel.set(0, 0, 0);
@@ -268,6 +279,34 @@ export class Player {
     return h !== null && eyeY < y + h;
   }
 
+  /** 眼睛是否在岩浆面以下（用于岩浆视野浓雾） */
+  _isEyeInLava() {
+    const eyeY = this.pos.y + EYE;
+    const x = Math.floor(this.pos.x), y = Math.floor(eyeY), z = Math.floor(this.pos.z);
+    if (this.isSpectator && this.world.peekBlock(x, y, z) === undefined) return false;
+    const h = lavaHeightAt(this.world, x, y, z);
+    return h !== null && eyeY < y + h;
+  }
+
+  /** 玩家碰撞盒是否接触岩浆（原版：接触即受熔岩伤害并持续着火） */
+  _isTouchingLava() {
+    const x0 = Math.floor(this.pos.x - HALF_W + 0.04);
+    const x1 = Math.floor(this.pos.x + HALF_W - 0.04);
+    const y0 = Math.floor(this.pos.y + 0.02);
+    const y1 = Math.floor(this.pos.y + P_HEIGHT - 0.1);
+    const z0 = Math.floor(this.pos.z - HALF_W + 0.04);
+    const z1 = Math.floor(this.pos.z + HALF_W - 0.04);
+    for (let y = y0; y <= y1; y++) {
+      for (let z = z0; z <= z1; z++) {
+        for (let x = x0; x <= x1; x++) {
+          const lh = lavaHeightAt(this.world, x, y, z);
+          if (lh !== null && this.pos.y < y + lh) return true;
+        }
+      }
+    }
+    return false;
+  }
+
   /** DDA 体素射线检测：返回视线 5 格内第一个可交互方块及命中面法线 */
   getTarget() {
     if (!this.canInteract) return null;
@@ -283,66 +322,113 @@ export class Player {
     let tmy = _dir.y !== 0 ? (sy > 0 ? iy + 1 - o.y : o.y - iy) * tdy : Infinity;
     let tmz = _dir.z !== 0 ? (sz > 0 ? iz + 1 - o.z : o.z - iz) * tdz : Infinity;
     let fx = 0, fy = 0, fz = 0;
+    let tEnter = 0;
     for (let i = 0; i < 80; i++) {
       const id = this.world.getBlock(ix, iy, iz);
-      if (id !== BLOCK.AIR && id !== BLOCK.WATER) {
+      if (id === BLOCK.SNOW_LAYER) {
+        const h = snowLayerCount(this.world.getMeta(ix, iy, iz)) / 8;
+        const tExit = Math.min(tmx, tmy, tmz, REACH);
+        const yEnter = o.y + _dir.y * tEnter;
+        const yExit = o.y + _dir.y * tExit;
+        if (Math.min(yEnter, yExit) <= iy + h && Math.max(yEnter, yExit) >= iy) {
+          const hitFace = yEnter > iy + h && _dir.y < 0 ? [0, 1, 0] : [fx, fy, fz];
+          return { x: ix, y: iy, z: iz, id, face: hitFace };
+        }
+      } else if (id !== BLOCK.AIR && id !== BLOCK.WATER && id !== BLOCK.LAVA) {
         return { x: ix, y: iy, z: iz, id, face: [fx, fy, fz] };
       }
       if (tmx <= tmy && tmx <= tmz) {
         if (tmx > REACH) return null;
-        ix += sx; tmx += tdx; fx = -sx; fy = 0; fz = 0;
+        tEnter = tmx; ix += sx; tmx += tdx; fx = -sx; fy = 0; fz = 0;
       } else if (tmy <= tmz) {
         if (tmy > REACH) return null;
-        iy += sy; tmy += tdy; fx = 0; fy = -sy; fz = 0;
+        tEnter = tmy; iy += sy; tmy += tdy; fx = 0; fy = -sy; fz = 0;
       } else {
         if (tmz > REACH) return null;
-        iz += sz; tmz += tdz; fx = 0; fy = 0; fz = -sz;
+        tEnter = tmz; iz += sz; tmz += tdz; fx = 0; fy = 0; fz = -sz;
       }
     }
     return null;
   }
 
-  /** 视线内最近的水方块（装水用；水不会阻挡 getTarget 的射线） */
-  _findWaterRay() {
-    this.camera.getWorldDirection(_dir);
-    const o = this.camera.position;
-    for (let d = 0.2; d <= REACH; d += 0.1) {
-      const x = Math.floor(o.x + _dir.x * d);
-      const y = Math.floor(o.y + _dir.y * d);
-      const z = Math.floor(o.z + _dir.z * d);
-      const id = this.world.getBlock(x, y, z);
-      if (id === BLOCK.WATER) return { x, y, z };
-      if (id !== BLOCK.AIR) return null;
+  /** 视线内最近的可舀取流体源头（原版 SOURCE_ONLY：穿过流动水/流浆寻找源头，撞实体方块终止） */
+  _findFluidRay() {
+    const cam = this.camera;
+    cam.getWorldDirection(_dir);
+    const o = cam.position;
+    let ix = Math.floor(o.x), iy = Math.floor(o.y), iz = Math.floor(o.z);
+    const sx = _dir.x >= 0 ? 1 : -1, sy = _dir.y >= 0 ? 1 : -1, sz = _dir.z >= 0 ? 1 : -1;
+    const tdx = _dir.x !== 0 ? Math.abs(1 / _dir.x) : Infinity;
+    const tdy = _dir.y !== 0 ? Math.abs(1 / _dir.y) : Infinity;
+    const tdz = _dir.z !== 0 ? Math.abs(1 / _dir.z) : Infinity;
+    let tmx = _dir.x !== 0 ? (sx > 0 ? ix + 1 - o.x : o.x - ix) * tdx : Infinity;
+    let tmy = _dir.y !== 0 ? (sy > 0 ? iy + 1 - o.y : o.y - iy) * tdy : Infinity;
+    let tmz = _dir.z !== 0 ? (sz > 0 ? iz + 1 - o.z : o.z - iz) * tdz : Infinity;
+    for (let i = 0; i < 80; i++) {
+      const id = this.world.getBlock(ix, iy, iz);
+      if (id === BLOCK.WATER || id === BLOCK.LAVA) {
+        if ((this.world.getMeta(ix, iy, iz) & 15) === 0) {
+          return { x: ix, y: iy, z: iz, id };
+        }
+      } else if (id !== BLOCK.AIR && !isWaterReplaceable(id)) {
+        return null;
+      }
+      if (tmx <= tmy && tmx <= tmz) {
+        if (tmx > REACH) return null;
+        ix += sx; tmx += tdx;
+      } else if (tmy <= tmz) {
+        if (tmy > REACH) return null;
+        iy += sy; tmy += tdy;
+      } else {
+        if (tmz > REACH) return null;
+        iz += sz; tmz += tdz;
+      }
     }
     return null;
   }
 
-  /** 木桶 / 铁桶：空桶舀水，水桶倒水 */
+  /** 木桶 / 铁桶：空桶舀水或岩浆（仅源头，木桶不可装岩浆），满桶倒水或岩浆 */
   _useBucket(t, stack, def) {
     if (!def.bucket) return false;
-    if (def.bucketWater) {
+    const liquid = def.bucketLiquid || (def.bucketWater ? BLOCK.WATER : null);
+    if (liquid) {
       if (!t) return false;
       let bx = t.x + t.face[0], by = t.y + t.face[1], bz = t.z + t.face[2];
-      if (by < 0 || by >= 64 || !this.world.contains(bx, bz)) return false;
-      // 原版：水桶可以倒进空气，也会冲掉花草/火把等可替换方块
-      if (!isWaterReplaceable(this.world.getBlock(bx, by, bz))) {
+      if (by < 0 || by >= HEIGHT || !this.world.contains(bx, bz)) return false;
+      let cur = this.world.getBlock(bx, by, bz);
+      if (!isWaterReplaceable(cur) && cur !== BLOCK.WATER && cur !== BLOCK.LAVA) {
         if (isWaterReplaceable(t.id)) {
           bx = t.x; by = t.y; bz = t.z;
+          cur = t.id;
         } else {
           return false;
         }
       }
-      this.world.setBlock(bx, by, bz, BLOCK.WATER, false, 0); // 桶倒出的是水源
-      this._replaceHeldBucket(stack, def.bucketOther);
+      const curMeta = this.world.getMeta(bx, by, bz) & 15;
+      if (liquid === BLOCK.WATER && cur === BLOCK.LAVA) {
+        this.world.setBlock(bx, by, bz, curMeta === 0 ? BLOCK.OBSIDIAN : BLOCK.COBBLE, false, 0);
+      } else if (liquid === BLOCK.LAVA && cur === BLOCK.WATER) {
+        this.world.setBlock(bx, by, bz, curMeta === 0 ? BLOCK.STONE : BLOCK.COBBLE, false, 0);
+      } else {
+        this.world.setBlock(bx, by, bz, liquid, false, 0);
+      }
+      this._replaceHeldBucket(stack, def.bucketEmpty || def.bucketOther);
       return true;
     }
-    const w = this._findWaterRay();
-    if (!w) return false;
-    // 原版桶只能舀水源，流水/落水无法装进桶
-    if ((this.world.getMeta(w.x, w.y, w.z) & 15) !== 0) return false;
-    this.world.setBlock(w.x, w.y, w.z, BLOCK.AIR);
-    this._replaceHeldBucket(stack, def.bucketOther);
-    return true;
+    const hit = this._findFluidRay();
+    if (!hit) return false;
+    if (hit.id === BLOCK.LAVA) {
+      if (!def.canHoldLava) return false; // 木桶不能盛装岩浆
+      this.world.setBlock(hit.x, hit.y, hit.z, BLOCK.AIR);
+      this._replaceHeldBucket(stack, def.bucketLavaId);
+      return true;
+    }
+    if (hit.id === BLOCK.WATER) {
+      this.world.setBlock(hit.x, hit.y, hit.z, BLOCK.AIR);
+      this._replaceHeldBucket(stack, def.bucketWaterId || def.bucketOther);
+      return true;
+    }
+    return false;
   }
 
   _replaceHeldBucket(stack, newId) {
@@ -364,9 +450,12 @@ export class Player {
     this.syncLook();
     const now = performance.now();
 
-    // 无敌帧 / 缓慢回血
+    // 无敌帧 / 缓慢回血（着火或浸泡岩浆时暂停自然回血）
     this.invuln = Math.max(0, this.invuln - dt);
-    if (this.hp > 0 && this.hp < 20) {
+    this.eyeInWater = !this.inShuttle && this._isEyeInWater();
+    this.eyeInLava = !this.inShuttle && this._isEyeInLava();
+    const touchingLava = !this.inShuttle && !this.isSpectator && this._isTouchingLava();
+    if (this.hp > 0 && this.hp < 20 && !touchingLava && this.fireTimer <= 0) {
       this.regenTimer += dt;
       if (this.regenTimer >= 4) {
         this.regenTimer = 0;
@@ -375,8 +464,43 @@ export class Player {
       }
     }
 
+    // 岩浆灼烧与离浆余火（原版：接触岩浆每 0.5s 受 4 点伤害并引燃，入水立即熄灭）
+    const inWaterBody = !this.inShuttle && (
+      this.eyeInWater ||
+      this.world.getBlock(Math.floor(this.pos.x), Math.floor(this.pos.y + 0.1), Math.floor(this.pos.z)) === BLOCK.WATER
+    );
+    if (this.isCreative || this.isSpectator || this.inShuttle) {
+      this.lavaDmgTimer = 0;
+      this.fireTimer = 0;
+      this.fireTick = 0;
+    } else {
+      if (touchingLava) {
+        this.fireTimer = 6;
+        this.lavaDmgTimer += dt;
+        if (this.lavaDmgTimer >= 0.5) {
+          this.lavaDmgTimer = 0;
+          this.damage(4, null);
+        }
+      } else {
+        this.lavaDmgTimer = 0;
+      }
+      if (inWaterBody) {
+        this.fireTimer = 0;
+        this.fireTick = 0;
+      } else if (this.fireTimer > 0 && !touchingLava) {
+        this.fireTimer = Math.max(0, this.fireTimer - dt);
+        this.fireTick += dt;
+        while (this.fireTick >= 1) {
+          this.fireTick -= 1;
+          this.damage(1, null, true);
+          if (this.hp <= 0) break;
+        }
+      } else {
+        this.fireTick = 0;
+      }
+    }
+
     // 水下呼吸：15 秒后每秒 2 点溺水伤害（无视盔甲）；起降舱内可呼吸。
-    this.eyeInWater = !this.inShuttle && this._isEyeInWater();
     if (this.isCreative || this.isSpectator || this.inShuttle) {
       this.air = this.airMax;
       this.drownTimer = 0;
@@ -460,8 +584,9 @@ export class Player {
             const submerged = this.eyeInWater ? (this.onGround ? 0.2 : 0.04) : 1;
             this.mining.progress += (dt * mult * submerged) / (def.hard || 1);
             if (this.mining.progress >= 1) {
+              const brokenMeta = this.world.getMeta(t.x, t.y, t.z);
               this.world.setBlock(t.x, t.y, t.z, BLOCK.AIR);
-              if (this.onBreak) this.onBreak(t.x, t.y, t.z, t.id, harvest);
+              if (this.onBreak) this.onBreak(t.x, t.y, t.z, t.id, harvest, brokenMeta);
               this.mining = null;
               this._damageHeldTool(1);
             }
@@ -497,8 +622,9 @@ export class Player {
     if (now - this._lastBreak < 180) return false;
     const t = this.getTarget();
     if (!t) return false;
+    const brokenMeta = this.world.getMeta(t.x, t.y, t.z);
     this.world.setBlock(t.x, t.y, t.z, BLOCK.AIR);
-    if (this.onBreak) this.onBreak(t.x, t.y, t.z, t.id, true);
+    if (this.onBreak) this.onBreak(t.x, t.y, t.z, t.id, true, brokenMeta);
     this._lastBreak = now;
     return true;
   }
@@ -535,9 +661,16 @@ export class Player {
       const fx = Math.floor(this.pos.x);
       const fy = Math.floor(this.pos.y + 0.1);
       const fz = Math.floor(this.pos.z);
-      const inWater = this.world.getBlock(fx, fy, fz) === BLOCK.WATER;
-      const sp = inWater ? 3.2 : WALK;
-      const accel = this.onGround ? 12 : (inWater ? 5 : 2.5);
+      const footBlock = this.world.getBlock(fx, fy, fz);
+      const inWater = footBlock === BLOCK.WATER;
+      const footCellY = Math.floor(this.pos.y);
+      const footLavaH = lavaHeightAt(this.world, fx, footCellY, fz);
+      const inLava = !inWater && (
+        footBlock === BLOCK.LAVA ||
+        (footLavaH !== null && this.pos.y < footCellY + footLavaH)
+      );
+      const sp = inWater ? 3.2 : (inLava ? 1.9 : WALK);
+      const accel = this.onGround ? 12 : (inWater ? 5 : (inLava ? 4 : 2.5));
       const a = 1 - Math.exp(-accel * h);
       this.vel.x += (wx * sp - this.vel.x) * a;
       this.vel.z += (wz * sp - this.vel.z) * a;
@@ -554,6 +687,18 @@ export class Player {
         if (this.vel.y > 4) this.vel.y = 4;
         // 上岸助力：贴墙按跳跃 → 跳跃冲量（不受水中上浮限速）
         if (k.Space && this._hitWall) this.vel.y = 8.5;
+      } else if (inLava) {
+        // 原版岩浆高粘滞阻力与缓慢流浆推力
+        const cur = lavaCurrent(this.world, fx, footCellY, fz);
+        if (cur) {
+          this.vel.x += cur.x * 4.5 * h;
+          this.vel.z += cur.z * 4.5 * h;
+        }
+        this.vel.y -= 9 * h;
+        if (k.Space) this.vel.y += 28 * h;
+        if (this.vel.y < -2.0) this.vel.y = -2.0;
+        if (this.vel.y > 2.5) this.vel.y = 2.5;
+        if (k.Space && this._hitWall) this.vel.y = 7.5;
       } else {
         this.vel.y -= GRAVITY * h;
         if (this.vel.y < -40) this.vel.y = -40;
@@ -583,11 +728,11 @@ export class Player {
         if (this.inShuttle) {
           this.exitShuttle();
         } else {
-          // 原版：落入水中不受到摔落伤害
-          const feetWater = waterHeightAt(
-            this.world, Math.floor(this.pos.x), Math.floor(contactY), Math.floor(this.pos.z)
-          ) !== null;
-          const impact = (impactSpeed * impactSpeed) / 60 - 3;
+          // 原版：落入水中免摔伤，浅岩浆减半摔伤
+          const cx = Math.floor(this.pos.x), cy = Math.floor(contactY), cz = Math.floor(this.pos.z);
+          const feetWater = waterHeightAt(this.world, cx, cy, cz) !== null;
+          const feetLava = lavaHeightAt(this.world, cx, cy, cz) !== null;
+          const impact = ((impactSpeed * impactSpeed) / 60 - 3) * (feetLava ? 0.5 : 1);
           if (!feetWater && impact > 0.5) this.damage(Math.floor(impact));
         }
       }
@@ -635,11 +780,18 @@ export class Player {
       if (this.onHpChange) this.onHpChange();
       return true;
     }
+    const canReplaceThinSnow = (x, y, z) => {
+      const b = this.world.getBlock(x, y, z);
+      return b === BLOCK.AIR || (b === BLOCK.SNOW_LAYER && snowLayerCount(this.world.getMeta(x, y, z)) === 1);
+    };
     // 锄头：右键草方块/泥土顶面 → 耕地
     if (food && food.tool === 'hoe') {
       if (!t || t.face[1] !== 1) return false;
       if (t.id !== BLOCK.GRASS && t.id !== BLOCK.DIRT) return false;
-      if (this.world.getBlock(t.x, t.y + 1, t.z) !== BLOCK.AIR) return false;
+      if (!canReplaceThinSnow(t.x, t.y + 1, t.z)) return false;
+      if (this.world.getBlock(t.x, t.y + 1, t.z) === BLOCK.SNOW_LAYER) {
+        this.world.setBlock(t.x, t.y + 1, t.z, BLOCK.AIR);
+      }
       this.world.setBlock(t.x, t.y, t.z, BLOCK.FARMLAND);
       this._damageHeldTool(1);
       return true;
@@ -648,7 +800,7 @@ export class Player {
     if (item.id === BLOCK.SAPLING) {
       if (!t || t.face[1] !== 1) return false;
       if (t.id !== BLOCK.GRASS && t.id !== BLOCK.DIRT) return false;
-      if (this.world.getBlock(t.x, t.y + 1, t.z) !== BLOCK.AIR) return false;
+      if (!canReplaceThinSnow(t.x, t.y + 1, t.z)) return false;
       this.world.setBlock(t.x, t.y + 1, t.z, BLOCK.SAPLING);
       this._consumeHeld(item);
       return true;
@@ -662,10 +814,18 @@ export class Player {
       this._consumeHeld(item);
       return true;
     }
-    // 火把：只能放在实体方块顶面（避免悬空）
+    // 火把：只能放在实体方块顶面（避免悬空；右键单层薄雪直接替换）
     if (item.id === BLOCK.TORCH) {
-      if (!t || t.face[1] !== 1 || !BLOCKS[t.id].solid) return false;
-      if (this.world.getBlock(t.x, t.y + 1, t.z) !== BLOCK.AIR) return false;
+      if (!t) return false;
+      if (t.id === BLOCK.SNOW_LAYER && snowLayerCount(this.world.getMeta(t.x, t.y, t.z)) === 1) {
+        const below = this.world.getBlock(t.x, t.y - 1, t.z);
+        if (!BLOCKS[below]?.solid || BLOCKS[below].partial || BLOCKS[below].cross) return false;
+        this.world.setBlock(t.x, t.y, t.z, BLOCK.TORCH);
+        this._consumeHeld(item);
+        return true;
+      }
+      if (t.face[1] !== 1 || !BLOCKS[t.id].solid || BLOCKS[t.id].shape === 'snowLayer') return false;
+      if (!canReplaceThinSnow(t.x, t.y + 1, t.z)) return false;
       this.world.setBlock(t.x, t.y + 1, t.z, BLOCK.TORCH);
       this._consumeHeld(item);
       return true;
@@ -673,14 +833,33 @@ export class Player {
     const bdef = BLOCKS[item.id];
     if (!bdef) return false;
     if (!t) return false;
-    const bx = t.x + t.face[0], by = t.y + t.face[1], bz = t.z + t.face[2];
-    if (by < 0 || by >= 64 || !this.world.contains(bx, bz)) return false;
+
+    // 顶层雪叠层：右键已有顶层雪顶面时逐层累加（1..7 层），第 8 层合并为整格雪块
+    if (item.id === BLOCK.SNOW_LAYER && t.id === BLOCK.SNOW_LAYER && t.face[1] === 1) {
+      if (this._tryStackSnowLayer(t.x, t.y, t.z, item)) return true;
+    }
+
+    // 原版交互：持普通方块右键 1 层薄顶层雪时直接原地替换
+    const replaceTargetSnow = item.id !== BLOCK.SNOW_LAYER
+      && t.id === BLOCK.SNOW_LAYER
+      && snowLayerCount(this.world.getMeta(t.x, t.y, t.z)) === 1;
+    const bx = replaceTargetSnow ? t.x : t.x + t.face[0];
+    const by = replaceTargetSnow ? t.y : t.y + t.face[1];
+    const bz = replaceTargetSnow ? t.z : t.z + t.face[2];
+    if (by < 0 || by >= HEIGHT || !this.world.contains(bx, bz)) return false;
     const yawDir = facingFromYaw(this.yaw);
     const towardPlayer = (yawDir + 2) & 3;
 
+    if (item.id === BLOCK.SNOW_LAYER) {
+      if (this._tryStackSnowLayer(bx, by, bz, item)) return true;
+      const below = this.world.getBlock(bx, by - 1, bz);
+      const belowDef = BLOCKS[below];
+      if (!belowDef || !belowDef.solid || belowDef.partial || belowDef.cross) return false;
+    }
+
     // 门（木门 / 铁门）：一次放置上下两格，朝向玩家
     if (BLOCKS[item.id] && BLOCKS[item.id].shape === 'door') {
-      if (by + 1 >= 64) return false;
+      if (by + 1 >= HEIGHT) return false;
       if (this.world.getBlock(bx, by, bz) !== BLOCK.AIR) return false;
       if (this.world.getBlock(bx, by + 1, bz) !== BLOCK.AIR) return false;
       if (!BLOCKS[this.world.getBlock(bx, by - 1, bz)].solid) return false;
@@ -716,11 +895,31 @@ export class Player {
     if (item.id === BLOCK.SIGN && !BLOCKS[this.world.getBlock(bx, by - 1, bz)].solid) return false;
 
     const cur = this.world.getBlock(bx, by, bz);
-    if (cur !== BLOCK.AIR && cur !== BLOCK.WATER) return false;
+    const curReplaceableSnow = cur === BLOCK.SNOW_LAYER
+      && item.id !== BLOCK.SNOW_LAYER
+      && snowLayerCount(this.world.getMeta(bx, by, bz)) === 1;
+    if (cur !== BLOCK.AIR && cur !== BLOCK.WATER && cur !== BLOCK.LAVA && !curReplaceableSnow) return false;
     if (bdef.solid && this._intersectsPlayer(bx, by, bz, item.id, bmeta)) return false;
     // 玩家放置的树叶不参与自然凋零（原版 persistent 行为）
     this.world.setBlock(bx, by, bz, item.id, item.id === BLOCK.LEAVES, bmeta);
     if (this.onPlaced) this.onPlaced(bx, by, bz, item.id, bmeta);
+    this._consumeHeld(item);
+    return true;
+  }
+
+  _tryStackSnowLayer(x, y, z, item) {
+    if (this.world.getBlock(x, y, z) !== BLOCK.SNOW_LAYER) return false;
+    const layers = snowLayerCount(this.world.getMeta(x, y, z));
+    if (layers < 7) {
+      const nextMeta = layers;
+      if (this._intersectsPlayer(x, y, z, BLOCK.SNOW_LAYER, nextMeta)) return false;
+      this.world.setBlock(x, y, z, BLOCK.SNOW_LAYER, false, nextMeta);
+      if (this.onPlaced) this.onPlaced(x, y, z, BLOCK.SNOW_LAYER, nextMeta);
+    } else {
+      if (this._intersectsPlayer(x, y, z, BLOCK.SNOW, 0)) return false;
+      this.world.setBlock(x, y, z, BLOCK.SNOW, false);
+      if (this.onPlaced) this.onPlaced(x, y, z, BLOCK.SNOW, 0);
+    }
     this._consumeHeld(item);
     return true;
   }

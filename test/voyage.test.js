@@ -6,6 +6,7 @@ import { loadSave, writeSave } from '../js/save.js';
 import { bodyOrientation, solarTimeOfDay } from '../js/orbits.js';
 import { spaceToSurface, surfaceToSpace } from '../js/planet-frame.js';
 import { spacePlanetPosition } from '../js/space-navigation.js';
+import { HEIGHT } from '../js/terrain-common.js';
 import { archiveUrl, openVoyage, spaceUrl, surfaceUrl } from '../js/voyage.js';
 
 const enter = (search = '') => openVoyage(new URLSearchParams(search));
@@ -503,13 +504,13 @@ test('旧家园只复制边界内存档，历史档可按相同种子继续或�
     ...checkpoint(1535.8, BLOCK.GLASS),
     seed: 2718,
     edits: {
-      '-96|-96': { '0,12,0': BLOCK.GLASS, '16,12,0': BLOCK.STONE, '0,128,0': BLOCK.LEAVES },
+      '-96|-96': { '0,12,0': BLOCK.GLASS, '16,12,0': BLOCK.STONE, [`0,${HEIGHT},0`]: BLOCK.LEAVES },
       '95|95': { '15,12,15': BLOCK.STONE },
       '96|95': { '0,12,0': BLOCK.GLASS },
     },
     meta: { '-96|0': { '0,13,0': 2 }, '-97|0': { '15,13,0': 2 } },
     containers: { '-1536,13,0': [], '-1537,13,0': [] },
-    signs: { '1535,63,0': '家园', '1536,63,0': '外部', '0,128,0': '上方' },
+    signs: { '1535,63,0': '家园', '1536,63,0': '外部', [`0,${HEIGHT},0`]: '上方' },
     boats: [{ x: 1535, y: 30, z: 0 }, { x: 1536, y: 30, z: 0 }],
     persistentLeaves: ['0,30,1535', '0,30,1536'],
   };

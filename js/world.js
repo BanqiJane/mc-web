@@ -7,7 +7,7 @@ import {
   LIGHT_OPACITY, LIGHT_EMIT,
 } from './blocks.js';
 import { getShapeBoxes, getChestPair, mirrorBlockFacing, FACING_DIRS } from './shapes.js';
-import { waterCornerHeights } from './water.js';
+import { waterCornerHeights, lavaCornerHeights } from './water.js';
 import { CHUNK, HEIGHT } from './terrain-common.js';
 import { createPlanet, PlanetTerrain } from './planets.js';
 import { LegacyTerrain, LEGACY_PLANET } from './legacy-terrain.js';
@@ -284,7 +284,9 @@ export class World {
           if (h < this.planet.seaLevel) continue;
           const ground = this.getBlock(x, h, z);
           if (!BLOCKS[ground].solid || BLOCKS[ground].partial || BLOCKS[ground].cross) continue;
-          if (this.getBlock(x, h + 1, z) === BLOCK.AIR && this.getBlock(x, h + 2, z) === BLOCK.AIR) {
+          const above1 = this.getBlock(x, h + 1, z);
+          const above2 = this.getBlock(x, h + 2, z);
+          if ((above1 === BLOCK.AIR || above1 === BLOCK.SNOW_LAYER) && above2 === BLOCK.AIR) {
             return new THREE.Vector3(x + 0.5, h + 1.01, z + 0.5);
           }
         }
@@ -901,6 +903,10 @@ export class World {
                   const nb = this.getBlock(wx + f.dir[0], y + f.dir[1], wz + f.dir[2]);
                   const nd = BLOCKS[nb];
                   if (nb !== BLOCK.AIR && nd && !nd.transparent) continue;
+                  // 相邻顶层雪之间剔除被更高/等高雪层完全遮住的水平侧面
+                  if (def.shape === 'snowLayer' && f.dir[1] === 0 && nb === BLOCK.SNOW_LAYER) {
+                    if ((this.getMeta(wx + f.dir[0], y, wz + f.dir[2]) & 7) >= (meta & 7)) continue;
+                  }
                 }
                 let tileIndex = -1, tileOverride = null;
                 if (box.tile) {
@@ -954,13 +960,15 @@ export class World {
               const nd = BLOCKS[nb];
               if (!nd.transparent || nb === id) continue; // 被不透明邻居挡住 / 同类透明方块内部
             }
+            const isLava = id === BLOCK.LAVA;
+            const useTrans = def.transparent && !isLava;
             const tile = TILE_UV[def.tiles[f.key]];
-            const pos = def.transparent ? tPos : oPos;
-            const uv = def.transparent ? tUV : oUV;
-            const col = def.transparent ? tCol : oCol;
-            const lsArr = def.transparent ? tSky : oSky;
-            const lbArr = def.transparent ? tBlk : oBlk;
-            const ind = def.transparent ? tInd : oInd;
+            const pos = useTrans ? tPos : oPos;
+            const uv = useTrans ? tUV : oUV;
+            const col = useTrans ? tCol : oCol;
+            const lsArr = useTrans ? tSky : oSky;
+            const lbArr = useTrans ? tBlk : oBlk;
+            const ind = useTrans ? tInd : oInd;
 
             // 面外侧格子的光照（天空光 / 方块光）
             const front = this._lightPair(wx + f.dir[0], y + f.dir[1], wz + f.dir[2]);
@@ -1002,24 +1010,26 @@ export class World {
               }
             }
 
-            if (id === BLOCK.WATER && !wcorners) {
-              wcorners = waterCornerHeights(this, wx, y, wz);
+            if ((id === BLOCK.WATER || isLava) && !wcorners) {
+              wcorners = isLava
+                ? lavaCornerHeights(this, wx, y, wz)
+                : waterCornerHeights(this, wx, y, wz);
             }
             const n = pos.length / 3;
             for (let ci = 0; ci < 4; ci++) {
               const cn = f.corners[ci];
               let vy = y + cn.pos[1];
               if (wcorners && cn.pos[1] === 1) {
-                // 水面四角高度平滑，避免相邻等级之间出现缝隙/台阶感
+                // 流体顶面四角高度平滑，避免相邻等级之间出现缝隙/台阶感
                 vy = y + wcorners[cn.pos[2] * 2 + cn.pos[0]];
               }
               pos.push(x + cn.pos[0], vy, z + cn.pos[2]);
               uv.push(tile.u0 + (tile.u1 - tile.u0) * cn.uv[0],
                 tile.v0 + (tile.v1 - tile.v0) * cn.uv[1]);
-              const v = f.bright * (smooth ? AO_F[ao[ci]] : 1);
+              const v = isLava ? 1 : f.bright * (smooth ? AO_F[ao[ci]] : 1);
               col.push(v, v, v);
               lsArr.push(lSky[ci]);
-              lbArr.push(lBlk[ci]);
+              lbArr.push(isLava ? 1 : lBlk[ci]);
             }
             // AO 各向异性修正：必要时翻转四边形对角线
             if (ao[0] + ao[3] > ao[1] + ao[2]) {

@@ -258,6 +258,9 @@ export class Hand {
       case 'slab':
         box(0.27, 0.095, 0.27, full, 0, -0.03, 0);
         break;
+      case 'snowLayer':
+        box(0.27, 0.032, 0.27, full, 0, -0.055, 0);
+        break;
       case 'stairs':
         box(0.27, 0.095, 0.27, full, 0, -0.075, 0);
         box(0.27, 0.095, 0.135, full, 0, 0.015, -0.0675);

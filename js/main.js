@@ -10,7 +10,7 @@ import { planetMoons } from './galaxy.js';
 import { HANDOFF_ALTITUDE, APPROACH_ALTITUDE, orbitVectorToSurface, smoothBand, spacePlanetRadius, surfaceFrame, surfaceVelocityToOrbit } from './planet-frame.js';
 import { bodyOrientation, secondsForSolarTime, solarTimeOfDay, surfaceSunDirection, unrotateBodyVector } from './orbits.js';
 import { spacePlanetPosition } from './space-navigation.js';
-import { PlanetView, PREPARE_HEIGHT } from './planet-view.js';
+import { PlanetView, LOWER_SKY, PREPARE_HEIGHT } from './planet-view.js';
 import { wrapSurfaceX } from './surface-topology.js';
 import { SurfacePreloader } from './terrain-streaming.js';
 import { SurfaceDetails } from './surface-details.js';
@@ -25,10 +25,10 @@ import { InventoryUI, thumbURL, nameOf } from './ui.js';
 import { ContainerUI } from './container.js';
 import { Boats } from './boats.js';
 import { Drops } from './drops.js';
-import { Mobs } from './mobs.js';
+import { Mobs, initialPassiveCount, normalizeSpawnSettings } from './mobs.js';
 import { getChestPair } from './shapes.js';
 import { Hand } from './hand.js';
-import { WaterSim, waterHeightAt } from './water.js';
+import { WaterSim, waterHeightAt, lavaHeightAt } from './water.js';
 import { writeSave } from './save.js';
 
 const RENDER_DIST = 4; // 初始视距（区块数，可在 Esc 菜单调整）
@@ -43,7 +43,8 @@ const settings = {
   minimap: true,            // 小地图显示（M 键切换）
   mapZoom: 1,               // 小地图缩放（方块/像素）
   mapMarkers: true,          // 小地图标记（生物/掉落物）
-  mobSpawn: true,            // 怪物生成（关闭后不再生成新生物）
+  passiveSpawn: true,        // 中立生物生成（关闭后不再生成并清除现有中立生物）
+  hostileSpawn: true,        // 敌对生物生成（关闭后不再生成并清除现有敌对生物）
   fov: 75,                  // 视野角
   renderDist: RENDER_DIST,  // 渲染距离（区块）
   viewDist: 16,             // 视野距离（远景 LOD，区块）
@@ -135,7 +136,14 @@ function loadSurface(planet, terrainSeed, surface, attach = true) {
   if (attach) scene.add(group);
   return result;
 }
-if (save && save.settings) Object.assign(settings, save.settings); // 读档恢复设置（须在生物初始生成前）
+function applySavedSettings(saved) {
+  Object.assign(settings, defaultSettings, saved);
+  const spawnCfg = normalizeSpawnSettings(saved);
+  settings.passiveSpawn = spawnCfg.passiveSpawn;
+  settings.hostileSpawn = spawnCfg.hostileSpawn;
+  delete settings.mobSpawn;
+}
+if (save && save.settings) applySavedSettings(save.settings); // 读档恢复设置（须在生物初始生成前）
 let world = loadSurface(body, seed, session.flightState ? null : save);
 terrainStream = new SurfacePreloader(world);
 lightUniforms.uBrightness.value = settings.brightness;
@@ -588,7 +596,7 @@ function rollDropCount(def) {
   }
   return 1;
 }
-player.onBreak = (x, y, z, id, harvest) => {
+player.onBreak = (x, y, z, id, harvest, meta = 0) => {
   const creative = player.gamemode === 'creative';
   // 门（木门 / 铁门）：上下两格一起移除，只掉一扇门
   if (BLOCKS[id] && BLOCKS[id].shape === 'door') {
@@ -636,6 +644,10 @@ player.onBreak = (x, y, z, id, harvest) => {
     return;
   }
   if (harvest === false) return; // 工具等级不够：无掉落
+  if (id === BLOCK.SNOW_LAYER) {
+    drops.spawn(BLOCK.SNOW_LAYER, x + 0.5, y + 0.15, z + 0.5, Math.min(8, (meta & 7) + 1));
+    return;
+  }
   const def = BLOCKS[id];
   const dropId = def.drop === undefined ? id : def.drop;
   if (dropId) drops.spawn(dropId, x + 0.5, y + 0.3, z + 0.5, rollDropCount(def));
@@ -648,8 +660,10 @@ player.onBreak = (x, y, z, id, harvest) => {
 // ---------- 生物 ----------
 const mobs = new Mobs(surfaceEntities, world);
 mobs.onDrops = (id, count, x, y, z) => drops.spawn(id, x, y, z, count);
+mobs.passiveSpawning = settings.passiveSpawn;
+mobs.hostileSpawning = settings.hostileSpawn;
 player.mobs = mobs;
-if (settings.mobSpawn && !session.flightState && !departingArchive) mobs.initialSpawn(player);
+if (settings.passiveSpawn && !session.flightState && !departingArchive) mobs.initialSpawn(player);
 
 // ---------- 沙子坠落 / 水流扩散（世界更新钩子） ----------
 /** 水冲走植物 / 火把时的掉落 */
@@ -689,6 +703,12 @@ function onSurfaceBlockChange(x, y, z, id, old) {
     if (world.getBlock(x, y + 1, z) === BLOCK.TORCH) {
       world.setBlock(x, y + 1, z, BLOCK.AIR);
       drops.spawn(BLOCK.TORCH, x + 0.5, y + 1.3, z + 0.5, 1);
+    }
+    // 顶层雪失去下方支撑 → 按叠放层数掉落
+    if (world.getBlock(x, y + 1, z) === BLOCK.SNOW_LAYER) {
+      const snowCount = Math.min(8, (world.getMeta(x, y + 1, z) & 7) + 1);
+      world.setBlock(x, y + 1, z, BLOCK.AIR);
+      drops.spawn(BLOCK.SNOW_LAYER, x + 0.5, y + 1.15, z + 0.5, snowCount);
     }
     // 上方沙子坠落（递归连锁整列）
     if (world.getBlock(x, y + 1, z) === BLOCK.SAND) {
@@ -810,7 +830,7 @@ function growTree(x, y, z) {
   const ground = world.getBlock(x, y - 1, z);
   if (ground !== BLOCK.GRASS && ground !== BLOCK.DIRT) return false;
   const t = 4 + ((Math.random() * 3) | 0);
-  if (y + t + 1 >= 64) return false;
+  if (y + t + 1 >= HEIGHT) return false;
 
   // 收集整棵树要占据的格子
   const cells = [];
@@ -849,19 +869,28 @@ function nearFurnace() {
   return false;
 }
 
-// ---------- 水下视效 ----------
+// ---------- 水下 / 岩浆内视效 ----------
 let underwater = false;
+let inLavaView = false;
 const waterOverlay = document.getElementById('waterOverlay');
-const underwaterFlag = () => underwater;
+const lavaOverlay = document.getElementById('lavaOverlay');
+const underwaterFlag = () => underwater || inLavaView;
 function updateUnderwaterFrame() {
   const cp = camera.position;
   const bx = Math.floor(cp.x), by = Math.floor(cp.y), bz = Math.floor(cp.z);
-  const wh = waterHeightAt(world, bx, by, bz);
-  const eyeIn = wh !== null && cp.y < by + wh;
-  if (eyeIn !== underwater) {
-    underwater = eyeIn;
+  const lh = lavaHeightAt(world, bx, by, bz);
+  const eyeInLava = lh !== null && cp.y < by + lh;
+  const wh = eyeInLava ? null : waterHeightAt(world, bx, by, bz);
+  const eyeInWater = !eyeInLava && wh !== null && cp.y < by + wh;
+  if (eyeInWater !== underwater || eyeInLava !== inLavaView) {
+    underwater = eyeInWater;
+    inLavaView = eyeInLava;
     waterOverlay.classList.toggle('hidden', !underwater);
-    if (underwater) {
+    if (lavaOverlay) lavaOverlay.classList.toggle('hidden', !inLavaView);
+    if (inLavaView) {
+      scene.fog.near = 0.2;
+      scene.fog.far = 3.8;
+    } else if (underwater) {
       scene.fog.near = 0.5;
       scene.fog.far = 14;
     } else {
@@ -869,7 +898,8 @@ function updateUnderwaterFrame() {
       scene.fog.far = fogFarNow;
     }
   }
-  if (underwater) scene.fog.color.set(0x1a4d9e); // 覆盖昼夜天色
+  if (inLavaView) scene.fog.color.set(0xc8380c);
+  else if (underwater) scene.fog.color.set(0x1a4d9e); // 覆盖昼夜天色
 }
 
 // ---------- 自动存档 ----------
@@ -1167,6 +1197,10 @@ player.onDeath = () => {
   player.air = player.airMax;
   player.drownTimer = 0;
   player.eyeInWater = false;
+  player.eyeInLava = false;
+  player.lavaDmgTimer = 0;
+  player.fireTimer = 0;
+  player.fireTick = 0;
   player.pos.copy(spawn);
   player.vel.set(0, 0, 0);
   player.invuln = 1.5;
@@ -1449,7 +1483,8 @@ const rdRange = $id('rdRange'), rdVal = $id('rdVal');
 const senRange = $id('senRange'), senVal = $id('senVal');
 const btnSmoothLight = $id('btnSmoothLight');
 const brightRange = $id('brightRange'), brightVal = $id('brightVal');
-const btnMobSpawn = $id('btnMobSpawn');
+const btnPassiveSpawn = $id('btnPassiveSpawn');
+const btnHostileSpawn = $id('btnHostileSpawn');
 const btnSaveGame = $id('btnSave');
 const btnFull = $id('btnFull');
 const btnNewWorld = $id('btnNewWorld');
@@ -1557,7 +1592,8 @@ function refreshMenuUI() {
   btnSmoothLight.textContent = settings.smoothLighting ? '开' : '关';
   brightRange.value = Math.round(settings.brightness * 100);
   brightVal.textContent = Math.round(settings.brightness * 100);
-  btnMobSpawn.textContent = settings.mobSpawn ? '开' : '关';
+  btnPassiveSpawn.textContent = settings.passiveSpawn ? '开' : '关';
+  btnHostileSpawn.textContent = settings.hostileSpawn ? '开' : '关';
   if (modeVal) modeVal.textContent = GAME_MODE_NAMES[player.gamemode];
   btnNewWorld.disabled = !!flight;
   btnMapToggle.disabled = !!flight;
@@ -1587,8 +1623,17 @@ btnMapMobs.addEventListener('click', () => {
   settings.mapMarkers = !settings.mapMarkers;
   refreshMenuUI();
 });
-btnMobSpawn.addEventListener('click', () => {
-  settings.mobSpawn = !settings.mobSpawn;
+btnPassiveSpawn.addEventListener('click', () => {
+  settings.passiveSpawn = !settings.passiveSpawn;
+  applySettings();
+  if (settings.passiveSpawn && !flight && world.planet.faunaDensity > 0) {
+    const curPassives = mobs.list.filter((m) => !m.dead && !m.type.hostile).length;
+    landingFauna = Math.max(landingFauna, initialPassiveCount(world.planet.faunaDensity) - curPassives);
+  }
+  refreshMenuUI();
+});
+btnHostileSpawn.addEventListener('click', () => {
+  settings.hostileSpawn = !settings.hostileSpawn;
   applySettings();
   refreshMenuUI();
 });
@@ -1655,8 +1700,9 @@ function applySettings() {
   camera.updateProjectionMatrix();
   world.renderDist = settings.renderDist;
   player.sensitivity = settings.sensitivity;
-  mobs.spawning = settings.mobSpawn;
-  if (!settings.mobSpawn) mobs.clear(); // 关闭生成时立即清除现有生物
+  mobs.passiveSpawning = settings.passiveSpawn;
+  mobs.hostileSpawning = settings.hostileSpawn;
+  mobs.clearByKind({ passive: !settings.passiveSpawn, hostile: !settings.hostileSpawn });
   world.setSmoothLighting(settings.smoothLighting);
   if (incoming) {
     incoming.world.renderDist = settings.renderDist;
@@ -1691,19 +1737,25 @@ const MAP_COLORS = [];
   C(BLOCK.FURNACE, 105, 105, 105); C(BLOCK.LAMP_OFF, 122, 52, 46);
   C(BLOCK.LAMP_ON, 250, 170, 70); C(BLOCK.CROP1, 70, 120, 40);
   C(BLOCK.CROP2, 90, 140, 50); C(BLOCK.CROP3, 200, 170, 70);
-  C(BLOCK.SNOW, 235, 238, 246); C(BLOCK.ICE, 132, 190, 227);
+  C(BLOCK.SNOW, 235, 238, 246); C(BLOCK.SNOW_LAYER, 242, 246, 252); C(BLOCK.ICE, 132, 190, 227);
   C(BLOCK.CACTUS, 70, 130, 50);
   C(BLOCK.CRAFTING_TABLE, 166, 130, 76); C(BLOCK.FARMLAND, 110, 72, 44);
   C(BLOCK.SAPLING, 58, 132, 40); C(BLOCK.TALL_GRASS, 88, 158, 54);
   C(BLOCK.FLOWER_YELLOW, 232, 200, 70); C(BLOCK.FLOWER_RED, 206, 70, 70);
   C(BLOCK.TORCH, 250, 172, 66); C(BLOCK.STONE_BRICKS, 138, 138, 138);
+  C(BLOCK.DEEPSLATE, 78, 80, 86); C(BLOCK.LAVA, 238, 102, 28); C(BLOCK.MAGMA_BLOCK, 148, 62, 30);
+  C(BLOCK.OBSIDIAN, 26, 20, 38);
 }
 
 let mapTimer = 0, mapLastX = 1e9, mapLastZ = 1e9;
 let mapLatitudeSign = 1;
 
 // 生物小地图颜色
-const MAP_MOB_COLORS = { pig: '#f0a5a2', sheep: '#f0f0f0', cow: '#8a6a4a', zombie: '#e03c3c' };
+const MAP_MOB_COLORS = {
+  pig: '#f0a5a2', sheep: '#f0f0f0', cow: '#8a6a4a',
+  chicken: '#fff3c4', duck: '#3ca370', goose: '#ffffff',
+  zombie: '#e03c3c',
+};
 
 /** 渲染地形层（只读已生成区块，随探索逐渐展开） */
 function renderMiniMap() {
@@ -1731,7 +1783,7 @@ function renderMiniMap() {
       const k = (j * MAP_PX + i) * 4;
       if (col) {
         // 高度明暗（越高越亮）
-        const sh = Math.min(1.15, Math.max(0.72, 0.78 + (sy - 12) * 0.011));
+        const sh = Math.min(1.15, Math.max(0.72, 0.85 + (sy - 44) * 0.003));
         d[k] = col[0] * sh; d[k + 1] = col[1] * sh;
         d[k + 2] = col[2] * sh; d[k + 3] = 255;
       } else {
@@ -1960,7 +2012,7 @@ function alignOrbitView() {
   surfaceOrbit.followSurface(address.system, address.body, observer, simulationSeconds);
   planetView.prepare(address.body, observer.pos.x, observer.pos.z);
   planetView.warmResources(renderer, surfaceOrbit, camera, scene);
-  if (camera.position.y < 58) planetView.preview.warm(observer.pos.x, observer.pos.z, 1.2);
+  if (camera.position.y < LOWER_SKY) planetView.preview.warm(observer.pos.x, observer.pos.z, 1.2);
 }
 
 function markFlightTarget(orbit) {
@@ -1993,7 +2045,7 @@ function leaveArchive() {
   frozenSurface = traveler ?? {};
   departurePose = traveler?.player ?? {};
   restoreInventory(traveler);
-  Object.assign(settings, defaultSettings, traveler?.settings);
+  applySavedSettings(traveler?.settings);
   player.hp = traveler?.player?.hp ?? 20;
   player.air = traveler?.player?.air ?? player.airMax;
   selectSlot(traveler?.player?.slotIndex ?? 0);
@@ -2090,7 +2142,7 @@ function adoptIncoming() {
   world.onSetBlock = onSurfaceBlockChange;
   pendingBoats = Array.isArray(next.saved?.boats) ? [...next.saved.boats] : [];
   savedDetails = null;
-  landingFauna = settings.mobSpawn ? Math.round(8 * world.planet.faunaDensity) : 0;
+  landingFauna = settings.passiveSpawn ? initialPassiveCount(world.planet.faunaDensity) : 0;
   randomTickAccum = randomTickCount = 0;
   mapLastX = mapLastZ = Infinity;
   clouds.reset(seed, world.surfaceSize);
@@ -2102,7 +2154,17 @@ function enterAtmosphere(destination) {
   const { system: nextSystem, body: nextBody, entry } = destination;
   if (waypoint?.systemId === nextSystem.id && (!waypoint.planetId || waypoint.planetId === nextBody.id)) waypoint = null;
   const staged = stageVoyage({ nextSystem, nextBody, entry: { ...entry, flying: true } });
-  if (!sameSurface(nextSystem, nextBody)) adoptIncoming();
+  if (!sameSurface(nextSystem, nextBody)) {
+    adoptIncoming();
+  } else if (settings.passiveSpawn && world.planet.faunaDensity > 0) {
+    let nearbyPassives = 0;
+    for (const m of mobs.list) {
+      if (m.dead || m.type.hostile) continue;
+      const img = world.nearestSurfacePoint(m.pos.x, m.pos.z, entry.x, entry.z);
+      if (Math.hypot(entry.x - img.x, entry.z - img.z) <= 80) nearbyPassives++;
+    }
+    landingFauna = Math.max(landingFauna, initialPassiveCount(world.planet.faunaDensity) - nearbyPassives);
+  }
   surfaceOrbit = flight;  // 入轨与进大气共用同一套球体、纹理、太阳和星空
   flight = null;
   departurePose = frozenSurface = null;
@@ -2127,7 +2189,7 @@ function enterAtmosphere(destination) {
 
 function renderSurface() {
   updateFlightHint();
-  if (!orbitalAddress() || (!player.fly && camera.position.y < 128 && fallbackTerrain === 0)) {
+  if (!orbitalAddress() || (!player.fly && camera.position.y < LOWER_SKY && fallbackTerrain === 0)) {
     spaceHud.hide();
     distantTerrain.update(world, player.pos.x, player.pos.z, settings.renderDist, settings.viewDist);
     renderer.render(scene, camera);
@@ -2135,7 +2197,7 @@ function renderSurface() {
     return;
   }
   if (camera.position.y >= PREPARE_HEIGHT || fallbackTerrain > 0 || !surfaceOrbit || planetView.warmPhase <= 5) alignOrbitView();
-  const mix = smoothBand(camera.position.y, 170, 198);
+  const mix = smoothBand(camera.position.y, HANDOFF_ALTITUDE - 46, HANDOFF_ALTITUDE - 18);
   spaceHud.blend(mix);
   if (mix > 0) {
     const status = surfaceOrbit.status();
@@ -2145,7 +2207,7 @@ function renderSurface() {
     status.location = `${orbitalAddress().body.name} · ${hasSurfaceAtmosphere() ? '高层大气' : '近地轨道'}`;
     spaceHud.update(status);
   }
-  if (camera.position.y < 128 && fallbackTerrain === 0) {
+  if (camera.position.y < LOWER_SKY && fallbackTerrain === 0) {
     distantTerrain.update(world, player.pos.x, player.pos.z, settings.renderDist, settings.viewDist);
     renderer.render(scene, camera);
   } else {
@@ -2213,7 +2275,7 @@ function loop(now) {
   updateSignPositions();
   if (arrivingTerrain) {
     const progress = arrivingTerrain.step(player.pos.x, player.pos.z, true);
-    if (player.pos.y > 132) planetView.warmChunk(renderer, terrainStream.completedChunk, scene.fog);
+    if (player.pos.y > LOWER_SKY + 4) planetView.warmChunk(renderer, terrainStream.completedChunk, scene.fog);
     if (!progress?.ready) fallbackTerrain = 1;
     if (arrivingTerrain.spawn && arrivingTerrain.spawn !== spawn) {
       spawn = arrivingTerrain.spawn;
@@ -2229,14 +2291,15 @@ function loop(now) {
   if (fallbackTerrain && terrainStream.status().ready) fallbackTerrain = Math.max(0, fallbackTerrain - dt * 3);
   updateDayNight();
   clouds.update(dt, player.pos.x, player.pos.z);
-  const groundActive = !arrivingTerrain?.restore && player.pos.y < 110;
+  const groundActive = !arrivingTerrain?.restore && player.pos.y < LOWER_SKY;
   if (groundActive) {
     processWaterQueue(now);
     processRandomTicks(dt);
     updateUnderwaterFrame();
     savedDetails?.step(player.pos.x, player.pos.z);
     if (pendingBoats.length) boats.load([pendingBoats.pop()]);
-    if (active && landingFauna && settings.mobSpawn && terrainStream.status().ready) {
+    if (active && landingFauna > 0 && settings.passiveSpawn && terrainStream.status().ready
+      && (!player.fly || player.pos.y < world.heightAt(Math.floor(player.pos.x), Math.floor(player.pos.z)) + 28)) {
       mobs.initialSpawn(player, 1);
       landingFauna--;
     }
@@ -2261,10 +2324,14 @@ function loop(now) {
 
   const t = active ? player.getTarget() : null;
   highlight.visible = !!t;
-  if (t) highlight.position.set(t.x + 0.5, t.y + 0.5, t.z + 0.5);
+  if (t) {
+    const h = t.id === BLOCK.SNOW_LAYER ? Math.min(8, (world.getMeta(t.x, t.y, t.z) & 7) + 1) / 8 : 1;
+    highlight.scale.set(1, h, 1);
+    highlight.position.set(t.x + 0.5, t.y + h * 0.5, t.z + 0.5);
+  }
 
   // 小地图：地形层按需刷新，箭头层每帧合成
-  if (settings.minimap && player.pos.y < 154) {
+  if (settings.minimap && player.pos.y < LOWER_SKY + 26) {
     mapTimer += dt;
     const flipZ = world.surfacePoint(player.pos.x, player.pos.z).flipZ;
     if (mapTimer > 2.5 || flipZ !== (mapLatitudeSign < 0)
@@ -2277,7 +2344,7 @@ function loop(now) {
     drawMapComposite();
   }
 
-  hand.setVisible(active && player.canInteract && camera.position.y < 130);
+  hand.setVisible(active && player.canInteract && camera.position.y < LOWER_SKY + 2);
   if (active) hand.update(dt, player, world, worldLight);
   renderSurface();
 
@@ -2306,9 +2373,28 @@ function loop(now) {
 }
 
 function restoreSurfaceAttachments() {
+  const airEdits = new Map();
+  for (const [ck, edits] of world.edits) {
+    const p = ck.split('|');
+    const bx = (+p[0]) * CHUNK, bz = (+p[1]) * CHUNK;
+    for (const [lk, id] of edits) {
+      if (id !== BLOCK.AIR) continue;
+      const q = lk.split(',');
+      airEdits.set(`${bx + (+q[0])},${+q[1]},${bz + (+q[2])}`, 1);
+    }
+  }
   savedDetails = new SurfaceDetails(world, {
     sign: refreshSignMesh,
-    water: (x, y, z) => water.schedule(x, y, z, 50),
+    water: (x, y, z) => water.schedule(x, y, z, 50, BLOCK.WATER),
+    lava: (x, y, z) => water.schedule(x, y, z, 200, BLOCK.LAVA),
+    airEdits,
+    airEdit: (x, y, z) => {
+      for (const [dx, dy, dz] of NEIGHBORS) {
+        const nid = world.peekBlock(x + dx, y + dy, z + dz);
+        if (nid === BLOCK.WATER) water.schedule(x + dx, y + dy, z + dz, 50, BLOCK.WATER);
+        else if (nid === BLOCK.LAVA) water.schedule(x + dx, y + dy, z + dz, 200, BLOCK.LAVA);
+      }
+    },
   });
 }
 restoreSurfaceAttachments();

@@ -52,6 +52,10 @@ const GRASSLAND = { label: '草地', top: BLOCK.GRASS, soil: BLOCK.DIRT, depth: 
 const WOODLAND = { ...GRASSLAND, label: '林地' };
 const COAST = { label: '沙岸', top: BLOCK.SAND, soil: BLOCK.SAND, depth: 3 };
 const SHALLOWS = { ...COAST, label: '浅海' };
+const MUD_BANK = { label: '泥岸', top: BLOCK.DIRT, soil: BLOCK.DIRT, depth: 3 };
+const ROCK_SHORE = { label: '乱石岸', top: BLOCK.STONE, soil: BLOCK.STONE, depth: 2 };
+const MUD_BED = { label: '泥质河床', top: BLOCK.DIRT, soil: BLOCK.DIRT, depth: 3 };
+const ROCK_BED = { label: '砾石河床', top: BLOCK.STONE, soil: BLOCK.STONE, depth: 2 };
 const DUNES = { ...COAST, label: '沙丘', depth: 5 };
 const DUNE_VALLEY = { ...DUNES, label: '沙丘谷地' };
 const RIDGE = { label: '岩岭', top: BLOCK.STONE, soil: BLOCK.STONE, depth: 1 };
@@ -63,7 +67,7 @@ const FROZEN_SEA = { label: '冰封海洋', top: BLOCK.ICE, soil: BLOCK.ICE, dep
 const FROZEN_RIVER = { ...FROZEN_SEA, label: '冰封河道', depth: 1 };
 const SNOW_FIELD = { ...FROZEN_SEA, label: '雪原', top: BLOCK.SNOW, depth: 3 };
 const GLACIER = { ...FROZEN_SEA, label: '冰川', depth: 7 };
-const SNOW_RIDGE = { label: '雪岭', top: BLOCK.SNOW, soil: BLOCK.STONE, depth: 2 };
+const SNOW_RIDGE = { label: '雪岭', top: BLOCK.SNOW, soil: BLOCK.SNOW, depth: 4 };
 
 const LAYER = CHUNK * CHUNK;
 const HOME_X = 8;
@@ -89,6 +93,28 @@ function frozenReliefAt(x, z, seed) {
 
 function frozenRiverOffsetAt(x, z, seed) {
   return fbm2D(x * 0.011 + 95, z * 0.008 - 67, seed ^ 0x1ede, 2) - 0.5;
+}
+
+function snowLineOffsetAt(x, z, seed) {
+  return (fbm2D(x * 0.021 - 63, z * 0.021 + 41, seed ^ 0x3b91, 2) - 0.5) * 8;
+}
+
+function snowDriftAt(x, z, seed) {
+  return fbm2D(x * 0.042 + 37, z * 0.042 - 53, seed ^ 0x6d4b, 2);
+}
+
+function continentAt(x, z, seed) {
+  const warpX = (fbm2D(x * 0.003 + 17, z * 0.003 - 31, seed ^ 0x3b71, 2) - 0.5) * 56;
+  const warpZ = (fbm2D(x * 0.003 - 43, z * 0.003 + 23, seed ^ 0x6d93, 2) - 0.5) * 56;
+  return fbm2D((x + warpX) * 0.0028 + 43, (z + warpZ) * 0.0028 - 91, seed ^ 0x57a1, 4);
+}
+
+function shorePatchAt(x, z, seed) {
+  return fbm2D(x * 0.038 + 83, z * 0.038 - 49, seed ^ 0x47c3, 2);
+}
+
+function shoreRockAt(x, z, seed) {
+  return fbm2D(x * 0.056 - 27, z * 0.056 + 91, seed ^ 0xa31f, 2);
 }
 
 export class PlanetTerrain {
@@ -125,7 +151,13 @@ export class PlanetTerrain {
         height = mix(cap, height, smooth01((distance - 2) / (this.polarWidth - 2)));
       }
     }
-    return Math.max(2, Math.min(HEIGHT - 10, Math.floor(height)));
+    const softStart = HEIGHT - 34;
+    const maxHeight = HEIGHT - 10;
+    if (height > softStart) {
+      const span = maxHeight - softStart;
+      height = softStart + span * (1 - Math.exp(-(height - softStart) / span));
+    }
+    return Math.max(2, Math.min(maxHeight, Math.floor(height)));
   }
 
   outsideChart(x, z) {
@@ -207,11 +239,37 @@ export class PlanetTerrain {
       const alpinePeak = (ridge1 ** 2.4) * 64 + (ridge2 ** 3) * 18 * ridge1;
       height += mountainMask * alpinePeak;
 
-      // 河谷下切：在平缓内陆沿低频等值线刻出蜿蜒河道
-      const riverBand = Math.abs(fbm2D(wx * 0.0048 + 95, wz * 0.0048 - 67, seed ^ 0x1ede, 3) - 0.5);
-      if (inland > 0.15 && riverBand < 0.036 && height < seaLevel + 28) {
-        const carve = (1 - riverBand / 0.036) ** 2;
-        height = mix(height, seaLevel - 5, carve * 0.85);
+      // 河谷与主河槽自然过渡：保留岸边丘陵微起伏与高低错落的河岸形态，既不出现断崖，也不过度人工削平
+      const rWarpX = (fbm2D(x * 0.004 + 71, z * 0.004 - 53, seed ^ 0x29c4, 2) - 0.5) * 36;
+      const rWarpZ = (fbm2D(x * 0.004 - 29, z * 0.004 + 83, seed ^ 0x5e18, 2) - 0.5) * 36;
+      const riverBand = Math.abs(fbm2D((x + rWarpX) * 0.0034 + 95, (z + rWarpZ) * 0.0034 - 67, seed ^ 0x1ede, 2) - 0.5);
+      const riverScale = 0.85 + 0.55 * fbm2D(x * 0.0022 - 19, z * 0.0022 + 73, seed ^ 0x74c2, 2) + (1 - inland) * 0.26;
+      const regionalRise = Math.max(0, (continent - 0.43) * 64) + mountainMask * 44;
+      const valleyMask = 1 - smooth01((regionalRise - 26) / 28);
+      const channelMask = 1 - smooth01((regionalRise - 14) / 19);
+      const bankStyle = fbm2D(x * 0.011 - 41, z * 0.011 + 67, seed ^ 0x3d82, 2);
+      const bankDetail = (fbm2D(x * 0.065 + 19, z * 0.065 - 37, seed ^ 0x91e4, 2) - 0.5) * 6.0;
+      const channelHalf = 0.026 * riverScale;
+      const valleyHalf = (0.048 + (1 - bankStyle) * 0.018 + smooth01(regionalRise / 26) * 0.026) * riverScale;
+      if (valleyMask > 0 && riverBand < valleyHalf && height > seaLevel - 10) {
+        // 1) 外层河岸：浅滩缓坡与土石微坎随噪声自然交替，保留地形起伏细节而不断裂
+        const rawBank = seaLevel + 1.8 + (bankStyle - 0.3) * 6.2 + rolling * 6.2 + bankDetail;
+        const bankHeight = Math.max(seaLevel + 1.0, rawBank);
+        const valleyT = smooth01((valleyHalf - riverBand) / (valleyHalf - channelHalf)) * valleyMask;
+        if (height > bankHeight) {
+          height = mix(height, bankHeight, valleyT);
+        }
+        // 2) 内层主河道：梯形 U 槽剖面，岸边 4~6 格自然拾级入水，河心宽阔深水并带河床起伏
+        if (channelMask > 0 && riverBand < channelHalf) {
+          const u = riverBand / channelHalf;
+          const rimSlope = smooth01((1 - u) / 0.7);
+          const coreDepth = smooth01(1 - u);
+          const channelProfile = 0.6 * rimSlope + 0.4 * coreDepth;
+          const bedRipple = (fbm2D(x * 0.052 - 53, z * 0.052 + 29, seed ^ 0x64b9, 2) - 0.5) * 3.8;
+          const riverBed = seaLevel - (6.6 + riverScale * 2.1) + bedRipple;
+          const carved = mix(height, riverBed, channelProfile * channelMask);
+          if (carved < height) height = carved;
+        }
       }
 
       // 出生区域保留宜居丘陵，向外平滑过渡到真实巨型山脉与河谷。
@@ -231,18 +289,90 @@ export class PlanetTerrain {
     return this.surfaceAt(x, z, this.heightAt(x, z)).label;
   }
 
+  polarWeight(z) {
+    if (!this.polarWidth) return 1;
+    const distance = Math.min(z + this.halfSize, this.halfSize - 1 - z);
+    return distance < this.polarWidth ? smooth01((distance - 2) / (this.polarWidth - 2)) : 1;
+  }
+
+  /** 局部雪线高度：随噪声在 ±4 格内参差起伏，两极顶端收拢为统一高度 */
+  snowLineAt(x, z) {
+    if (this.outsideChart(x, z)) ({ x, z } = surfaceBlock(x, z, this.surfaceSize));
+    const base = this.planet.type === 'ice' ? 76 : 86;
+    const pw = this.polarWeight(z);
+    return pw === 0 ? base : base + this.sampleAcrossLongitude(x, z, snowLineOffsetAt) * pw;
+  }
+
+  canonicalHeightAt(x, z) {
+    if (this.outsideChart(x, z)) ({ x, z } = surfaceBlock(x, z, this.surfaceSize));
+    return this.heightAt(x, z);
+  }
+
+  /** 四邻域最大高度落差，用于判断高山陡坡露岩与缓坡积雪深度 */
+  slopeAt(x, z, height = this.canonicalHeightAt(x, z)) {
+    return Math.max(
+      Math.abs(this.canonicalHeightAt(x + 1, z) - height),
+      Math.abs(this.canonicalHeightAt(x - 1, z) - height),
+      Math.abs(this.canonicalHeightAt(x, z - 1) - height),
+      Math.abs(this.canonicalHeightAt(x, z + 1) - height),
+    );
+  }
+
+  /**
+   * 参照原版 1.18+ 雪山：
+   * - 雪岭缓坡/山顶生成 3~6 格厚整格雪块，表面铺 1/8 格顶层雪；陡崖（slope >= 4）裸露岩石
+   * - 雪线下方过渡带（snowLine - 6 .. snowLine）在岩石/草地上铺设参差的 1/8 格顶层雪
+   * - 冰封雪原生成 2~3 格积雪覆于冰层之上，并带风吹薄雪层
+   */
+  snowColumnAt(wx, wz, height, surface) {
+    if (surface === SNOW_RIDGE) {
+      const slope = this.slopeAt(wx, wz, height);
+      if (slope >= 3) return { snowBlocks: 0, snowCap: false, bareRock: true };
+      const snowLine = this.snowLineAt(wx, wz);
+      const alt = smooth01((height - snowLine) / 34);
+      const drift = this.sampleAcrossLongitude(wx, wz, snowDriftAt);
+      if (slope === 2) {
+        if (alt < 0.14 && drift < 0.28) return { snowBlocks: 0, snowCap: false, bareRock: true };
+        const snowBlocks = Math.min(5, 2 + Math.round(alt * 1.8 + drift));
+        return { snowBlocks, snowCap: drift > 0.45, bareRock: false };
+      }
+      const snowBlocks = Math.min(6, 3 + Math.round(alt * 2 + drift * 1.3));
+      return { snowBlocks, snowCap: drift > 0.32, bareRock: false };
+    }
+
+    if (surface === SNOW_FIELD) {
+      const slope = this.slopeAt(wx, wz, height);
+      const drift = this.sampleAcrossLongitude(wx, wz, snowDriftAt);
+      const snowBlocks = 2 + (drift > 0.55 ? 1 : 0);
+      return { snowBlocks, snowCap: slope <= 1 && drift > 0.48, bareRock: false };
+    }
+
+    if (this.planet.type === 'life' && (surface === RIDGE || surface === GRASSLAND || surface === WOODLAND)) {
+      const snowLine = this.snowLineAt(wx, wz);
+      if (height >= snowLine - 6 && height < snowLine) {
+        const slope = this.slopeAt(wx, wz, height);
+        if (slope <= 2) {
+          const bandT = (height - (snowLine - 6)) / 6;
+          const drift = this.sampleAcrossLongitude(wx, wz, snowDriftAt);
+          if (drift < bandT * 0.85) return { snowBlocks: 0, snowCap: true, bareRock: false };
+        }
+      }
+    }
+    return null;
+  }
+
   surfaceAt(x, z, height) {
     const { type, seaLevel } = this.planet;
     if (type === 'mineral') return height >= 68 ? ROCK_PLATEAU : ROCK_PLAIN;
     if (type === 'desert') return height >= 48 ? DUNES : DUNE_VALLEY;
     if (type === 'ice') {
       if (height <= FROZEN_SEA_HEIGHT) return FROZEN_SEA;
-      if (height >= 76) return SNOW_RIDGE;
+      if (height >= this.snowLineAt(x, z)) return SNOW_RIDGE;
       if (height >= 62) return GLACIER;
       // 用噪声的等值线在沿海低地找到蜿蜒的河道。
-      if (height <= FROZEN_SEA_HEIGHT + 5) {
+      if (height <= FROZEN_SEA_HEIGHT + 7) {
         if (this.outsideChart(x, z)) ({ x, z } = surfaceBlock(x, z, this.surfaceSize));
-        if (Math.abs(this.sampleAcrossLongitude(x, z, frozenRiverOffsetAt)) < 0.032) return FROZEN_RIVER;
+        if (Math.abs(this.sampleAcrossLongitude(x, z, frozenRiverOffsetAt)) < 0.044) return FROZEN_RIVER;
       }
       return SNOW_FIELD;
     }
@@ -251,11 +381,34 @@ export class PlanetTerrain {
       if (height < seaLevel) return SHALLOWS;
       return height <= seaLevel + 3 ? COAST : ISLAND;
     }
-    if (height < seaLevel) return SHALLOWS;
-    if (height <= seaLevel + 1) return COAST;
-    if (height >= 86) return SNOW_RIDGE;
+    if (height >= this.snowLineAt(x, z)) return SNOW_RIDGE;
     if (height >= 70) return RIDGE;
     if (this.outsideChart(x, z)) ({ x, z } = surfaceBlock(x, z, this.surfaceSize));
+    if (height <= seaLevel + 3) {
+      const continent = this.sampleAcrossLongitude(x, z, continentAt);
+      const patch = this.sampleAcrossLongitude(x, z, shorePatchAt);
+      const rock = this.sampleAcrossLongitude(x, z, shoreRockAt);
+      const inlandWater = continent >= 0.39;
+      if (height < seaLevel) {
+        if (inlandWater) {
+          if (patch >= 0.63 || (patch >= 0.56 && rock > 0.64)) return ROCK_BED;
+          if (patch < 0.45) return MUD_BED;
+          return SHALLOWS;
+        }
+        if (patch >= 0.74) return ROCK_BED;
+        if (patch < 0.22) return MUD_BED;
+        return SHALLOWS;
+      }
+      if (!inlandWater) {
+        if (patch >= 0.72 || (height <= seaLevel + 2 && rock > 0.74)) return ROCK_SHORE;
+        if (height <= seaLevel + 1 && patch < 0.22) return MUD_BANK;
+        if (height <= seaLevel + 1) return COAST;
+      } else {
+        if ((height <= seaLevel + 3 && patch >= 0.66) || (height <= seaLevel + 2 && rock > 0.68)) return ROCK_SHORE;
+        if (height <= seaLevel + 2 && patch < 0.39) return MUD_BANK;
+        if (height <= seaLevel + 1 && patch >= 0.39 && patch < 0.57) return COAST;
+      }
+    }
     const moisture = fbm2D(x * 0.013 + 113, z * 0.013 - 145, this.seed ^ 0xbd27, 3);
     const seam = this.longitudeBlend(x);
     const joined = seam ? mix(moisture, fbm2D((x - this.surfaceSize) * 0.013 + 113,
@@ -347,10 +500,17 @@ export class PlanetTerrain {
         const column = z * CHUNK + x;
         const height = this.heightAt(wx, wz);
         const surface = this.surfaceAt(wx, wz, height);
-        const coverBase = Math.max(0, height - surface.depth);
+        const snow = (life || frozen) && height >= (frozen ? FROZEN_SEA_HEIGHT + 1 : 74)
+          ? this.snowColumnAt(wx, wz, height, surface)
+          : null;
+        let coverDepth = surface.depth;
+        if (surface === SNOW_RIDGE) coverDepth = snow?.bareRock ? 0 : (snow?.snowBlocks ?? surface.depth);
+        else if (surface === SNOW_FIELD) coverDepth = (snow?.snowBlocks ?? 2) + 2;
+        const coverBase = Math.max(0, height - coverDepth);
         const waterDepth = frozen ? this.frozenWaterDepth(wx, wz, surface) : 0;
         const stoneTop = Math.max(0, coverBase - waterDepth);
-        const caveTop = mineral || (life && height >= seaLevel + 6) ? height - 4 : 0;
+        const caveMargin = Math.max(4, coverDepth + 2);
+        const caveTop = mineral || (life && height >= seaLevel + 6) ? height - caveMargin : 0;
         const caveX = wx * 0.057;
         const caveZ = wz * 0.057;
         const caveSeam = this.longitudeBlend(wx);
@@ -377,11 +537,21 @@ export class PlanetTerrain {
           data[column + y * LAYER] = this.oreAt(wx, y, wz, mineral, deepslate) || baseRock;
         }
         for (let y = stoneTop + 1; y <= coverBase; y++) data[column + y * LAYER] = BLOCK.WATER;
-        for (let y = coverBase + 1; y < height; y++) data[column + y * LAYER] = surface.soil;
-        if (coverBase < height) data[column + height * LAYER] = surface.top;
+        if (surface === SNOW_FIELD) {
+          const snowBottom = Math.max(coverBase + 1, height - (snow?.snowBlocks ?? 2) + 1);
+          for (let y = coverBase + 1; y < snowBottom; y++) data[column + y * LAYER] = BLOCK.ICE;
+          for (let y = snowBottom; y <= height; y++) data[column + y * LAYER] = BLOCK.SNOW;
+        } else if (snow?.bareRock) {
+          if (height > 0) data[column + height * LAYER] = BLOCK.STONE;
+        } else {
+          for (let y = coverBase + 1; y < height; y++) data[column + y * LAYER] = surface.soil;
+          if (coverBase < height) data[column + height * LAYER] = surface.top;
+        }
         for (let y = height + 1; y <= seaLevel; y++) data[column + y * LAYER] = BLOCK.WATER;
 
-        if (surface.top === BLOCK.GRASS && hash2(wx, wz, this.seed ^ 0xc057) < plantChance) {
+        if (snow?.snowCap && height + 1 < HEIGHT && data[column + (height + 1) * LAYER] === BLOCK.AIR) {
+          data[column + (height + 1) * LAYER] = BLOCK.SNOW_LAYER;
+        } else if (surface.top === BLOCK.GRASS && hash2(wx, wz, this.seed ^ 0xc057) < plantChance) {
           const species = hash2(wx, wz, this.seed ^ 0x895b);
           let plant = BLOCK.TALL_GRASS;
           if (species >= 0.97) plant = BLOCK.FLOWER_RED;

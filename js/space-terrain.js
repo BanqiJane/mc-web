@@ -7,6 +7,7 @@ const MAP_HEIGHT = 64;
 const WATER = [[18, 53, 116], [54, 148, 167]];
 const PLANTS = [[35, 91, 54], [133, 158, 74]];
 const BEACH = [[199, 178, 129], [232, 223, 182]];
+const SOIL = [[106, 80, 54], [154, 118, 82]];
 const DUNES = [[154, 96, 52], [238, 204, 138]];
 const ROCK = [[72, 80, 94], [166, 158, 143]];
 const ICE = [[106, 169, 209], [174, 218, 240]];
@@ -36,6 +37,9 @@ export function sampleVisibleTerrain(terrain, x, z, sample = {}) {
     } else if (surface.top === BLOCK.SAND) {
       palette = type === 'desert' ? DUNES : BEACH;
       blend = type === 'desert' ? (elevation - 11) / 23 : (elevation - seaLevel) / 5;
+    } else if (surface.top === BLOCK.DIRT) {
+      palette = SOIL;
+      blend = (elevation - seaLevel) / 10;
     } else if (surface.top === BLOCK.ICE) {
       palette = ICE;
     } else if (surface.top === BLOCK.SNOW) {

@@ -10,6 +10,7 @@ const TOP_COLORS = {
   [BLOCK.SAND]: [0.85, 0.78, 0.54],
   [BLOCK.STONE]: [0.50, 0.52, 0.55],
   [BLOCK.SNOW]: [0.92, 0.95, 0.98],
+  [BLOCK.SNOW_LAYER]: [0.92, 0.95, 0.98],
   [BLOCK.ICE]: [0.58, 0.78, 0.92],
   [BLOCK.WATER]: [0.16, 0.42, 0.76],
 };

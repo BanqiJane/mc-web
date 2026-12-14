@@ -9,12 +9,14 @@ function source(values, block, attach) {
   return { values, block, attach, entries: values.entries(), remaining: values.size, indexed: new Set() };
 }
 
-/** 让存档中的告示牌和流动水随实际渲染的区块恢复。 */
+/** 让存档中的告示牌与流动水/岩浆随实际渲染的区块恢复。 */
 export class SurfaceDetails {
-  constructor(world, { sign, water }) {
+  constructor(world, { sign, water, lava, airEdits, airEdit }) {
     this.world = world;
-    this.sources = [source(world.signs, BLOCK.SIGN, sign), source(world.meta, BLOCK.WATER, water)]
-      .filter(records => records.remaining > 0);
+    const raw = [source(world.signs, BLOCK.SIGN, sign), source(world.meta, BLOCK.WATER, water)];
+    if (lava) raw.push(source(world.meta, BLOCK.LAVA, lava));
+    if (airEdits && airEdit) raw.push(source(airEdits, BLOCK.AIR, airEdit));
+    this.sources = raw.filter(records => records.remaining > 0);
     this.byChunk = new Map();
     this.pending = 0;
     this.view = null;

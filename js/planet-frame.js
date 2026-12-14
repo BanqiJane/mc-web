@@ -1,10 +1,12 @@
 import { nearestSurfacePoint, surfacePoint, wrapSurfaceX } from './surface-topology.js';
 import { rotateBodyVector, unrotateBodyVector } from './orbits.js';
+import { HEIGHT } from './terrain-common.js';
 
 export const SURFACE_DATUM = 44;
 export const SURFACE_EYE = 1.62;
-export const HANDOFF_ALTITUDE = 216;
-export const APPROACH_ALTITUDE = 740;
+export const ROLL_LEVEL_ALTITUDE = HEIGHT - 16;
+export const HANDOFF_ALTITUDE = HEIGHT + 88;
+export const APPROACH_ALTITUDE = 804;
 export const ATMOSPHERIC_FLIGHT_SPEED = 21.6;
 export const ATMOSPHERIC_CLIMB_SPEED = 15;
 
@@ -35,7 +37,7 @@ export function surfaceHeightAtRadius(body, radius) {
 }
 
 export function surfaceFlightSpeedFactor(feetY, boosted) {
-  return 1 + smoothBand(feetY, 72, HANDOFF_ALTITUDE) * (boosted ? 4.5 : 1.4);
+  return 1 + smoothBand(feetY, ROLL_LEVEL_ALTITUDE, HANDOFF_ALTITUDE) * (boosted ? 4.5 : 1.4);
 }
 
 export function surfaceFrame(x, z, size, orientation = null) {

@@ -40,7 +40,8 @@
   #crosshair::before { content: ''; position: absolute; left: 0; top: 10px; width: 22px; height: 2px; background: #fff; }
   #crosshair::after  { content: ''; position: absolute; left: 10px; top: 0; width: 2px; height: 22px; background: #fff; }
 
-  #waterOverlay { position: absolute; inset: 0; background: rgba(18, 58, 148, 0.32); }
+  #waterOverlay { position: absolute; inset: 0; background: rgba(18, 58, 148, 0.32); pointer-events: none; }
+  #lavaOverlay { position: absolute; inset: 0; background: rgba(214, 58, 12, 0.56); pointer-events: none; }
 
   #blockName {
     position: absolute; bottom: 100px; left: 50%; transform: translateX(-50%);
@@ -608,6 +609,7 @@
     <div id="info"></div>
     <div id="mapWrap"><canvas id="minimap"></canvas></div>
     <div id="waterOverlay" class="hidden"></div>
+    <div id="lavaOverlay" class="hidden"></div>
     <div id="hurtFlash"></div>
     <div id="crosshair"></div>
     <div id="deathMsg" class="hidden">你死了！物品已掉落 · 已在出生点重生</div>
@@ -718,8 +720,12 @@
 
       <div class="menuSection">设置</div>
       <div class="menuRow">
-        <span>怪物生成</span>
-        <button id="btnMobSpawn" class="mcBtn small">开</button>
+        <span>中立生物生成</span>
+        <button id="btnPassiveSpawn" class="mcBtn small">开</button>
+      </div>
+      <div class="menuRow">
+        <span>敌对生物生成</span>
+        <button id="btnHostileSpawn" class="mcBtn small">开</button>
       </div>
       <div class="menuRow">
         <span>视野 <b id="fovVal">75</b>°</span>

@@ -6,7 +6,7 @@ import { BLOCKS, TILE_UV, matOpaque, matTrans, ITEMS, getItemIcon } from './bloc
 import { getToolGeometry } from './tool-model.js';
 import { FACES } from './world.js';
 import { getCollisionBoxes } from './shapes.js';
-import { waterHeightAt, waterCurrent } from './water.js';
+import { waterHeightAt, lavaHeightAt, waterCurrent } from './water.js';
 
 const SIZE = 0.25;                    // 掉落物边长
 const HALF = SIZE / 2 + 0.02;         // 中心到脚底
@@ -158,6 +158,15 @@ export class Drops {
       }
       const bx = Math.floor(p.x), bz = Math.floor(p.z);
       const by = Math.floor(p.y - HALF);
+      const lh = lavaHeightAt(this.world, bx, by, bz);
+      if (lh !== null && p.y - HALF < by + lh) {
+        // 原版：掉落物落入岩浆会弹跳并被烧毁
+        d.vy = 2.4;
+        d.vx *= 0.5;
+        d.vz *= 0.5;
+        d.lavaAge = (d.lavaAge || 0) + dt;
+        if (d.lavaAge >= 0.15) { this.removeAt(i); continue; }
+      }
       const wh = waterHeightAt(this.world, bx, by, bz);
       const inWater = wh !== null && p.y - HALF < by + wh;
       if (inWater) {
