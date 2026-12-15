@@ -64,8 +64,10 @@ const GRAVEL_PEAK = { label: '砾石山顶', top: BLOCK.GRAVEL, soil: BLOCK.STON
 const ISLAND = { ...RIDGE, label: '岩石岛' };
 const OCEAN_FLOOR = { ...RIDGE, label: '深海海盆' };
 const GRAVEL_FLOOR = { label: '砾石海床', top: BLOCK.GRAVEL, soil: BLOCK.STONE, depth: 2 };
-const ROCK_PLAIN = { ...RIDGE, label: '砾石荒原', top: BLOCK.GRAVEL, soil: BLOCK.GRAVEL, depth: 3 };
-const ROCK_PLATEAU = { ...ROCK_PLAIN, label: '断崖台地' };
+const GRAVEL_PLAIN = { ...RIDGE, label: '砾石荒原', top: BLOCK.GRAVEL, soil: BLOCK.GRAVEL, depth: 3 };
+const GRAVEL_PLATEAU = { ...GRAVEL_PLAIN, label: '断崖台地' };
+const ROCK_PLAIN = { ...RIDGE, label: '岩石平原', top: BLOCK.STONE, soil: BLOCK.STONE, depth: 3 };
+const ROCK_MOUNTAIN = { ...RIDGE, label: '岩石山', top: BLOCK.STONE, soil: BLOCK.STONE, depth: 2 };
 const FROZEN_SEA = { label: '冰封海洋', top: BLOCK.ICE, soil: BLOCK.ICE, depth: 2 };
 const FROZEN_RIVER = { ...FROZEN_SEA, label: '冰封河道', depth: 1 };
 const SNOW_FIELD = { ...FROZEN_SEA, label: '雪原', top: BLOCK.SNOW, depth: 3 };
@@ -128,6 +130,11 @@ function seabedGravelAt(x, z, seed) {
 /** 高山砾石斑块：只在雪线以下的峰顶和高坡出露 */
 function mountainGravelAt(x, z, seed) {
   return fbm2D(x * 0.037 + 71, z * 0.037 - 43, seed ^ 0x6a1d, 3);
+}
+
+/** 矿藏星球的裸岩露头：低频斑块，高处形成岩石山，低处形成岩石平原。 */
+function mineralRockAt(x, z, seed) {
+  return fbm2D(x * 0.004 + 31, z * 0.004 + 17, seed ^ 0x8e4b, 3);
 }
 
 export class PlanetTerrain {
@@ -377,7 +384,12 @@ export class PlanetTerrain {
   surfaceAt(x, z, height) {
     if (this.outsideChart(x, z)) ({ x, z } = surfaceBlock(x, z, this.surfaceSize));
     const { type, seaLevel } = this.planet;
-    if (type === 'mineral') return height >= 68 ? ROCK_PLATEAU : ROCK_PLAIN;
+    if (type === 'mineral') {
+      // 极点附近收拢为统一砾石盖，避免贴图最外圈颜色随经度跳变。
+      const rocky = mix(0.5, this.sampleAcrossLongitude(x, z, mineralRockAt), this.polarWeight(z));
+      if (height >= 68) return rocky >= 0.72 ? ROCK_MOUNTAIN : GRAVEL_PLATEAU;
+      return rocky >= 0.72 ? ROCK_PLAIN : GRAVEL_PLAIN;
+    }
     if (type === 'desert') return height >= 48 ? DUNES : DUNE_VALLEY;
     if (type === 'ice') {
       if (height <= FROZEN_SEA_HEIGHT) return FROZEN_SEA;

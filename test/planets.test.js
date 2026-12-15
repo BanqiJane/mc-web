@@ -82,6 +82,25 @@ test('矿藏星球只生成岩石、深层方块、沙砾和矿物，矿石比�
   assert.ok(mineralOreRatio > 1.5 * lifeOreRatio);
 });
 
+test('矿藏星球以沙砾为主，少量岩石山与岩石平原出露', () => {
+  const terrain = new PlanetTerrain(seed, createPlanet('mineral'), 3072);
+  const regions = new Map();
+  let total = 0;
+  for (let z = -1536; z < 1536; z += 24) {
+    for (let x = -1536; x < 1536; x += 24) {
+      const label = terrain.regionAt(x, z);
+      regions.set(label, (regions.get(label) ?? 0) + 1);
+      total++;
+    }
+  }
+  const mountains = regions.get('岩石山') ?? 0;
+  const plains = regions.get('岩石平原') ?? 0;
+  const gravel = (regions.get('断崖台地') ?? 0) + (regions.get('砾石荒原') ?? 0);
+  assert.ok(mountains > 0 && plains > 0, '应生成两种岩石地貌');
+  assert.ok(mountains + plains < total * 0.15, '岩石地貌合计应保持小概率');
+  assert.ok(gravel > total * 0.8, '沙砾仍应覆盖绝大部分地表');
+});
+
 test('深层世界高度扩展，钻石仅在深层生成且黄金在深层概率更高', () => {
   const terrain = new PlanetTerrain(seed, createPlanet('life'));
   let maxH = 0;
