@@ -10,7 +10,7 @@ import { buildOrbitalSurfaceMap } from '../js/space-terrain.js';
 import { CHUNK, HEIGHT } from '../js/terrain-common.js';
 
 const seed = 12345;
-const planetTypes = ['life', 'mineral', 'ocean', 'desert', 'ice'];
+const planetTypes = ['life', 'mineral', 'ocean', 'desert', 'ice', 'scorched'];
 const columnsPerChunk = CHUNK * CHUNK;
 const ores = [BLOCK.COAL_ORE, BLOCK.IRON_ORE, BLOCK.GOLD_ORE, BLOCK.DIAMOND_ORE];
 const groundPlants = [BLOCK.TALL_GRASS, BLOCK.FLOWER_YELLOW, BLOCK.FLOWER_RED];
@@ -69,7 +69,7 @@ test('矿藏星球只生成岩石、深层方块、沙砾和矿物，矿石比�
     BLOCK.COAL_ORE, BLOCK.IRON_ORE, BLOCK.GOLD_ORE,
     BLOCK.DEEPSLATE_COAL_ORE, BLOCK.DEEPSLATE_IRON_ORE, BLOCK.DEEPSLATE_GOLD_ORE, BLOCK.DEEPSLATE_DIAMOND_ORE,
   ];
-  const rockAndOre = [BLOCK.STONE, BLOCK.DEEPSLATE, BLOCK.LAVA, BLOCK.MAGMA_BLOCK, ...allOres];
+  const rockAndOre = [BLOCK.STONE, BLOCK.DEEPSLATE, BLOCK.BASALT, BLOCK.LAVA, BLOCK.MAGMA_BLOCK, ...allOres];
   const allowed = [BLOCK.AIR, BLOCK.BEDROCK, BLOCK.GRAVEL, ...rockAndOre];
   const generated = [...mineral.keys()].filter((id) => mineral[id] > 0);
   assert.deepEqual(generated.filter((id) => !allowed.includes(id)), []);
@@ -99,6 +99,42 @@ test('矿藏星球以沙砾为主，少量岩石山与岩石平原出露', () =>
   assert.ok(mountains > 0 && plains > 0, '应生成两种岩石地貌');
   assert.ok(mountains + plains < total * 0.15, '岩石地貌合计应保持小概率');
   assert.ok(gravel > total * 0.8, '沙砾仍应覆盖绝大部分地表');
+});
+
+test('炙热星球遍布岩浆与火山岩，地底有玄武岩脉络，钻石和黄金略高于其他星球', () => {
+  const config = createPlanet('scorched');
+  const terrain = new PlanetTerrain(seed, config, 3072);
+  const { blocks, surfaces } = survey(terrain, 0, 0, 4);
+  assert.equal(config.label, '炙热星球');
+  assert.equal(config.atmosphere.hasAtmosphere, false);
+  assert.ok(terrain.heightAt(8, 8) > config.seaLevel, '出生台地应高于岩浆海');
+  assert.ok(surfaces[BLOCK.LAVA] > (surfaces[BLOCK.LAVA] + surfaces[BLOCK.BASALT]) * 0.2,
+    '岩浆海应覆盖显著面积');
+  for (const [id, label] of [
+    [BLOCK.LAVA, '岩浆'], [BLOCK.MAGMA_BLOCK, '岩浆块'], [BLOCK.BLACKSTONE, '黑石'],
+    [BLOCK.BASALT, '玄武岩'], [BLOCK.GRANITE, '花岗岩'], [BLOCK.GRAVEL, '沙砾'],
+  ]) {
+    assert.ok(blocks[id] > 0, `地表应生成${label}`);
+  }
+
+  const deepRates = (type) => {
+    const counts = survey(new PlanetTerrain(seed, createPlanet(type)), 0, 0, 3).blocks;
+    const deepRock = counts[BLOCK.DEEPSLATE] + counts[BLOCK.DEEPSLATE_COAL_ORE]
+      + counts[BLOCK.DEEPSLATE_IRON_ORE] + counts[BLOCK.DEEPSLATE_GOLD_ORE]
+      + counts[BLOCK.DEEPSLATE_DIAMOND_ORE];
+    return {
+      basalt: counts[BLOCK.BASALT],
+      diamond: counts[BLOCK.DEEPSLATE_DIAMOND_ORE] / deepRock,
+      gold: counts[BLOCK.DEEPSLATE_GOLD_ORE] / deepRock,
+    };
+  };
+  const life = deepRates('life');
+  const mineral = deepRates('mineral');
+  const scorched = deepRates('scorched');
+  assert.ok(life.basalt > 0, '普通星球地底也应生成干涸的玄武岩脉络');
+  assert.ok(life.diamond < 0.004 && life.gold < 0.012, '普通星球的钻石和黄金概率应已下调');
+  assert.ok(scorched.diamond > mineral.diamond && scorched.diamond > life.diamond);
+  assert.ok(scorched.gold > mineral.gold && scorched.gold > life.gold);
 });
 
 test('深层世界高度扩展，钻石仅在深层生成且黄金在深层概率更高', () => {

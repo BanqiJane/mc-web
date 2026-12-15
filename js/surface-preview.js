@@ -183,7 +183,8 @@ function readTerrainAtlasColors() {
   const { width, height } = atlasCanvas;
   const pixels = atlasCanvas.getContext('2d').getImageData(0, 0, width, height).data;
   const colors = [];
-  for (const id of [BLOCK.GRASS, BLOCK.DIRT, BLOCK.SAND, BLOCK.STONE, BLOCK.GRAVEL, BLOCK.WATER, BLOCK.LEAVES, BLOCK.SNOW, BLOCK.ICE]) {
+  for (const id of [BLOCK.GRASS, BLOCK.DIRT, BLOCK.SAND, BLOCK.STONE, BLOCK.GRAVEL, BLOCK.WATER, BLOCK.LEAVES, BLOCK.SNOW, BLOCK.ICE,
+    BLOCK.LAVA, BLOCK.MAGMA_BLOCK, BLOCK.BLACKSTONE, BLOCK.BASALT, BLOCK.GRANITE]) {
     const tile = BLOCKS[id].tiles.top;
     const ox = tile % COLS * TILE, oy = Math.floor(tile / COLS) * TILE;
     let r = 0, g = 0, b = 0, weight = 0;
@@ -476,6 +477,7 @@ const AIR_PROFILES = {
   desert: { color: '#e4b582', scaleHeight: 31, density: 0.82 },
   mineral: { color: '#9294b4', scaleHeight: 20, density: 0.22 },
   ice: { color: '#b5dff5', scaleHeight: 34, density: 0.95 },
+  scorched: { color: '#ff8a4d', scaleHeight: 18, density: 0 },
 };
 
 const ATMOSPHERE_VERTEX = /* glsl */ `

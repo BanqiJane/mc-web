@@ -32,6 +32,7 @@ const SIZE_RANGES = {
   ocean: [2816, 4096],
   desert: [1536, 3328],
   ice: [2048, 3584],
+  scorched: [1280, 3072],
 };
 const TAU = Math.PI * 2;
 const SIZE_STEP = CHUNK * 2;
@@ -62,6 +63,13 @@ function createOrbits(zone, draw) {
   ];
 }
 
+const clamp01 = (value) => Math.max(0, Math.min(1, value));
+
+/** 越靠近恒星，辐照越强：0 表示在宜居带内缘，1 表示非常靠近恒星。 */
+function starHeat(orbitAU, zone) {
+  return clamp01((zone.inner / orbitAU - 1) / 3);
+}
+
 function chooseMoonTerrain(inHabitableZone, roll) {
   if (roll < 0.50) return 'mineral';
   if (roll < 0.88) return 'desert';
@@ -71,7 +79,7 @@ function chooseMoonTerrain(inHabitableZone, roll) {
   return 'life';
 }
 
-function createMoons(seed, systemIndex, planet, orbitIndex, isHomePlanet) {
+function createMoons(seed, systemIndex, planet, orbitIndex, isHomePlanet, zone) {
   const roll = (channel) => hash3(systemIndex, orbitIndex, channel, seed ^ 0x6a09e667);
   const sizeNorm = Math.max(0, Math.min(1, (planet.sizeBlocks - 1024) / (4096 - 1024)));
   const hasMoonChance = 0.25 + 0.60 * sizeNorm;
@@ -88,12 +96,17 @@ function createMoons(seed, systemIndex, planet, orbitIndex, isHomePlanet) {
   );
   const steps = Math.floor((maxForHost - MIN_MOON_SIZE) / SIZE_STEP);
   const sizeExponent = 1.35 - 0.65 * sizeNorm;
+  const hostHeat = zone && !planet.inHabitableZone ? starHeat(planet.orbitAU, zone) : 0;
   const moons = [];
   for (let m = 0; m < count; m++) {
     const base = 100 + m * 10;
     const skewed = Math.pow(roll(base + 1), sizeExponent);
     const sizeBlocks = Math.min(maxForHost, MIN_MOON_SIZE + Math.floor(skewed * (steps + 1)) * SIZE_STEP);
-    const type = chooseMoonTerrain(planet.inHabitableZone, roll(base + 2));
+    // 越靠近炽热主星、越靠内侧的卫星，越容易成为炙热星球。
+    const scorchChance = hostHeat * 0.45 * Math.max(0.18, 1 - m * 0.24);
+    const type = scorchChance > 0 && roll(base + 7) < scorchChance
+      ? 'scorched'
+      : chooseMoonTerrain(planet.inHabitableZone, roll(base + 2));
     let richness;
     if (type === 'life') {
       const r = roll(base + 3);
@@ -135,13 +148,19 @@ export function planetMoons(system, planetId) {
   return system.moons.filter((moon) => moon.parentId === planetId);
 }
 
-function chooseTerrain(orbitAU, zone, habitability, spectralClass, roll) {
-  if (orbitAU < zone.inner) return roll < 0.72 ? 'desert' : 'mineral';
-  if (orbitAU > zone.outer) return roll < 0.64 ? 'mineral' : 'desert';
-  const life = LIFE_CHANCES[spectralClass] * (0.76 + 0.24 * habitability);
-  if (roll < life) return 'life';
-  if (roll < life + 0.25) return 'ocean';
-  return roll < life + 0.41 ? 'desert' : 'mineral';
+function chooseTerrain(orbitAU, zone, habitability, spectralClass, roll, scorchRoll = 1) {
+  let type;
+  if (orbitAU < zone.inner) type = roll < 0.72 ? 'desert' : 'mineral';
+  else if (orbitAU > zone.outer) type = roll < 0.64 ? 'mineral' : 'desert';
+  else {
+    const life = LIFE_CHANCES[spectralClass] * (0.76 + 0.24 * habitability);
+    if (roll < life) type = 'life';
+    else if (roll < life + 0.25) type = 'ocean';
+    else type = roll < life + 0.41 ? 'desert' : 'mineral';
+  }
+  // 越靠近恒星，越容易形成岩浆遍布的炙热星球。
+  if (orbitAU < zone.inner && scorchRoll < 0.05 + 0.55 * starHeat(orbitAU, zone)) return 'scorched';
+  return type;
 }
 
 function createSystem(seed, index, x, y, identity) {
@@ -182,7 +201,7 @@ function createSystem(seed, index, x, y, identity) {
       type = 'life';
       richness = index === 1 ? 'sparse' : 'lush';
     } else {
-      type = chooseTerrain(orbitAU, zone, habitability, spectralClass, roll(1));
+      type = chooseTerrain(orbitAU, zone, habitability, spectralClass, roll(1), roll(6));
       if (type === 'life') {
         const score = roll(2) * 0.8 + habitability * 0.2;
         if (score < 0.32) richness = 'sparse';
@@ -205,7 +224,7 @@ function createSystem(seed, index, x, y, identity) {
     });
   });
   const moons = planets.flatMap((planet, orbitIndex) =>
-    createMoons(seed, index, planet, orbitIndex, home && planet.config.type === 'life'),
+    createMoons(seed, index, planet, orbitIndex, home && planet.config.type === 'life', zone),
   );
   const id = identity?.id ?? (home ? 'home' : `s${index}`);
   return Object.freeze({

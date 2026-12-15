@@ -9,18 +9,18 @@ test('恒星系、星图位置和行星地址由同一个种子稳定生成', ()
   assert.deepEqual(createGalaxy(12345), galaxy);
   assert.notDeepEqual(createGalaxy(12346).systems, galaxy.systems);
   assert.equal(galaxy.systems.length, 25);
-  // 已有行星的地址、尺寸、轨道和地形种子继续沿用旧版数据。
+  // 未变为新增星球类型的行星，其地址、尺寸、轨道和地形种子继续沿用旧版数据。
   const existingSystems = galaxy.systems.map(({ moons: _moons, ...system }) => ({
     ...system,
     planets: system.planets
-      .filter(planet => planet.config.type !== 'ice')
+      .filter(planet => planet.config.type !== 'ice' && planet.config.type !== 'scorched')
       .map(({ config: { type, richness, label, faunaDensity, allowLife }, ...planet }) => ({
         ...planet,
         config: { type, richness, label, seaLevel: type === 'life' ? 16 : type === 'ocean' ? 31 : -1, faunaDensity, allowLife },
       })),
   }));
   const fingerprint = createHash('sha256').update(JSON.stringify(existingSystems)).digest('hex');
-  assert.equal(fingerprint, 'ba5ffdb7df6ac3990bf5d0cecd8e2ff6037fe8e8f5bcce9ef93dd1b32aa82906');
+  assert.equal(fingerprint, 'b7fc03f23cb64a14dcb6f01fd72e8a5f80d6a38dcb07f531459e4ef214a24c8f');
   const systemIds = new Set(galaxy.systems.map(system => system.id));
   const systemNames = new Set(galaxy.systems.map(system => system.name));
   assert.equal(systemIds.size, galaxy.systems.length);
@@ -118,12 +118,48 @@ test('所有生命星球位于各自恒星的宜居带，轨道有序且地表�
           assert.ok(planet.orbitAU > zone.outer);
           assert.equal(planet, planets.at(-1));
         }
+        if (planet.config.type === 'scorched') assert.ok(planet.orbitAU < zone.inner);
         assert.ok(planet.sizeBlocks >= 1024 && planet.sizeBlocks <= 4096);
         assert.equal(planet.sizeBlocks % (CHUNK * 2), 0);
         assert.ok(planet.angle >= 0 && planet.angle < Math.PI * 2);
       }
     }
   }
+});
+
+test('炙热星球只出现在恒星内侧，越靠近恒星的行星与内侧卫星越容易炙热', () => {
+  let nearTotal = 0, nearHot = 0, midTotal = 0, midHot = 0;
+  let innerMoonTotal = 0, innerMoonHot = 0, outerMoonTotal = 0, outerMoonHot = 0;
+  for (let seed = 1; seed <= 48; seed++) {
+    const galaxy = createGalaxy(seed);
+    for (const system of galaxy.systems) {
+      const { habitableZone: zone } = system;
+      for (const planet of system.planets) {
+        if (planet.orbitAU >= zone.inner) continue;
+        const heat = Math.max(0, Math.min(1, (zone.inner / planet.orbitAU - 1) / 3));
+        if (heat >= 0.5) {
+          nearTotal++;
+          if (planet.config.type === 'scorched') nearHot++;
+        } else {
+          midTotal++;
+          if (planet.config.type === 'scorched') midHot++;
+        }
+      }
+      for (const moon of system.moons) {
+        if (moon.moonIndex === 0) {
+          innerMoonTotal++;
+          if (moon.config.type === 'scorched') innerMoonHot++;
+        } else {
+          outerMoonTotal++;
+          if (moon.config.type === 'scorched') outerMoonHot++;
+        }
+      }
+    }
+  }
+  assert.ok(nearHot > 0 && midHot > 0, '恒星内侧应生成炙热星球');
+  assert.ok(nearHot / nearTotal > midHot / midTotal, '越靠近恒星，炙热星球比例应越高');
+  assert.ok(innerMoonHot > 0, '靠近主行星的卫星应能生成炙热星球');
+  assert.ok(innerMoonHot / innerMoonTotal > outerMoonHot / outerMoonTotal, '内侧卫星更应常见炙热星球');
 });
 
 test('卫星系统按主星大小概率生成，大概率为矿藏和沙漠星球，且大气层按类型区分', () => {
@@ -140,7 +176,8 @@ test('卫星系统按主星大小概率生成，大概率为矿藏和沙漠星�
     for (const system of galaxy.systems) {
       for (const planet of system.planets) {
         const air = planet.config.atmosphere;
-        const isBarren = planet.config.type === 'mineral' || planet.config.type === 'desert';
+        const isBarren = planet.config.type === 'mineral' || planet.config.type === 'desert'
+          || planet.config.type === 'scorched';
         assert.equal(air.hasAtmosphere, !isBarren);
         assert.equal(air.hasClouds, !isBarren);
         assert.equal(air.density === 0, isBarren);
@@ -164,7 +201,7 @@ test('卫星系统按主星大小概率生成，大概率为矿藏和沙漠星�
           assert.equal(findBody(system, moon.id), moon);
           assert.ok(moon.sizeBlocks >= 512 && moon.sizeBlocks < planet.sizeBlocks);
           assert.equal(moon.sizeBlocks % (CHUNK * 2), 0);
-          if (moon.config.type === 'mineral' || moon.config.type === 'desert') {
+          if (moon.config.type === 'mineral' || moon.config.type === 'desert' || moon.config.type === 'scorched') {
             barrenMoons++;
             assert.equal(moon.config.atmosphere.hasAtmosphere, false);
             assert.equal(moon.config.atmosphere.hasClouds, false);

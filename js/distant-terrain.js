@@ -14,6 +14,11 @@ const TOP_COLORS = {
   [BLOCK.SNOW_LAYER]: [0.92, 0.95, 0.98],
   [BLOCK.ICE]: [0.58, 0.78, 0.92],
   [BLOCK.WATER]: [0.16, 0.42, 0.76],
+  [BLOCK.BLACKSTONE]: [0.20, 0.17, 0.24],
+  [BLOCK.BASALT]: [0.27, 0.29, 0.34],
+  [BLOCK.GRANITE]: [0.62, 0.45, 0.40],
+  [BLOCK.MAGMA_BLOCK]: [0.46, 0.13, 0.07],
+  [BLOCK.LAVA]: [1.0, 0.38, 0.06],
 };
 
 /** 轻量级远景地形（LOD）：在渲染距离之外以低多边形网格延伸视野，几乎不消耗帧率。 */
@@ -83,16 +88,17 @@ export class DistantTerrain {
       for (let gx = 0; gx < n; gx++) {
         const wx = (cx - r + gx) * STEP;
         const h = terrain.heightAt(wx, wz);
-        const isWater = seaLevel >= 0 && h < seaLevel;
-        const y = isWater ? seaLevel + 0.1 : h;
+        const liquid = seaLevel >= 0 && h < seaLevel;
+        const lavaSea = liquid && terrain.planet.type === 'scorched';
+        const y = liquid ? seaLevel + 0.1 : h;
         const idx = (gz * n + gx) * 3;
         verts[idx] = wx;
         verts[idx + 1] = y - 0.6; // 略微下沉避免与近景边缘闪烁
         verts[idx + 2] = wz;
 
-        const top = isWater ? BLOCK.WATER : terrain.surfaceAt(wx, wz, h).top;
+        const top = liquid ? (lavaSea ? BLOCK.LAVA : BLOCK.WATER) : terrain.surfaceAt(wx, wz, h).top;
         const base = TOP_COLORS[top] ?? TOP_COLORS[BLOCK.STONE];
-        const shade = isWater ? 0.92 : Math.max(0.75, Math.min(1.12, 0.85 + (y - 44) * 0.004));
+        const shade = liquid ? (lavaSea ? 1 : 0.92) : Math.max(0.75, Math.min(1.12, 0.85 + (y - 44) * 0.004));
         cols[idx] = Math.min(1, base[0] * shade);
         cols[idx + 1] = Math.min(1, base[1] * shade);
         cols[idx + 2] = Math.min(1, base[2] * shade);

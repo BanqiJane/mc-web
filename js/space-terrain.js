@@ -13,6 +13,11 @@ const ROCK = [[72, 80, 94], [166, 158, 143]];
 const GRAVEL = [[86, 82, 78], [160, 153, 143]];
 const ICE = [[106, 169, 209], [174, 218, 240]];
 const SNOW = [[203, 223, 238], [245, 249, 255]];
+const LAVA = [[168, 38, 10], [255, 196, 54]];
+const BLACKSTONE = [[32, 27, 38], [70, 58, 74]];
+const BASALT = [[48, 52, 62], [100, 104, 116]];
+const GRANITE = [[112, 76, 68], [190, 158, 148]];
+const MAGMA = [[54, 15, 10], [240, 92, 22]];
 
 // 轨道贴图和地形代理都使用同一地表颜色与高度。颜色值采用 sRGB。
 export function sampleVisibleTerrain(terrain, x, z, sample = {}) {
@@ -24,10 +29,16 @@ export function sampleVisibleTerrain(terrain, x, z, sample = {}) {
   sample.top = BLOCK.STONE;
   sample.treeChance = 0;
   if (elevation < seaLevel) {
-    palette = WATER;
-    blend = 1 - (seaLevel - elevation) / 12;
+    if (type === 'scorched') {
+      palette = LAVA;
+      blend = 0.82;
+      sample.top = BLOCK.LAVA;
+    } else {
+      palette = WATER;
+      blend = 1 - (seaLevel - elevation) / 12;
+      sample.top = BLOCK.WATER;
+    }
     sample.y = seaLevel + 0.88;
-    sample.top = BLOCK.WATER;
   } else {
     const surface = terrain.surfaceAt(x, z, elevation);
     sample.top = surface.top ?? BLOCK.STONE;
@@ -48,6 +59,18 @@ export function sampleVisibleTerrain(terrain, x, z, sample = {}) {
       palette = ICE;
     } else if (surface.top === BLOCK.SNOW) {
       palette = SNOW;
+    } else if (surface.top === BLOCK.BLACKSTONE) {
+      palette = BLACKSTONE;
+      blend = (elevation - seaLevel) / 24;
+    } else if (surface.top === BLOCK.BASALT) {
+      palette = BASALT;
+      blend = (elevation - seaLevel) / 26;
+    } else if (surface.top === BLOCK.GRANITE) {
+      palette = GRANITE;
+      blend = (elevation - seaLevel) / 24;
+    } else if (surface.top === BLOCK.MAGMA_BLOCK) {
+      palette = MAGMA;
+      blend = 0.8;
     }
   }
   const shade = Math.max(0, Math.min(blend, 1));

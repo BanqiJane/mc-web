@@ -224,6 +224,7 @@ const SKY_BODY_COLORS = {
   desert: '#d4a86e',
   mineral: '#9a9da8',
   ice: '#cce4f5',
+  scorched: '#b55332',
 };
 const SKY_BODY_DIST = 330;
 const skyBodyGeo = new THREE.SphereGeometry(1, 24, 16);

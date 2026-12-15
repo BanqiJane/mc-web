@@ -3,6 +3,7 @@ import { isTidallyLocked, orbitAngle, orbitPeriod, rotationAngle, rotationPeriod
 
 const PLANET_COLORS = {
   life: '#9bda9c', mineral: '#b5becf', ocean: '#76bafa', desert: '#e4b578', ice: '#bcecf8',
+  scorched: '#f07a4e',
 };
 const formatNumber = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 3 });
 const MAP_SPAN = 46; // 地图较短的一边所显示的光年数。

@@ -28,6 +28,7 @@ const PLANET_LIGHT = {
   desert: ['#e4b582', 0],
   mineral: ['#9294b4', 0],
   ice: ['#b5dff5', 0.33],
+  scorched: ['#ff8a4d', 0],
 };
 
 const SPHERE_VERTEX = /* glsl */ `

@@ -31,6 +31,7 @@ const T = {
   DEEPSLATE: 57, LAVA: 58, MAGMA_BLOCK: 59,
   DEEPSLATE_COAL_ORE: 60, DEEPSLATE_IRON_ORE: 61, DEEPSLATE_GOLD_ORE: 62, DEEPSLATE_DIAMOND_ORE: 63,
   GRAVEL: 64,
+  BLACKSTONE: 65, BASALT_SIDE: 66, BASALT_TOP: 67, GRANITE: 68,
 };
 
 /** 可复现的小型随机数生成器 */
@@ -186,6 +187,88 @@ drawDeepslateOre(T.DEEPSLATE_DIAMOND_ORE, [92, 238, 224], 205);
           tone[0] + shade + n, tone[1] + shade + n, tone[2] + shade + n);
       }
     }
+  }
+}
+// 黑石：紫黑火山岩，带缓波状层理与暗色裂缝
+{
+  const [ox, oy] = tileOrigin(T.BLACKSTONE);
+  const rng = mulberry32(210);
+  for (let y = 0; y < TILE; y++) {
+    for (let x = 0; x < TILE; x++) {
+      const wave = Math.sin(x * 0.58 + y * 0.41) * 0.5 + 0.5;
+      const lift = wave > 0.66 ? 10 : 0;
+      const n = (rng() - 0.5) * 16;
+      px(ox, oy, x, y, 44 + lift + n, 38 + lift + n, 52 + lift + n);
+    }
+  }
+  for (let i = 0; i < 10; i++) {
+    const x = (rng() * TILE) | 0;
+    const y = (rng() * TILE) | 0;
+    const n = 10 + rng() * 12;
+    px(ox, oy, x, y, 66 + n, 52 + n, 78 + n);
+    px(ox, oy, (x + 1) & (TILE - 1), y, 58 + n, 46 + n, 68 + n);
+  }
+  for (let i = 0; i < 6; i++) {
+    const x = (rng() * TILE) | 0;
+    const y = (rng() * TILE) | 0;
+    for (let d = 0; d < 3; d++) px(ox, oy, x, (y + d) & (TILE - 1), 24, 20, 30);
+  }
+}
+// 玄武岩侧面：深灰蓝柱状节理
+{
+  const [ox, oy] = tileOrigin(T.BASALT_SIDE);
+  const rng = mulberry32(211);
+  for (let y = 0; y < TILE; y++) {
+    for (let x = 0; x < TILE; x++) {
+      const column = Math.floor(x / 2);
+      const tone = (column * 37 % 17) - 8;
+      const crack = x % 7 === 0 ? -11 : 0;
+      const n = (rng() - 0.5) * 10;
+      px(ox, oy, x, y, 54 + tone + crack + n, 58 + tone + crack + n, 68 + tone + crack + n);
+    }
+  }
+  for (let i = 0; i < 14; i++) {
+    const x = (rng() * TILE) | 0;
+    const y = (rng() * TILE) | 0;
+    px(ox, oy, x, y, 82, 88, 100);
+  }
+}
+// 玄武岩顶面：多边形柱顶
+{
+  const [ox, oy] = tileOrigin(T.BASALT_TOP);
+  const rng = mulberry32(212);
+  for (let cy = 0; cy < 4; cy++) {
+    for (let cx = 0; cx < 4; cx++) {
+      const tone = (rng() - 0.5) * 18;
+      for (let y = 0; y < 4; y++) {
+        for (let x = 0; x < 4; x++) {
+          const edge = x === 0 || y === 0 ? -9 : 0;
+          const n = (rng() - 0.5) * 8;
+          px(ox, oy, cx * 4 + x, cy * 4 + y, 58 + tone + edge + n, 62 + tone + edge + n, 72 + tone + edge + n);
+        }
+      }
+    }
+  }
+}
+// 花岗岩：粉灰岩体夹杂石英、长石与暗色矿物
+{
+  const [ox, oy] = tileOrigin(T.GRANITE);
+  const rng = mulberry32(213);
+  for (let y = 0; y < TILE; y++) {
+    for (let x = 0; x < TILE; x++) {
+      const n = (rng() - 0.5) * 22;
+      px(ox, oy, x, y, 150 + n, 108 + n, 96 + n);
+    }
+  }
+  const flecks = [[198, 184, 172], [174, 132, 112], [104, 76, 70], [182, 154, 140]];
+  for (let i = 0; i < 30; i++) {
+    const x = (rng() * TILE) | 0;
+    const y = (rng() * TILE) | 0;
+    const tone = flecks[(rng() * flecks.length) | 0];
+    const n = (rng() - 0.5) * 16;
+    px(ox, oy, x, y, tone[0] + n, tone[1] + n, tone[2] + n);
+    px(ox, oy, (x + 1) & (TILE - 1), y, tone[0] + n - 8, tone[1] + n - 6, tone[2] + n - 5);
+    px(ox, oy, x, (y + 1) & (TILE - 1), tone[0] + n - 12, tone[1] + n - 9, tone[2] + n - 8);
   }
 }
 // 岩浆（炽热橙红流动纹）
@@ -1115,6 +1198,13 @@ export const BLOCKS = [
   { name: '沙砾', solid: true, transparent: false,
     tiles: { top: T.GRAVEL, side: T.GRAVEL, bottom: T.GRAVEL }, hard: 0.6, mat: 'dirt', falling: true,
     dropAlt: { id: ITEM.FLINT, chance: 0.1 } },
+  // 火山岩：黑石、玄武岩与花岗岩，采集后可作为建筑方块
+  { name: '黑石', solid: true, transparent: false,
+    tiles: { top: T.BLACKSTONE, side: T.BLACKSTONE, bottom: T.BLACKSTONE }, hard: 3, mat: 'stone', minTier: 1 },
+  { name: '玄武岩', solid: true, transparent: false,
+    tiles: { top: T.BASALT_TOP, side: T.BASALT_SIDE, bottom: T.BASALT_TOP }, hard: 2.5, mat: 'stone', minTier: 1 },
+  { name: '花岗岩', solid: true, transparent: false,
+    tiles: { top: T.GRANITE, side: T.GRANITE, bottom: T.GRANITE }, hard: 3.5, mat: 'stone', minTier: 1 },
 ];
 
 // ---------- 光照属性表 ----------

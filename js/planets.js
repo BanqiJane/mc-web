@@ -24,6 +24,10 @@ const PLANETS = {
     label: '冰封星球', seaLevel: -1,
     atmosphere: Object.freeze({ hasAtmosphere: true, hasClouds: true, density: 0.95, scaleHeight: 34, skyColor: '#aacbea', airColor: '#b5dff5', cloudCover: 0.33 }),
   },
+  scorched: {
+    label: '炙热星球', seaLevel: 52,
+    atmosphere: Object.freeze({ hasAtmosphere: false, hasClouds: false, density: 0, scaleHeight: 0, skyColor: '#1b0a07', airColor: '#000000', cloudCover: 0 }),
+  },
 };
 
 const RICHNESS = {
@@ -68,6 +72,15 @@ const GRAVEL_PLAIN = { ...RIDGE, label: '砾石荒原', top: BLOCK.GRAVEL, soil:
 const GRAVEL_PLATEAU = { ...GRAVEL_PLAIN, label: '断崖台地' };
 const ROCK_PLAIN = { ...RIDGE, label: '岩石平原', top: BLOCK.STONE, soil: BLOCK.STONE, depth: 3 };
 const ROCK_MOUNTAIN = { ...RIDGE, label: '岩石山', top: BLOCK.STONE, soil: BLOCK.STONE, depth: 2 };
+const SCORCHED_BED = { label: '熔岩海床', top: BLOCK.BLACKSTONE, soil: BLOCK.BLACKSTONE, depth: 2 };
+const MAGMA_SHORE = { label: '岩浆海岸', top: BLOCK.MAGMA_BLOCK, soil: BLOCK.BLACKSTONE, depth: 2 };
+const MAGMA_FIELD = { label: '岩浆原', top: BLOCK.MAGMA_BLOCK, soil: BLOCK.BLACKSTONE, depth: 2 };
+const BLACKSTONE_PLAIN = { label: '黑石平原', top: BLOCK.BLACKSTONE, soil: BLOCK.BLACKSTONE, depth: 3 };
+const BASALT_FIELD = { label: '玄武岩原', top: BLOCK.BASALT, soil: BLOCK.BASALT, depth: 4 };
+const BASALT_RIDGE = { ...BASALT_FIELD, label: '玄武岩岭', depth: 3 };
+const GRANITE_PLAIN = { label: '花岗岩平原', top: BLOCK.GRANITE, soil: BLOCK.GRANITE, depth: 3 };
+const GRANITE_RIDGE = { ...GRANITE_PLAIN, label: '花岗岩山', depth: 2 };
+const GRAVEL_FIELD = { label: '砾石原', top: BLOCK.GRAVEL, soil: BLOCK.GRAVEL, depth: 3 };
 const FROZEN_SEA = { label: '冰封海洋', top: BLOCK.ICE, soil: BLOCK.ICE, depth: 2 };
 const FROZEN_RIVER = { ...FROZEN_SEA, label: '冰封河道', depth: 1 };
 const SNOW_FIELD = { ...FROZEN_SEA, label: '雪原', top: BLOCK.SNOW, depth: 3 };
@@ -80,7 +93,7 @@ const HOME_Z = 8;
 const FROZEN_SEA_HEIGHT = 46;
 export const DEEPSLATE_TOP = 28;
 const LAVA_LEVEL = 9;
-const POLAR_HEIGHT = { life: 74, mineral: 68, ocean: 36, desert: 52, ice: 78 };
+const POLAR_HEIGHT = { life: 74, mineral: 68, ocean: 36, desert: 52, ice: 78, scorched: 58 };
 
 function smooth01(value) {
   const t = Math.max(0, Math.min(value, 1));
@@ -135,6 +148,21 @@ function mountainGravelAt(x, z, seed) {
 /** 矿藏星球的裸岩露头：低频斑块，高处形成岩石山，低处形成岩石平原。 */
 function mineralRockAt(x, z, seed) {
   return fbm2D(x * 0.004 + 31, z * 0.004 + 17, seed ^ 0x8e4b, 3);
+}
+
+/** 炙热星球的大尺度岩性分区：黑石、玄武岩、花岗岩与砾石原 */
+function scorchedRockAt(x, z, seed) {
+  return fbm2D(x * 0.0052 + 29, z * 0.0052 - 73, seed ^ 0x7c4f, 3);
+}
+
+/** 炙热星球上花岗岩与砾石的中尺度斑块 */
+function scorchedPatchAt(x, z, seed) {
+  return fbm2D(x * 0.019 - 47, z * 0.019 + 61, seed ^ 0x2d9b, 2);
+}
+
+/** 岩浆喷口与岩浆块富集区 */
+function scorchedVentAt(x, z, seed) {
+  return fbm2D(x * 0.034 + 83, z * 0.034 - 31, seed ^ 0x9e27, 2);
 }
 
 export class PlanetTerrain {
@@ -210,6 +238,21 @@ export class PlanetTerrain {
       const rock = 34 + uplift * 44 + fold * fold * fold * 42;
       const step = Math.floor(rock / 7) * 7;
       height = step + Math.max(0, rock - step - 2.5) * 1.55 + erosion * 6;
+    } else if (type === 'scorched') {
+      // 火山盆地、熔岩海与高耸的玄武岩/花岗岩山脊
+      const warpX = (fbm2D(x * 0.004 + 19, z * 0.004 - 61, seed ^ 0x4f2b, 2) - 0.5) * 34;
+      const warpZ = (fbm2D(x * 0.004 - 53, z * 0.004 + 37, seed ^ 0xa1d7, 2) - 0.5) * 34;
+      const wx = x + warpX, wz = z + warpZ;
+      const basin = fbm2D(wx * 0.0048 + 73, wz * 0.0048 - 59, seed ^ 0x1c9d, 4);
+      const ridge = 1 - Math.abs(2 * fbm2D(wx * 0.012 - 31, wz * 0.011 + 47, seed ^ 0xb7e3, 3) - 1);
+      const flow = fbm2D(x * 0.027 + 17, z * 0.027 - 83, seed ^ 0x6a4d, 2) - 0.5;
+      const crater = smooth01((fbm2D(x * 0.006 - 49, z * 0.006 + 29, seed ^ 0x3e71, 3) - 0.62) / 0.2);
+      height = 20 + basin * 36 + ridge ** 2.4 * 50 + flow * 8 - crater * 14;
+
+      // 出生区抬高为黑石台地，避免第一次落地就掉进岩浆海。
+      const distance = Math.hypot(x - HOME_X, z - HOME_Z);
+      const pad = smooth01(1 - distance / 38);
+      height = mix(height, seaLevel + 10 + flow * 4, pad * 0.94);
     } else if (type === 'ocean') {
       const basin = fbm2D(x * 0.004 + 47, z * 0.004 + 79, seed ^ 0xdce5, 4);
       const chain = fbm2D(x * 0.005 - 82, z * 0.005 + 39, seed ^ 0x86cd, 3);
@@ -384,6 +427,20 @@ export class PlanetTerrain {
   surfaceAt(x, z, height) {
     if (this.outsideChart(x, z)) ({ x, z } = surfaceBlock(x, z, this.surfaceSize));
     const { type, seaLevel } = this.planet;
+    if (type === 'scorched') {
+      // 极点附近收拢为统一玄武岩盖，避免球面贴图最外圈出现经度条纹。
+      const polar = this.polarWeight(z);
+      const rock = mix(0.5, this.sampleAcrossLongitude(x, z, scorchedRockAt), polar);
+      const patch = mix(0.5, this.sampleAcrossLongitude(x, z, scorchedPatchAt), polar);
+      const vent = mix(0, this.sampleAcrossLongitude(x, z, scorchedVentAt), polar);
+      if (height < seaLevel) return SCORCHED_BED;
+      if (height <= seaLevel + 2 && vent > 0.34) return MAGMA_SHORE;
+      if (vent >= 0.76) return MAGMA_FIELD;
+      if (height >= 72) return rock >= 0.56 ? GRANITE_RIDGE : BASALT_RIDGE;
+      if (patch >= 0.76) return GRANITE_PLAIN;
+      if (patch <= 0.24) return GRAVEL_FIELD;
+      return rock >= 0.44 ? BASALT_FIELD : BLACKSTONE_PLAIN;
+    }
     if (type === 'mineral') {
       // 极点附近收拢为统一砾石盖，避免贴图最外圈颜色随经度跳变。
       const rocky = mix(0.5, this.sampleAcrossLongitude(x, z, mineralRockAt), this.polarWeight(z));
@@ -493,27 +550,39 @@ export class PlanetTerrain {
     return n > 0.76;
   }
 
-  oreAt(x, y, z, mineral, deepslate = false) {
+  /** 干涸的岩浆管道：岩层中的薄层状玄武岩脉络 */
+  basaltAt(x, y, z) {
+    if (y <= 2) return false;
+    const n = valueNoise3D(x * 0.052 + 17, y * 0.043 - 29, z * 0.052 + 43, this.seed ^ 0x6b3f);
+    if (Math.abs(n - 0.5) > 0.028) return false;
+    return hash3(x >> 2, y >> 2, z >> 2, this.seed ^ 0x9a27) < 0.42;
+  }
+
+  oreAt(x, y, z, type, deepslate = false) {
+    const mineral = type === 'mineral';
+    const scorched = type === 'scorched';
     const scale = mineral ? 3 : 2;
+    const vein = mineral ? 0.24 : scorched ? 0.22 : 0.038;
     const r = hash3(Math.floor(x / scale), y >> 1, Math.floor(z / scale), this.seed ^ 0x6957);
-    if (r >= (mineral ? 0.24 : 0.038)) return BLOCK.AIR;
+    if (r >= vein) return BLOCK.AIR;
     if (hash3(x, y, z, this.seed ^ 0xb97e) >= 0.83) return BLOCK.AIR;
 
-    if (mineral) {
-      // 钻石仅在深层生成；黄金在深层拥有更高的生成概率
-      if (deepslate && r < 0.030) return BLOCK.DEEPSLATE_DIAMOND_ORE;
-      if (deepslate && r < 0.095) return BLOCK.DEEPSLATE_GOLD_ORE;
-      if (!deepslate && y <= 54 && r < 0.040) return BLOCK.GOLD_ORE;
-      if (r < 0.15) return deepslate ? BLOCK.DEEPSLATE_IRON_ORE : BLOCK.IRON_ORE;
+    if (mineral || scorched) {
+      // 钻石仅在深层生成；黄金在深层拥有更高的生成概率。
+      // 炙热星球整体略富集钻石与黄金，但仍低于旧版矿藏星球的概率。
+      if (deepslate && r < (scorched ? 0.022 : 0.018)) return BLOCK.DEEPSLATE_DIAMOND_ORE;
+      if (deepslate && r < (scorched ? 0.070 : 0.058)) return BLOCK.DEEPSLATE_GOLD_ORE;
+      if (!deepslate && y <= 54 && r < (scorched ? 0.030 : 0.026)) return BLOCK.GOLD_ORE;
+      if (r < (scorched ? 0.12 : 0.15)) return deepslate ? BLOCK.DEEPSLATE_IRON_ORE : BLOCK.IRON_ORE;
       return deepslate ? BLOCK.DEEPSLATE_COAL_ORE : BLOCK.COAL_ORE;
     }
     if (deepslate) {
-      if (r < 0.0055) return BLOCK.DEEPSLATE_DIAMOND_ORE;
-      if (r < 0.0155) return BLOCK.DEEPSLATE_GOLD_ORE;
+      if (r < 0.0030) return BLOCK.DEEPSLATE_DIAMOND_ORE;
+      if (r < 0.0090) return BLOCK.DEEPSLATE_GOLD_ORE;
       if (r < 0.026) return BLOCK.DEEPSLATE_IRON_ORE;
       return BLOCK.DEEPSLATE_COAL_ORE;
     }
-    if (y <= 48 && r < 0.0035) return BLOCK.GOLD_ORE;
+    if (y <= 48 && r < 0.0022) return BLOCK.GOLD_ORE;
     if (y <= 64 && r < 0.018) return BLOCK.IRON_ORE;
     return BLOCK.COAL_ORE;
   }
@@ -522,11 +591,12 @@ export class PlanetTerrain {
     const { type, seaLevel, richness } = this.planet;
     const life = type === 'life';
     const mineral = type === 'mineral';
+    const scorched = type === 'scorched';
     const frozen = type === 'ice';
     const bx = cx * CHUNK;
     const bz = cz * CHUNK;
     const plantChance = life ? RICHNESS[richness].plants : 0;
-    const caveThreshold = mineral ? 0.72 : 0.77;
+    const caveThreshold = mineral || scorched ? 0.72 : 0.77;
     const caveSeed = this.seed ^ 0x8034;
     const offChart = this.outsideChart(bx, bz);
     data.fill(BLOCK.AIR);
@@ -549,7 +619,7 @@ export class PlanetTerrain {
         const waterDepth = frozen ? this.frozenWaterDepth(wx, wz, surface) : 0;
         const stoneTop = Math.max(0, coverBase - waterDepth);
         const caveMargin = Math.max(4, coverDepth + 2);
-        const caveTop = mineral || (life && height >= seaLevel + 6) ? height - caveMargin : 0;
+        const caveTop = mineral || scorched || (life && height >= seaLevel + 6) ? height - caveMargin : 0;
         const caveX = wx * 0.057;
         const caveZ = wz * 0.057;
         const caveSeam = this.longitudeBlend(wx);
@@ -573,8 +643,8 @@ export class PlanetTerrain {
             }
           }
           const baseRock = deepslate ? BLOCK.DEEPSLATE : BLOCK.STONE;
-          data[column + y * LAYER] = this.oreAt(wx, y, wz, mineral, deepslate)
-            || (this.gravelAt(wx, y, wz) ? BLOCK.GRAVEL : baseRock);
+          data[column + y * LAYER] = this.oreAt(wx, y, wz, type, deepslate)
+            || (this.basaltAt(wx, y, wz) ? BLOCK.BASALT : this.gravelAt(wx, y, wz) ? BLOCK.GRAVEL : baseRock);
         }
         for (let y = stoneTop + 1; y <= coverBase; y++) data[column + y * LAYER] = BLOCK.WATER;
         if (surface === SNOW_FIELD) {
@@ -587,7 +657,7 @@ export class PlanetTerrain {
           for (let y = coverBase + 1; y < height; y++) data[column + y * LAYER] = surface.soil;
           if (coverBase < height) data[column + height * LAYER] = surface.top;
         }
-        for (let y = height + 1; y <= seaLevel; y++) data[column + y * LAYER] = BLOCK.WATER;
+        for (let y = height + 1; y <= seaLevel; y++) data[column + y * LAYER] = scorched ? BLOCK.LAVA : BLOCK.WATER;
 
         if (snow?.snowCap && height + 1 < HEIGHT && data[column + (height + 1) * LAYER] === BLOCK.AIR) {
           data[column + (height + 1) * LAYER] = BLOCK.SNOW_LAYER;
