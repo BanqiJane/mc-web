@@ -1,5 +1,5 @@
 import { findBody, planetMoons, systemElevationLy } from './galaxy.js';
-import { orbitAngle, orbitPeriod, rotationAngle, rotationPeriod, solarDayPeriod } from './orbits.js';
+import { isTidallyLocked, orbitAngle, orbitPeriod, rotationAngle, rotationPeriod, solarDayPeriod } from './orbits.js';
 
 const PLANET_COLORS = {
   life: '#9bda9c', mineral: '#b5becf', ocean: '#76bafa', desert: '#e4b578', ice: '#bcecf8',
@@ -411,7 +411,7 @@ export class StarMap {
         }
         this.planetMarkers.set(moon.id, {
           point: moonPoint, chip: moonChip, ring: null, planet: moon,
-          parentId: planet.id, moonDistance: 2.6 + moon.moonIndex * 1.8,
+          parentId: planet.id, moonDistance: 5.2 + moon.moonIndex * 3.2,
         });
         orbits.append(moonPoint);
         list.append(moonChip);
@@ -506,9 +506,12 @@ export class StarMap {
     destination.textContent = planet ? `${system.name} / ${planet.name}` : system.name;
     planetFacts.textContent = facts.join(' · ');
     periods.hidden = !planet;
+    const spinNote = planet?.isMoon
+      ? (isTidallyLocked(system, planet) ? '（潮汐锁定）' : '（独立自转）')
+      : '';
     periods.textContent = planet ? [
       `公转一圈 ${periodLabel(orbitPeriod(system, planet))}`,
-      `自转一圈 ${periodLabel(rotationPeriod(system, planet))}`,
+      `自转一圈 ${periodLabel(rotationPeriod(system, planet))}${spinNote}`,
       `太阳日 ${periodLabel(solarDayPeriod(system, planet))}`,
     ].join(' · ') : '';
     travel.disabled = !planet || localPlanet || this.isTravelling;

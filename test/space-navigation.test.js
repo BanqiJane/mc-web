@@ -5,8 +5,9 @@ import { createGalaxy, planetMoons, systemElevationLy } from '../js/galaxy.js';
 import { PlanetTerrain } from '../js/planets.js';
 import { orbitPeriod } from '../js/orbits.js';
 import {
-  SPACE_UNITS_PER_LY, flightForward, movingSphereEntryFraction, readFlightCheckpoint, spacePlanetEntryRadius, spacePlanetOrbit,
-  spacePlanetPosition, spacePlanetVelocity, spaceSystemPosition, spaceSystemRadius, sphereEntryFraction, surfaceEntry, surfaceFrame, vectorHeading,
+  SPACE_UNITS_PER_LY, flightForward, movingSphereEntryFraction, readFlightCheckpoint, spaceMoonOrbit, spacePlanetEntryRadius,
+  spacePlanetOrbit, spacePlanetPosition, spacePlanetVelocity, spaceSystemPosition, spaceSystemRadius, sphereEntryFraction,
+  surfaceEntry, surfaceFrame, vectorHeading,
 } from '../js/space-navigation.js';
 import { buildOrbitalSurfaceMap } from '../js/space-terrain.js';
 
@@ -71,6 +72,9 @@ test('空中飞行保持准星方向，紧凑的红矮星系仍留有独立大�
   assert.ok(Math.abs(heading.yaw - 2.31) < 1e-12);
   assert.ok(Math.abs(heading.pitch + 0.73) < 1e-12);
   const galaxy = createGalaxy(12345);
+  const homeSystem = galaxy.getSystem('home');
+  assert.ok(spaceSystemRadius(homeSystem) > spacePlanetEntryRadius(homeSystem.planets[0]) * 1.5,
+    '恒星在视觉上明显大于行星');
   const system = galaxy.getSystem('s1');
   assert.equal(system.star.spectralType, 'M4V');
   let outerRadius = spaceSystemRadius(system);
@@ -179,6 +183,13 @@ test('卫星绕主星公转且轨道速度与位置一致，不与主星或兄�
   const moonPos = spacePlanetPosition(home, moon, 120);
   const dist = Math.hypot(moonPos.x - hostPos.x, moonPos.y - hostPos.y, moonPos.z - hostPos.z);
   assert.ok(dist > spacePlanetEntryRadius(host) + spacePlanetEntryRadius(moon), '卫星入口不与主星重叠');
+  const breathingRoom = spaceMoonOrbit(home, moon)
+    - spacePlanetEntryRadius(host) - spacePlanetEntryRadius(moon);
+  assert.ok(breathingRoom >= 40, '卫星与主星大气入口之间留有明显间距');
+  if (moons[1]) {
+    assert.ok(spaceMoonOrbit(home, moons[1]) > spaceMoonOrbit(home, moon),
+      '兄弟卫星的轨道逐层向外展开');
+  }
 
   const step = 1e-3;
   const before = spacePlanetPosition(home, moon, 120 - step);

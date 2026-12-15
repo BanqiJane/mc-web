@@ -396,7 +396,7 @@ export class SpaceFlight {
       map: this.glow, color: layout.system.star.color, opacity: 0.8,
       depthWrite: false, blending: THREE.AdditiveBlending,
     }));
-    halo.scale.setScalar(layout.star.radius * 8.5);
+    halo.scale.setScalar(layout.star.radius * 6);
     // 稍靠前的光晕与恒星本身一起被近处行星挡住。
     group.add(halo);
 

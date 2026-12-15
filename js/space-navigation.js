@@ -18,21 +18,23 @@ export function spaceSystemPosition(system) {
 
 export function spaceSystemRadius(system) {
   const { luminosity, temperature } = system.star;
-  return 12 + 16 * Math.sqrt(luminosity) * (5772 / temperature) ** 2;
+  // 恒星要明显大于行星，同时给内圈行星留出可飞行的日冕空间。
+  return 24 + 30 * Math.sqrt(luminosity) * (5772 / temperature) ** 2;
 }
 
 export function spaceMoonOrbit(system, moon) {
   const parent = system.planets.find(planet => planet.id === moon.parentId);
   if (!parent) return 0;
   const siblings = planetMoons(system, parent.id);
-  let outer = spacePlanetEntryRadius(parent) + 10;
+  // 以主星大气入口为基准，让卫星轨道离开行星表面，并逐层拉开兄弟卫星。
+  let outer = spacePlanetEntryRadius(parent) * 1.9;
   for (const sibling of siblings) {
     const r = spacePlanetEntryRadius(sibling);
-    const orbit = outer + r + 8;
+    const orbit = outer + r + 22;
     if (sibling.id === moon.id) return orbit;
-    outer = orbit + r;
+    outer = orbit + r + 12;
   }
-  return outer + spacePlanetEntryRadius(moon) + 8;
+  return outer + spacePlanetEntryRadius(moon) + 22;
 }
 
 function planetSystemOuterRadius(system, planet) {
@@ -52,8 +54,8 @@ export function spacePlanetOrbit(system, body) {
     const planet = system.planets[i];
     const outer = planetSystemOuterRadius(system, planet);
     // 宜居带随光度改变。将同样受光的轨道放在相近可飞距离，并为卫星系统留出安全间隔。
-    const base = 84 + 170 * planet.orbitAU / lumSqrt + 72 * i;
-    orbit = Math.max(base, prevOuter + outer + 18);
+    const base = 150 + 260 * planet.orbitAU / lumSqrt + 110 * i;
+    orbit = Math.max(base, prevOuter + outer + 26);
     prevOuter = orbit + outer;
   }
   return orbit;

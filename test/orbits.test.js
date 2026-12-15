@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createGalaxy } from '../js/galaxy.js';
+import { createGalaxy, planetMoons } from '../js/galaxy.js';
 import {
-  bodyOrientation, orbitAngle, orbitAngularSpeed, orbitPeriod, rotateBodyVector,
+  bodyOrientation, isTidallyLocked, orbitAngle, orbitAngularSpeed, orbitPeriod, rotateBodyVector,
   rotationAngle, rotationAngularSpeed, rotationPeriod, secondsForSolarTime, solarDayPeriod,
   solarTimeOfDay, surfaceSunDirection, unrotateBodyVector,
 } from '../js/orbits.js';
@@ -63,6 +63,24 @@ test('自转和公转以共同时间推进，青屿维持五分钟的太阳日',
   equalWithin(angularDifference(rotationAngle(home, aoshima, seconds + rotationPeriod(home, aoshima)),
     rotationAngle(home, aoshima, seconds)), 0);
   equalWithin(solarTimeOfDay(home, aoshima, seconds + 300), solarTimeOfDay(home, aoshima, seconds));
+});
+
+test('内侧卫星潮汐锁定，外侧卫星公转更慢并保留独立自转', () => {
+  const host = home.planets[1];
+  const moons = planetMoons(home, host.id);
+  assert.ok(moons.length >= 2);
+  const [inner, outer] = moons;
+  assert.ok(orbitPeriod(home, inner) < orbitPeriod(home, outer), '外圈卫星公转更慢');
+  assert.equal(isTidallyLocked(home, inner), true);
+  assert.equal(isTidallyLocked(home, outer), false);
+  equalWithin(rotationPeriod(home, inner), orbitPeriod(home, inner));
+  equalWithin(solarDayPeriod(home, inner),
+    TAU / (orbitAngularSpeed(home, inner) - orbitAngularSpeed(home, host)));
+  assert.notEqual(rotationPeriod(home, outer), orbitPeriod(home, outer), '外圈卫星保留自己的自转');
+
+  const seconds = 17312.28;
+  equalWithin(angularDifference(rotationAngle(home, inner, seconds + orbitPeriod(home, inner)),
+    rotationAngle(home, inner, seconds)), 0);
 });
 
 test('地表阳光方向和太空里的受光面一致，跨经线和过极也成立', () => {

@@ -320,12 +320,12 @@
 .star-orbit-ring.is-selected { border-color: #a0eff3b0; }
 
 #starMapScreen .star-central-body {
-  width: 22px;
-  height: 22px;
+  width: 30px;
+  height: 30px;
   padding: 0;
   border: 1px solid transparent;
   background: radial-gradient(circle at 32% 28%, #fff7df 2%, var(--star-color) 60%, #b16b42);
-  box-shadow: 0 0 26px var(--star-color);
+  box-shadow: 0 0 32px var(--star-color);
 }
 
 #starMapScreen .star-central-body:hover,

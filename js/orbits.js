@@ -16,8 +16,9 @@ function parentPlanet(system, body) {
 /** 圆轨道周期，单位为仿真秒。卫星绕主星公转，行星绕恒星公转。 */
 export function orbitPeriod(system, body) {
   if (body.isMoon) {
-    const step = 1 + (body.moonIndex ?? 0) * 0.65;
-    return (160 + Math.floor(hash2(73, 29, body.seed) * 90)) * step * Math.sqrt(step);
+    // 外圈卫星的轨道更长，周期按轨道层级的 1.5 次方增长，速度差更明显。
+    const step = 1 + (body.moonIndex ?? 0) * 1.1;
+    return (150 + Math.floor(hash2(73, 29, body.seed) * 110)) * step * Math.sqrt(step);
   }
   const firstOrbit = keplerFactor(system, system.planets[0]);
   const scale = Math.max(REFERENCE_YEAR_SECONDS, MIN_INNER_YEAR_SECONDS / firstOrbit);
@@ -26,6 +27,13 @@ export function orbitPeriod(system, body) {
 
 export function orbitAngularSpeed(system, body) {
   return TAU / orbitPeriod(system, body);
+}
+
+/** 最内侧卫星被主星潮汐锁定；外圈卫星保留独立自转。 */
+export function isTidallyLocked(system, body) {
+  if (!system || !body?.isMoon || (body.moonIndex ?? 0) !== 0) return false;
+  const parent = parentPlanet(system, body);
+  return !!parent && orbitPeriod(system, body) < orbitPeriod(system, parent);
 }
 
 export function orbitAngle(system, body, seconds = 0) {
@@ -40,11 +48,17 @@ function wrap(value, period) {
 
 /** 太阳日是同一经线上两次正午之间的时间。 */
 export function solarDayPeriod(system, body) {
+  if (isTidallyLocked(system, body)) {
+    // 潮汐锁定后，太阳日由卫星公转与主星公转的角速度差决定。
+    const parent = parentPlanet(system, body);
+    return TAU / Math.abs(orbitAngularSpeed(system, body) - orbitAngularSpeed(system, parent));
+  }
   if (system.id === 'home' && body.id === 'p2') return 300;
   return 220 + Math.floor(hash2(87, 19, body.seed) * 301);
 }
 
 export function rotationAngularSpeed(system, body) {
+  if (isTidallyLocked(system, body)) return orbitAngularSpeed(system, body);
   const solarHost = parentPlanet(system, body) ?? body;
   return orbitAngularSpeed(system, solarHost) + TAU / solarDayPeriod(system, body);
 }
@@ -56,8 +70,14 @@ export function rotationPeriod(system, body) {
 
 /** 经度采用规范地表 x；0、0.25、0.5、0.75 分别对应昼夜的四个阶段。 */
 export function solarTimeOfDay(system, body, seconds = 0, longitudeX = 0) {
+  const longitude = (longitudeX % body.sizeBlocks) / body.sizeBlocks;
+  if (isTidallyLocked(system, body)) {
+    const host = parentPlanet(system, body);
+    const phase = (orbitAngle(system, body, seconds) - orbitAngle(system, host, seconds)) / TAU;
+    return wrap(INITIAL_SOLAR_TIME + phase + longitude, 1);
+  }
   const period = solarDayPeriod(system, body);
-  return wrap(INITIAL_SOLAR_TIME + (seconds % period) / period + (longitudeX % body.sizeBlocks) / body.sizeBlocks, 1);
+  return wrap(INITIAL_SOLAR_TIME + (seconds % period) / period + longitude, 1);
 }
 
 /** 向前推进到目标地方时，用于昼夜快捷键。 */
