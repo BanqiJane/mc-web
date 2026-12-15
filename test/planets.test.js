@@ -4,7 +4,7 @@ import test from 'node:test';
 import { BLOCK } from '../js/block-ids.js';
 import { createGalaxy } from '../js/galaxy.js';
 import { LegacyTerrain } from '../js/legacy-terrain.js';
-import { createPlanet, PlanetTerrain } from '../js/planets.js';
+import { atmosphereStrength, createPlanet, PlanetTerrain } from '../js/planets.js';
 import { surfaceBlock } from '../js/surface-topology.js';
 import { buildOrbitalSurfaceMap } from '../js/space-terrain.js';
 import { CHUNK, HEIGHT } from '../js/terrain-common.js';
@@ -99,6 +99,50 @@ test('矿藏星球以沙砾为主，少量岩石山与岩石平原出露', () =>
   assert.ok(mountains > 0 && plains > 0, '应生成两种岩石地貌');
   assert.ok(mountains + plains < total * 0.15, '岩石地貌合计应保持小概率');
   assert.ok(gravel > total * 0.8, '沙砾仍应覆盖绝大部分地表');
+});
+
+test('沙漠、冰封和炙热星球有三档大气，真空最常见且厚度密度随机', () => {
+  const types = ['desert', 'ice', 'scorched'];
+  for (const type of types) {
+    const none = createPlanet(type, 'normal', 0.10).atmosphere;
+    assert.equal(none.tier, 'none');
+    assert.equal(none.hasAtmosphere, false);
+    assert.equal(none.hasClouds, false);
+    assert.equal(none.thickness, 0);
+    assert.equal(none.density, 0);
+
+    const thin = createPlanet(type, 'normal', 0.70).atmosphere;
+    assert.equal(thin.tier, 'thin');
+    assert.equal(thin.hasAtmosphere, true);
+    assert.ok(thin.thickness >= 0.62 && thin.thickness < 0.75);
+    assert.ok(thin.density >= 0.18 && thin.density < 0.30);
+    assert.ok(thin.scaleHeight >= 18);
+
+    const variable = createPlanet(type, 'normal', 0.95).atmosphere;
+    assert.equal(variable.tier, 'variable');
+    assert.equal(variable.hasAtmosphere, true);
+    assert.ok(variable.thickness >= 0.78 && variable.thickness <= 1.5);
+    assert.ok(variable.density >= 0.24 && variable.density <= 1.24);
+  }
+
+  assert.deepEqual(createPlanet('desert', 'normal', 0.93), createPlanet('desert', 'normal', 0.93));
+  const variableProfiles = Array.from({ length: 16 }, (_, i) =>
+    createPlanet('ice', 'normal', 0.89 + i * 0.0065).atmosphere);
+  assert.ok(new Set(variableProfiles.map(p => p.thickness.toFixed(4))).size > 8);
+  assert.ok(new Set(variableProfiles.map(p => p.density.toFixed(4))).size > 8);
+  assert.equal(atmosphereStrength(createPlanet('desert', 'normal', 0.1).atmosphere), 0);
+  assert.ok(atmosphereStrength(createPlanet('desert', 'normal', 0.95).atmosphere) > 0);
+
+  const counts = { none: 0, thin: 0, variable: 0 };
+  for (let worldSeed = 1; worldSeed <= 32; worldSeed++) {
+    for (const system of createGalaxy(worldSeed).systems) {
+      for (const body of [...system.planets, ...system.moons]) {
+        if (types.includes(body.config.type)) counts[body.config.atmosphere.tier]++;
+      }
+    }
+  }
+  assert.ok(counts.none > counts.thin, `真空应最常见：${JSON.stringify(counts)}`);
+  assert.ok(counts.thin > counts.variable, `稀薄大气应多于稀薄至厚实：${JSON.stringify(counts)}`);
 });
 
 test('炙热星球遍布岩浆与火山岩，地底有玄武岩脉络，钻石和黄金略高于其他星球', () => {

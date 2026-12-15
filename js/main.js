@@ -27,6 +27,7 @@ import { Boats } from './boats.js';
 import { Drops } from './drops.js';
 import { Mobs, initialPassiveCount, normalizeSpawnSettings } from './mobs.js';
 import { getChestPair } from './shapes.js';
+import { atmosphereStrength } from './planets.js';
 import { Hand } from './hand.js';
 import { WaterSim, waterHeightAt, lavaHeightAt } from './water.js';
 import { writeSave } from './save.js';
@@ -319,12 +320,21 @@ const skyStars = new THREE.BufferGeometry();
 starGroup.add(new THREE.Points(skyStars, starMat));
 scene.add(starGroup);
 function configureSurfaceSky() {
-  clouds.setEnabled(hasSurfaceClouds());
+  const atmosphere = world.planet.atmosphere;
+  const strength = atmosphereStrength(atmosphere);
+  const cloudCover = atmosphere?.cloudCover ?? 1;
+  clouds.setEnabled(hasSurfaceClouds() && cloudCover >= 0.03);
+  // 厚实大气沿用原来的云层不透明度；稀薄和随机大气按密度与云量变淡。
+  const cloudStrength = atmosphere?.tier === 'thick' ? 1 : Math.min(1, 0.25 + 0.75 * strength);
+  const cloudDensity = atmosphere?.tier === 'thick' ? 1 : Math.min(1, 0.35 + cloudCover / 0.5 * 0.65);
+  clouds.setOpacity(0.5 * cloudStrength * cloudDensity);
   skyBodies.configure(system, body);
-  C_DAY.set(world.planet.atmosphere?.skyColor ?? (world.planet.type === 'ice' ? '#aacbea' : '#87ceeb'));
+  C_DAY.set(atmosphere?.skyColor ?? (world.planet.type === 'ice' ? '#aacbea' : '#87ceeb'));
   if (system) {
     if (hasSurfaceAtmosphere()) {
       C_DAY.multiply(new THREE.Color(system.star.color).lerp(new THREE.Color(0xffffff), 0.72));
+      // 稀薄大气散射更弱，天空明显暗于厚实大气；无大气仍走下方纯黑分支。
+      C_DAY.multiplyScalar(0.45 + 0.55 * strength);
     }
     const radius = Math.sqrt(system.star.luminosity) * (5772 / system.star.temperature) ** 2;
     sun.scale.setScalar(THREE.MathUtils.clamp(radius / body.orbitAU, 0.4, 2.6));

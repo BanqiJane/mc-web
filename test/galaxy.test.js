@@ -166,6 +166,32 @@ test('卫星系统按主星大小概率生成，大概率为矿藏和沙漠星�
   let smallPlanets = 0, smallWithMoons = 0, smallMoonTotal = 0, smallMoonSizeSum = 0;
   let largePlanets = 0, largeWithMoons = 0, largeMoonTotal = 0, largeMoonSizeSum = 0;
   let totalMoons = 0, barrenMoons = 0;
+  const airlessTypes = new Set(['mineral']);
+  const variableAirTypes = new Set(['desert', 'scorched', 'ice']);
+  const checkAtmosphere = (config) => {
+    const air = config.atmosphere;
+    if (airlessTypes.has(config.type)) {
+      assert.equal(air.hasAtmosphere, false);
+      assert.equal(air.hasClouds, false);
+      assert.equal(air.density, 0);
+      assert.equal(air.thickness, 0);
+      return;
+    }
+    if (variableAirTypes.has(config.type)) {
+      assert.ok(['none', 'thin', 'variable'].includes(air.tier), `${config.type} 应有三种大气形态`);
+      assert.equal(air.hasAtmosphere, air.tier !== 'none');
+      assert.equal(air.hasClouds, air.tier !== 'none');
+      assert.equal(air.density === 0, air.tier === 'none');
+      assert.equal(air.thickness === 0, air.tier === 'none');
+      if (air.tier !== 'none') {
+        assert.ok(air.density > 0 && air.thickness > 0 && air.scaleHeight > 0);
+      }
+      return;
+    }
+    assert.equal(air.hasAtmosphere, true);
+    assert.equal(air.hasClouds, true);
+    assert.ok(air.density > 0 && air.thickness > 0);
+  };
 
   for (let seed = 1; seed <= 24; seed++) {
     const galaxy = createGalaxy(seed);
@@ -175,12 +201,7 @@ test('卫星系统按主星大小概率生成，大概率为矿藏和沙漠星�
 
     for (const system of galaxy.systems) {
       for (const planet of system.planets) {
-        const air = planet.config.atmosphere;
-        const isBarren = planet.config.type === 'mineral' || planet.config.type === 'desert'
-          || planet.config.type === 'scorched';
-        assert.equal(air.hasAtmosphere, !isBarren);
-        assert.equal(air.hasClouds, !isBarren);
-        assert.equal(air.density === 0, isBarren);
+        checkAtmosphere(planet.config);
 
         const moons = planetMoons(system, planet.id);
         if (planet.sizeBlocks <= 1792) {
@@ -201,10 +222,9 @@ test('卫星系统按主星大小概率生成，大概率为矿藏和沙漠星�
           assert.equal(findBody(system, moon.id), moon);
           assert.ok(moon.sizeBlocks >= 512 && moon.sizeBlocks < planet.sizeBlocks);
           assert.equal(moon.sizeBlocks % (CHUNK * 2), 0);
+          checkAtmosphere(moon.config);
           if (moon.config.type === 'mineral' || moon.config.type === 'desert' || moon.config.type === 'scorched') {
             barrenMoons++;
-            assert.equal(moon.config.atmosphere.hasAtmosphere, false);
-            assert.equal(moon.config.atmosphere.hasClouds, false);
           }
         }
       }

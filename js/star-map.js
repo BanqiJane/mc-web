@@ -11,6 +11,15 @@ const MAP_INSET = 17;
 
 function number(value) { return formatNumber.format(value); }
 
+function atmosphereFact(atmosphere) {
+  if (!atmosphere?.hasAtmosphere) return '无大气（真空）';
+  if (atmosphere.tier === 'thin') return `稀薄大气 · 密度 ${number(atmosphere.density)}`;
+  if (atmosphere.tier === 'variable') {
+    return `稀薄至厚实大气 · 厚度 ${number(atmosphere.thickness)}× · 密度 ${number(atmosphere.density)}`;
+  }
+  return '有大气与云层';
+}
+
 function periodLabel(seconds) {
   const duration = Math.round(seconds);
   const hours = Math.floor(duration / 3600);
@@ -494,7 +503,7 @@ export class StarMap {
     const localPlanet = !interstellar && !!planet && planet.id === this.currentPlanet?.id;
     const facts = planet ? [
       planet.config.label,
-      planet.config.atmosphere?.hasAtmosphere ? '有大气与云层' : '无大气（真空）',
+      atmosphereFact(planet.config.atmosphere),
       planet.isMoon ? '天然卫星' : (planet.inHabitableZone ? '宜居带内' : '宜居带外'),
       ...(planet.isMoon ? [] : [`${number(planet.orbitAU)} AU`]),
       ...(!planet.isMoon && planetMoons(system, planet.id).length ? [`${planetMoons(system, planet.id).length} 颗卫星`] : []),

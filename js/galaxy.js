@@ -125,7 +125,7 @@ function createMoons(seed, systemIndex, planet, orbitIndex, isHomePlanet, zone) 
       inHabitableZone: planet.inHabitableZone,
       sizeBlocks,
       seed: ((roll(base + 6) * UINT32_RANGE) | 0),
-      config: Object.freeze({ ...createPlanet(type, richness), allowLife: planet.inHabitableZone }),
+      config: Object.freeze({ ...createPlanet(type, richness, roll(base + 8)), allowLife: planet.inHabitableZone }),
     }));
   }
   return moons;
@@ -220,7 +220,7 @@ function createSystem(seed, index, x, y, identity) {
       inHabitableZone,
       sizeBlocks,
       seed: isHomePlanet ? seed : ((roll(5) * 2 ** 32) | 0),
-      config: Object.freeze({ ...createPlanet(type, richness), allowLife: inHabitableZone }),
+      config: Object.freeze({ ...createPlanet(type, richness, roll(7)), allowLife: inHabitableZone }),
     });
   });
   const moons = planets.flatMap((planet, orbitIndex) =>

@@ -54,6 +54,10 @@ export class Clouds {
     if (this.mesh) this.mesh.visible = this.enabled;
   }
 
+  setOpacity(opacity) {
+    this.mat.opacity = Math.max(0, Math.min(0.8, opacity));
+  }
+
   update(dt, px, pz) {
     if (!this.enabled) return;
     this.drift += dt * DRIFT;

@@ -3,6 +3,7 @@ import { findBody, systemBodies } from './galaxy.js';
 import { hash2 } from './noise.js';
 import { bodyOrientation, rotationAngularSpeed, unrotateBodyVector } from './orbits.js';
 import { buildOrbitalSurfaceMap, createOrbitalSurfaceMapJob } from './space-terrain.js';
+import { atmosphereOuterAltitude, atmosphereStrength } from './planets.js';
 import { createAtmosphereMesh, updateAtmosphereView } from './surface-preview.js';
 import {
   APPROACH_ALTITUDE, ATMOSPHERIC_CLIMB_SPEED, ATMOSPHERIC_FLIGHT_SPEED, HANDOFF_ALTITUDE, SURFACE_EYE, cameraRight,
@@ -108,8 +109,12 @@ function surfaceTexture({ pixels, width, height }) {
 
 function makePlanetMaterial(planet, star) {
   const { body } = planet;
-  const [air, cloudCover] = PLANET_LIGHT[body.config.type];
-  const hasAtmosphere = body.config.atmosphere?.hasAtmosphere !== false;
+  const [fallbackAir, fallbackCloud] = PLANET_LIGHT[body.config.type];
+  const profile = body.config.atmosphere;
+  const hasAtmosphere = profile?.hasAtmosphere !== false;
+  const air = profile?.airColor ?? fallbackAir;
+  const cloudCover = hasAtmosphere ? (profile?.cloudCover ?? fallbackCloud) : 0;
+  const strength = atmosphereStrength(profile);
   // 小比例底图也来自该行星本身，完整贴图就绪后一次替换。
   const surfaceMap = surfaceTexture(buildOrbitalSurfaceMap(body, 4, 2));
   return new THREE.ShaderMaterial({
@@ -121,8 +126,8 @@ function makePlanetMaterial(planet, star) {
       sunlight: { value: new THREE.Vector3() },
       eyeDirection: { value: new THREE.Vector3() },
       sunColor: { value: new THREE.Color(star.system.star.color) },
-      cloudCover: { value: hasAtmosphere ? cloudCover : 0 },
-      airStrength: { value: hasAtmosphere ? (0.28 + 0.72 * cloudCover) : 0 },
+      cloudCover: { value: cloudCover },
+      airStrength: { value: hasAtmosphere ? (0.28 + 0.72 * cloudCover) * (0.35 + 0.65 * strength) : 0 },
       mapSeed: { value: (body.seed >>> 0) / 4294967296 },
     },
   });
@@ -413,7 +418,8 @@ export class SpaceFlight {
     const radius = spacePlanetRadius(planet.body);
     mesh.scale.setScalar(radius);
     mesh.position.copy(planet.center).sub(layout.center);
-    const atmosphere = createAtmosphereMesh(planet.body, radius, orbitRadiusAtHeight(planet.body, 484),
+    const atmosphereTop = atmosphereOuterAltitude(planet.body.config.atmosphere);
+    const atmosphere = createAtmosphereMesh(planet.body, radius, orbitRadiusAtHeight(planet.body, atmosphereTop),
       layout.star.center.clone().sub(planet.center));
     atmosphere.position.copy(mesh.position);
     group.add(mesh, atmosphere);

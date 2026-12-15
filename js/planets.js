@@ -6,29 +6,96 @@ import { CHUNK, HEIGHT, writeTree } from './terrain-common.js';
 const PLANETS = {
   life: {
     label: '生命星球', seaLevel: 44,
-    atmosphere: Object.freeze({ hasAtmosphere: true, hasClouds: true, density: 1.55, scaleHeight: 42, skyColor: '#87ceeb', airColor: '#78c8ee', cloudCover: 0.8 }),
+    atmosphere: Object.freeze({ tier: 'thick', hasAtmosphere: true, hasClouds: true, thickness: 1, density: 1.55, scaleHeight: 42, skyColor: '#87ceeb', airColor: '#78c8ee', cloudCover: 0.8 }),
   },
   mineral: {
     label: '矿藏星球', seaLevel: -1,
-    atmosphere: Object.freeze({ hasAtmosphere: false, hasClouds: false, density: 0, scaleHeight: 0, skyColor: '#02050d', airColor: '#000000', cloudCover: 0 }),
+    atmosphere: Object.freeze({ tier: 'none', hasAtmosphere: false, hasClouds: false, thickness: 0, density: 0, scaleHeight: 0, skyColor: '#02050d', airColor: '#000000', cloudCover: 0 }),
   },
   ocean: {
     label: '海洋星球', seaLevel: 58,
-    atmosphere: Object.freeze({ hasAtmosphere: true, hasClouds: true, density: 1.7, scaleHeight: 46, skyColor: '#87ceeb', airColor: '#7dcbff', cloudCover: 0.6 }),
+    atmosphere: Object.freeze({ tier: 'thick', hasAtmosphere: true, hasClouds: true, thickness: 1, density: 1.7, scaleHeight: 46, skyColor: '#87ceeb', airColor: '#7dcbff', cloudCover: 0.6 }),
   },
   desert: {
     label: '沙漠星球', seaLevel: -1,
-    atmosphere: Object.freeze({ hasAtmosphere: false, hasClouds: false, density: 0, scaleHeight: 0, skyColor: '#02050d', airColor: '#000000', cloudCover: 0 }),
+    atmosphere: Object.freeze({ tier: 'none', hasAtmosphere: false, hasClouds: false, thickness: 0, density: 0, scaleHeight: 0, skyColor: '#02050d', airColor: '#000000', cloudCover: 0 }),
   },
   ice: {
     label: '冰封星球', seaLevel: -1,
-    atmosphere: Object.freeze({ hasAtmosphere: true, hasClouds: true, density: 0.95, scaleHeight: 34, skyColor: '#aacbea', airColor: '#b5dff5', cloudCover: 0.33 }),
+    atmosphere: Object.freeze({ tier: 'thick', hasAtmosphere: true, hasClouds: true, thickness: 0.9, density: 0.95, scaleHeight: 34, skyColor: '#aacbea', airColor: '#b5dff5', cloudCover: 0.33 }),
   },
   scorched: {
     label: '炙热星球', seaLevel: 52,
-    atmosphere: Object.freeze({ hasAtmosphere: false, hasClouds: false, density: 0, scaleHeight: 0, skyColor: '#1b0a07', airColor: '#000000', cloudCover: 0 }),
+    atmosphere: Object.freeze({ tier: 'none', hasAtmosphere: false, hasClouds: false, thickness: 0, density: 0, scaleHeight: 0, skyColor: '#1b0a07', airColor: '#000000', cloudCover: 0 }),
   },
 };
+
+// 沙漠、冰封和炙热星球的大气层会在三种形态间随机：真空、稀薄、稀薄至厚实。
+// 概率依次降低，真空最常见；后两种的厚度和密度按行星种子连续变化。
+const VARIABLE_ATMOSPHERE_TYPES = new Set(['desert', 'ice', 'scorched']);
+const ATMOSPHERE_CHANCES = Object.freeze({ none: 0.60, thin: 0.28, variable: 0.12 });
+const ATMOSPHERE_COLORS = Object.freeze({
+  desert: Object.freeze({ skyColor: '#c9a375', airColor: '#e4b582' }),
+  ice: Object.freeze({ skyColor: '#aacbea', airColor: '#b5dff5' }),
+  scorched: Object.freeze({ skyColor: '#4a1a11', airColor: '#ff8a4d' }),
+});
+const AIRLESS_SKY = Object.freeze({ desert: '#02050d', ice: '#02050d', scorched: '#1b0a07' });
+
+function atmosphereTier(roll) {
+  if (!Number.isFinite(roll) || roll < ATMOSPHERE_CHANCES.none) return 'none';
+  if (roll < ATMOSPHERE_CHANCES.none + ATMOSPHERE_CHANCES.thin) return 'thin';
+  return 'variable';
+}
+
+/** 从同一个行星随机数派生多个稳定的大气参数 */
+function atmosphereNoise(roll, channel) {
+  return hash2(Math.floor(roll * 4294967296), channel, 0x3c6ef372);
+}
+
+function atmosphereProfile(type, roll) {
+  const base = PLANETS[type].atmosphere;
+  if (!VARIABLE_ATMOSPHERE_TYPES.has(type) || !Number.isFinite(roll)) return base;
+  const tier = atmosphereTier(roll);
+  if (tier === 'none') {
+    return Object.freeze({
+      tier, hasAtmosphere: false, hasClouds: false, thickness: 0, density: 0, scaleHeight: 0,
+      skyColor: AIRLESS_SKY[type], airColor: '#000000', cloudCover: 0,
+    });
+  }
+  const color = ATMOSPHERE_COLORS[type];
+  if (tier === 'thin') {
+    return Object.freeze({
+      tier, hasAtmosphere: true, hasClouds: true,
+      thickness: 0.62 + 0.12 * atmosphereNoise(roll, 1),
+      density: 0.18 + 0.10 * atmosphereNoise(roll, 2),
+      scaleHeight: 18 + 10 * atmosphereNoise(roll, 3),
+      skyColor: color.skyColor, airColor: color.airColor,
+      cloudCover: 0.05 + 0.06 * atmosphereNoise(roll, 4),
+    });
+  }
+  // 第三种形态覆盖从近稀薄到厚实的连续区间，厚度和密度彼此独立。
+  return Object.freeze({
+    tier, hasAtmosphere: true, hasClouds: true,
+    thickness: 0.78 + 0.72 * atmosphereNoise(roll, 1),
+    density: 0.24 + 1.00 * atmosphereNoise(roll, 2),
+    scaleHeight: 22 + 28 * atmosphereNoise(roll, 3),
+    skyColor: color.skyColor, airColor: color.airColor,
+    cloudCover: 0.10 + 0.50 * atmosphereNoise(roll, 4),
+  });
+}
+
+/** 大气对天空和云层的可见强度，统一映射到 0..1 */
+export function atmosphereStrength(atmosphere) {
+  if (!atmosphere?.hasAtmosphere) return 0;
+  return Math.min(1, Math.sqrt(Math.max(0, atmosphere.density ?? 0) / 1.2));
+}
+
+/** 大气外壳顶端相对于地表的渲染高度 */
+export function atmosphereOuterAltitude(atmosphere, base = 484) {
+  if (!atmosphere?.hasAtmosphere) return base;
+  const thickness = Math.max(0.55, Math.min(1.6, atmosphere.thickness || 1));
+  return base * thickness;
+}
 
 const RICHNESS = {
   sparse: { label: '稀疏', trees: 0.012, plants: 0.065, fauna: 0.35 },
@@ -36,19 +103,19 @@ const RICHNESS = {
   lush: { label: '旺盛', trees: 0.070, plants: 0.32, fauna: 1.5 },
 };
 
-export function createPlanet(type = 'life', richness = 'normal') {
+export function createPlanet(type = 'life', richness = 'normal', atmosphereRoll = null) {
   type = typeof type === 'string' ? type.trim().toLowerCase() : '';
   richness = typeof richness === 'string' ? richness.trim().toLowerCase() : '';
   if (!Object.hasOwn(PLANETS, type)) type = 'life';
   if (!Object.hasOwn(RICHNESS, richness)) richness = 'normal';
-  const { label, seaLevel, atmosphere } = PLANETS[type];
+  const { label, seaLevel } = PLANETS[type];
   return Object.freeze({
     type,
     richness: type === 'life' ? richness : null,
     label: type === 'life' ? `${label} · ${RICHNESS[richness].label}` : label,
     seaLevel,
     faunaDensity: type === 'life' ? RICHNESS[richness].fauna : 0,
-    atmosphere,
+    atmosphere: atmosphereProfile(type, atmosphereRoll),
   });
 }
 

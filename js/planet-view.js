@@ -3,6 +3,7 @@ import { matChunkOpaque, matChunkTrans } from './blocks.js';
 import { HANDOFF_ALTITUDE, SURFACE_DATUM, smoothBand, surfaceFrame, orbitVectorToSurface } from './planet-frame.js';
 import { unrotateBodyVector } from './orbits.js';
 import { CHUNK, HEIGHT } from './terrain-common.js';
+import { atmosphereStrength } from './planets.js';
 import { prepareAtmosphereMaterials, SurfacePreview } from './surface-preview.js';
 
 // 两端各留一段完全相同的渲染：低处是普通方块场景，高处只有轨道场景。
@@ -178,7 +179,9 @@ export class PlanetView {
 
   render(renderer, scene, camera, orbit, world, { sun, skyBodies, stars, entities, skyColor, light, chartOffset, system, fallbackTerrain }) {
     const body = this.preview.body;
-    const hasAtmosphere = body.config.atmosphere?.hasAtmosphere !== false;
+    const atmosphere = body.config.atmosphere;
+    const hasAtmosphere = atmosphere?.hasAtmosphere !== false;
+    const airStrength = atmosphereStrength(atmosphere);
     const x = camera.position.x - chartOffset.x, z = camera.position.z - chartOffset.y;
     const y = camera.position.y;
     renderer.render(orbit.scene, orbit.camera);
@@ -190,7 +193,7 @@ export class PlanetView {
     const distantTerrain = smoothBand(y, LOWER_SKY, LOWER_SKY + 22);
     const landscape = Math.max(fallbackTerrain, distantTerrain) * (1 - smoothBand(y, LOWER_SKY + 60, UPPER_SKY));
     const density = 1 - smoothBand(y, LOWER_SKY + 16, LOWER_SKY + 78);
-    const airDensity = hasAtmosphere ? density : 0;
+    const airDensity = hasAtmosphere ? density * airStrength : 0;
     const { fog } = scene;
     const oldNear = fog.near, oldFar = fog.far, oldClip = camera.far;
     const background = scene.background, autoClear = renderer.autoClear;
