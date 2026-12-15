@@ -5,9 +5,9 @@ import * as THREE from 'three';
 import { BLOCK, ITEM } from './block-ids.js';
 export { BLOCK, ITEM };
 
-/** 图集尺寸：8x8 个 16px 贴图 */
+/** 图集尺寸：9x9 个 16px 贴图 */
 export const TILE = 16;
-export const COLS = 8;
+export const COLS = 9;
 
 // 贴图索引
 const T = {
@@ -30,6 +30,7 @@ const T = {
   ICE: 56,
   DEEPSLATE: 57, LAVA: 58, MAGMA_BLOCK: 59,
   DEEPSLATE_COAL_ORE: 60, DEEPSLATE_IRON_ORE: 61, DEEPSLATE_GOLD_ORE: 62, DEEPSLATE_DIAMOND_ORE: 63,
+  GRAVEL: 64,
 };
 
 /** 可复现的小型随机数生成器 */
@@ -151,6 +152,42 @@ drawDeepslateOre(T.DEEPSLATE_COAL_ORE, [30, 30, 34], 202);
 drawDeepslateOre(T.DEEPSLATE_IRON_ORE, [212, 172, 144], 203);
 drawDeepslateOre(T.DEEPSLATE_GOLD_ORE, [252, 235, 76], 204);
 drawDeepslateOre(T.DEEPSLATE_DIAMOND_ORE, [92, 238, 224], 205);
+// 沙砾：大小不一的卵石与砂粒混杂
+{
+  const [ox, oy] = tileOrigin(T.GRAVEL);
+  const rng = mulberry32(209);
+  const tones = [
+    [104, 99, 94], [124, 118, 112], [140, 133, 124], [151, 143, 132],
+    [115, 107, 99], [96, 92, 88], [133, 125, 116], [145, 137, 126],
+  ];
+  // 底色：深灰砂粒
+  for (let y = 0; y < TILE; y++) {
+    for (let x = 0; x < TILE; x++) {
+      const n = (rng() - 0.5) * 6;
+      px(ox, oy, x, y, 112 + n, 107 + n, 101 + n);
+    }
+  }
+  // 30 颗 2~4 像素的卵石：顶面提亮、底边压暗，形成碎石堆
+  for (let i = 0; i < 30; i++) {
+    const cx = (rng() * TILE) | 0;
+    const cy = (rng() * TILE) | 0;
+    const w = 2 + ((rng() * 3) | 0);
+    const h = 2 + ((rng() * 2) | 0);
+    const tone = tones[(rng() * tones.length) | 0];
+    for (let dy = 0; dy < h; dy++) {
+      for (let dx = 0; dx < w; dx++) {
+        let shade = 0;
+        if (dy === 0) shade = 14;
+        else if (dy === h - 1) shade = -16;
+        else if (dx === 0) shade = 6;
+        else if (dx === w - 1) shade = -8;
+        const n = (rng() - 0.5) * 8;
+        px(ox, oy, (cx + dx) & (TILE - 1), (cy + dy) & (TILE - 1),
+          tone[0] + shade + n, tone[1] + shade + n, tone[2] + shade + n);
+      }
+    }
+  }
+}
 // 岩浆（炽热橙红流动纹）
 {
   const [ox, oy] = tileOrigin(T.LAVA);
@@ -987,7 +1024,9 @@ export const matChunkTrans = makeChunkMaterial(true);
 // solid: 碰撞　transparent: 邻面剔除　cross: 交叉面渲染（作物）
 // hard: 挖掘耗时（秒）　drop: 掉落物ID（缺省=自身，0=无）
 // dropBonus: 额外掉落数量与概率（缺省固定掉 1 个）
+// dropAlt: 按概率替换默认掉落的物品（chance 命中后不再掉默认物品）
 // mat: 适配工具类型　minTier: 需要的镐等级（否则无掉落）
+// falling: 失去支撑时下落（沙子 / 沙砾）
 /** 矿石稀有额外掉落：2 个 10% / 3 个 5% / 4 个 1% / 5 个 0.1%，其余 1 个 */
 const ORE_DROP_BONUS = [[2, 0.10], [3, 0.05], [4, 0.01], [5, 0.001]];
 export const BLOCKS = [
@@ -996,7 +1035,7 @@ export const BLOCKS = [
   { name: '泥土',     solid: true,  transparent: false, tiles: { top: T.DIRT, side: T.DIRT, bottom: T.DIRT }, hard: 0.75, mat: 'dirt' },
   { name: '石头',     solid: true,  transparent: false, tiles: { top: T.STONE, side: T.STONE, bottom: T.STONE }, hard: 3, drop: BLOCK.COBBLE, mat: 'stone', minTier: 1 },
   { name: '圆石',     solid: true,  transparent: false, tiles: { top: T.COBBLE, side: T.COBBLE, bottom: T.COBBLE }, hard: 3.5, mat: 'stone', minTier: 1 },
-  { name: '沙子',     solid: true,  transparent: false, tiles: { top: T.SAND, side: T.SAND, bottom: T.SAND }, hard: 0.75, mat: 'dirt' },
+  { name: '沙子',     solid: true,  transparent: false, tiles: { top: T.SAND, side: T.SAND, bottom: T.SAND }, hard: 0.75, mat: 'dirt', falling: true },
   { name: '橡木原木', solid: true,  transparent: false, tiles: { top: T.LOG_TOP, side: T.LOG_SIDE, bottom: T.LOG_TOP }, hard: 3, mat: 'wood' },
   { name: '橡树树叶', solid: true,  transparent: false, tiles: { top: T.LEAVES, side: T.LEAVES, bottom: T.LEAVES }, hard: 0.35, opacity: 1 },
   { name: '橡木木板', solid: true,  transparent: false, tiles: { top: T.PLANKS, side: T.PLANKS, bottom: T.PLANKS }, hard: 3, mat: 'wood' },
@@ -1072,6 +1111,10 @@ export const BLOCKS = [
     tiles: { top: T.SNOW, side: T.SNOW, bottom: T.SNOW }, hard: 0.15, mat: 'dirt' },
   { name: '黑曜石', solid: true, transparent: false,
     tiles: { top: T.OBSIDIAN, side: T.OBSIDIAN, bottom: T.OBSIDIAN }, hard: 12, mat: 'stone', minTier: 4 },
+  // 原版：沙砾受重力影响，徒手可挖；90% 掉自身、10% 掉燧石
+  { name: '沙砾', solid: true, transparent: false,
+    tiles: { top: T.GRAVEL, side: T.GRAVEL, bottom: T.GRAVEL }, hard: 0.6, mat: 'dirt', falling: true,
+    dropAlt: { id: ITEM.FLINT, chance: 0.1 } },
 ];
 
 // ---------- 光照属性表 ----------
@@ -1166,6 +1209,7 @@ export const ITEMS = {
   [ITEM.EGG]: { name: '鸡蛋', food: 2 },
   [ITEM.DUCK_EGG]: { name: '鸭蛋', food: 2 },
   [ITEM.GOOSE_EGG]: { name: '鹅蛋', food: 3 },
+  [ITEM.FLINT]: { name: '燧石' },
 };
 
 /** 工具耐久上限（按材质等级：木 / 石 / 铁 / 钻石） */
@@ -1611,6 +1655,17 @@ export function getItemIcon(id) {
       F(x + 2, 5, 2, 6, '#d8dbe2');
       F(x, 13, 7, 1, '#4f535b');
     }
+  } else if (id === ITEM.FLINT) {
+    // 燧石：带锋利边缘的深灰石片
+    F(7, 3, 3, 2, '#55585e');
+    F(5, 4, 5, 2, '#484b51');
+    F(4, 6, 6, 3, '#3c3f45');
+    F(3, 9, 6, 3, '#31343a');
+    F(4, 12, 4, 1, '#282b30');
+    F(8, 4, 1, 3, '#787c84');
+    F(5, 6, 2, 1, '#5f636b');
+    F(3, 9, 2, 1, '#4a4d54');
+    F(9, 8, 1, 2, '#22252a');
   } else if (id === ITEM.FEATHER) {
     // 羽毛：左下羽轴 + 右上洁白羽片
     F(2, 13, 2, 2, '#9c9688');

@@ -61,19 +61,22 @@ test('生命星球默认普通旺盛度，树木和植被随旺盛度增加', ()
   assert.ok(count(lush, groundPlants) > count(normal, groundPlants));
 });
 
-test('矿藏星球只生成岩石、深层方块和矿物，矿石比例显著高于生命星球', () => {
+test('矿藏星球只生成岩石、深层方块、沙砾和矿物，矿石比例显著高于生命星球', () => {
   const life = survey(new PlanetTerrain(seed, createPlanet('life')), 0, 0, 3).blocks;
-  const mineral = survey(new PlanetTerrain(seed, createPlanet('mineral')), 0, 0, 3).blocks;
+  const mineralSurvey = survey(new PlanetTerrain(seed, createPlanet('mineral')), 0, 0, 3);
+  const mineral = mineralSurvey.blocks;
   const allOres = [
     BLOCK.COAL_ORE, BLOCK.IRON_ORE, BLOCK.GOLD_ORE,
     BLOCK.DEEPSLATE_COAL_ORE, BLOCK.DEEPSLATE_IRON_ORE, BLOCK.DEEPSLATE_GOLD_ORE, BLOCK.DEEPSLATE_DIAMOND_ORE,
   ];
   const rockAndOre = [BLOCK.STONE, BLOCK.DEEPSLATE, BLOCK.LAVA, BLOCK.MAGMA_BLOCK, ...allOres];
-  const allowed = [BLOCK.AIR, BLOCK.BEDROCK, ...rockAndOre];
+  const allowed = [BLOCK.AIR, BLOCK.BEDROCK, BLOCK.GRAVEL, ...rockAndOre];
   const generated = [...mineral.keys()].filter((id) => mineral[id] > 0);
   assert.deepEqual(generated.filter((id) => !allowed.includes(id)), []);
   assert.ok(allOres.every((id) => mineral[id] > 0));
   assert.ok(mineral[BLOCK.DEEPSLATE] > 0 && mineral[BLOCK.LAVA] > 0 && mineral[BLOCK.MAGMA_BLOCK] > 0);
+  assert.ok(mineralSurvey.surfaces[BLOCK.GRAVEL] > mineralSurvey.dryColumns * 0.9,
+    '矿藏星球表面应基本由沙砾覆盖');
   const lifeOreRatio = count(life, allOres) / count(life, rockAndOre);
   const mineralOreRatio = count(mineral, allOres) / count(mineral, rockAndOre);
   assert.ok(mineralOreRatio > 1.5 * lifeOreRatio);
@@ -84,6 +87,7 @@ test('深层世界高度扩展，钻石仅在深层生成且黄金在深层概�
   let maxH = 0;
   let upperGold = 0, upperRock = 0, deepGold = 0, deepRock = 0;
   let upperDiamond = 0, deepDiamond = 0;
+  let undergroundGravel = 0;
   for (let cz = -4; cz <= 4; cz++) {
     for (let cx = -4; cx <= 4; cx++) {
       const chunk = generate(terrain, cx, cz);
@@ -98,6 +102,7 @@ test('深层世界高度扩展，钻石仅在深层生成且黄金在深层概�
             if (id === BLOCK.DEEPSLATE_DIAMOND_ORE) deepDiamond++;
             if (id === BLOCK.GOLD_ORE) upperGold++;
             if (id === BLOCK.DEEPSLATE_GOLD_ORE) deepGold++;
+            if (id === BLOCK.GRAVEL && y < h - 8) undergroundGravel++;
             if (id === BLOCK.STONE || id === BLOCK.COAL_ORE || id === BLOCK.IRON_ORE || id === BLOCK.GOLD_ORE) upperRock++;
             if (id === BLOCK.DEEPSLATE || id === BLOCK.DEEPSLATE_COAL_ORE || id === BLOCK.DEEPSLATE_IRON_ORE || id === BLOCK.DEEPSLATE_GOLD_ORE || id === BLOCK.DEEPSLATE_DIAMOND_ORE) deepRock++;
           }
@@ -109,6 +114,7 @@ test('深层世界高度扩展，钻石仅在深层生成且黄金在深层概�
   assert.equal(upperDiamond, 0, '钻石不应在浅层生成');
   assert.ok(deepDiamond > 0, '深层应生成深层钻石矿石');
   assert.ok(deepGold / deepRock > upperGold / upperRock, '黄金在深层应拥有更高的生成概率');
+  assert.ok(undergroundGravel > 0, '地下应生成沙砾团块');
 });
 
 test('海洋星球在出生地附近有海岛，远海大部分地表被水覆盖', () => {
@@ -122,6 +128,7 @@ test('海洋星球在出生地附近有海岛，远海大部分地表被水覆�
   assert.ok(remote.waterColumns > 4 * remote.dryColumns);
   assert.ok(remote.blocks[BLOCK.WATER] > remote.waterColumns);
   assert.ok(remote.blocks[BLOCK.STONE] > 0);
+  assert.ok(remote.blocks[BLOCK.GRAVEL] > 0, '海床应生成沙砾');
 });
 
 test('沙漠星球以沙为地表，只有少数种子能生成稀疏仙人掌', () => {
@@ -363,6 +370,7 @@ test('高山参照原版生成多格厚雪块、陡崖裸岩与雪线顶层雪',
   let summitSnowCaps = 0;
   let transitionSnowCaps = 0;
   let steepBareRock = 0;
+  let gravelPeaks = 0;
 
   for (let cz = pcz - 6; cz <= pcz + 6; cz++) {
     for (let cx = pcx - 6; cx <= pcx + 6; cx++) {
@@ -374,6 +382,7 @@ test('高山参照原版生成多格厚雪块、陡崖裸岩与雪线顶层雪',
           const h = terrain.heightAt(wx, wz);
           const snowLine = terrain.snowLineAt(wx, wz);
           const col = lz * CHUNK + lx;
+          if (h >= 70 && h < snowLine && terrain.surfaceAt(wx, wz, h).top === BLOCK.GRAVEL) gravelPeaks++;
           let snowCount = 0;
           for (let y = h; y > 0 && data[y * columnsPerChunk + col] === BLOCK.SNOW; y--) {
             snowCount++;
@@ -397,6 +406,7 @@ test('高山参照原版生成多格厚雪块、陡崖裸岩与雪线顶层雪',
   assert.ok(summitSnowCaps > 50, `积雪表面应铺设 1/8 格顶层雪 (summitSnowCaps=${summitSnowCaps})`);
   assert.ok(transitionSnowCaps > 10, `雪线过渡带应生成参差的顶层雪 (transitionSnowCaps=${transitionSnowCaps})`);
   assert.ok(steepBareRock > 0, '高山陡峭崖壁应裸露岩石而非悬空挂厚雪');
+  assert.ok(gravelPeaks > 0, '雪线以下的山顶和高坡应出露沙砾');
 });
 
 test('生命星球内陆河流具备充足河道宽度、水深与平滑河岸过渡', () => {
@@ -486,7 +496,7 @@ test('生命星球内陆河流具备充足河道宽度、水深与平滑河岸�
     assert.ok((shoreTops.get(id) ?? 0) > 0, `河岸应生成材质 ${id}`);
   }
   assert.ok((shoreTops.get(BLOCK.SAND) ?? 0) < totalShore * 0.45, '河岸不应全由沙子覆盖');
-  for (const id of [BLOCK.SAND, BLOCK.DIRT, BLOCK.STONE]) {
+  for (const id of [BLOCK.SAND, BLOCK.DIRT, BLOCK.STONE, BLOCK.GRAVEL]) {
     assert.ok((bedTops.get(id) ?? 0) > 0, `河床应生成材质 ${id}`);
   }
 

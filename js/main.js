@@ -649,6 +649,12 @@ player.onBreak = (x, y, z, id, harvest, meta = 0) => {
     return;
   }
   const def = BLOCKS[id];
+  // 原版沙砾：有概率用燧石替换自身掉落
+  const alt = def.dropAlt;
+  if (alt && Math.random() < alt.chance) {
+    drops.spawn(alt.id, x + 0.5, y + 0.3, z + 0.5, alt.count ?? 1);
+    return;
+  }
   const dropId = def.drop === undefined ? id : def.drop;
   if (dropId) drops.spawn(dropId, x + 0.5, y + 0.3, z + 0.5, rollDropCount(def));
   // 草方块有几率掉麦种
@@ -689,6 +695,32 @@ function washAwayLoot(x, y, z, id) {
 
 let water = new WaterSim(world, { onWash: washAwayLoot });
 
+// 原版方块更新：方块变化后检查周围（含自身）失去支撑的沙子 / 沙砾。
+// 用队列迭代而不是递归，避免大片悬空沙砾整体塌落时调用栈过深。
+const FALLING_CHECKS = [[0, 0, 0], [1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+const fallingQueue = [];
+let fallingUpdating = false;
+
+function updateFallingBlocks(x, y, z) {
+  fallingQueue.push(x, y, z);
+  if (fallingUpdating) return;
+  fallingUpdating = true;
+  while (fallingQueue.length) {
+    const cz = fallingQueue.pop();
+    const cy = fallingQueue.pop();
+    const cx = fallingQueue.pop();
+    for (const [dx, dy, dz] of FALLING_CHECKS) {
+      const nx = cx + dx, ny = cy + dy, nz = cz + dz;
+      const nid = world.getBlock(nx, ny, nz);
+      if (!BLOCKS[nid]?.falling) continue;
+      if (BLOCKS[world.getBlock(nx, ny - 1, nz)]?.solid) continue;
+      world.setBlock(nx, ny, nz, BLOCK.AIR); // 触发自身的邻位更新，继续连锁
+      drops.spawnFalling(nid, nx, ny, nz);
+    }
+  }
+  fallingUpdating = false;
+}
+
 function onSurfaceBlockChange(x, y, z, id, old) {
   // 水流等级/扩散（含冲走植物、瀑布、无限水源）
   water.onBlockChange(x, y, z, id, old);
@@ -710,18 +742,9 @@ function onSurfaceBlockChange(x, y, z, id, old) {
       world.setBlock(x, y + 1, z, BLOCK.AIR);
       drops.spawn(BLOCK.SNOW_LAYER, x + 0.5, y + 1.15, z + 0.5, snowCount);
     }
-    // 上方沙子坠落（递归连锁整列）
-    if (world.getBlock(x, y + 1, z) === BLOCK.SAND) {
-      world.setBlock(x, y + 1, z, BLOCK.AIR);
-      drops.spawnFalling(BLOCK.SAND, x, y + 1, z);
-    }
-  } else if (id === BLOCK.SAND) {
-    // 放置的沙子悬空 → 立即下落
-    if (!BLOCKS[world.getBlock(x, y - 1, z)].solid) {
-      world.setBlock(x, y, z, BLOCK.AIR);
-      drops.spawnFalling(BLOCK.SAND, x, y, z);
-    }
   }
+  // 附近失去支撑的沙子 / 沙砾一起塌落（原版方块更新行为）
+  updateFallingBlocks(x, y, z);
   // 作物/树苗的生长由随机刻驱动，不再按放置时间排队
 }
 world.onSetBlock = onSurfaceBlockChange;
@@ -1744,7 +1767,7 @@ const MAP_COLORS = [];
   C(BLOCK.FLOWER_YELLOW, 232, 200, 70); C(BLOCK.FLOWER_RED, 206, 70, 70);
   C(BLOCK.TORCH, 250, 172, 66); C(BLOCK.STONE_BRICKS, 138, 138, 138);
   C(BLOCK.DEEPSLATE, 78, 80, 86); C(BLOCK.LAVA, 238, 102, 28); C(BLOCK.MAGMA_BLOCK, 148, 62, 30);
-  C(BLOCK.OBSIDIAN, 26, 20, 38);
+  C(BLOCK.OBSIDIAN, 26, 20, 38); C(BLOCK.GRAVEL, 127, 122, 114);
 }
 
 let mapTimer = 0, mapLastX = 1e9, mapLastZ = 1e9;

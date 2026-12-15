@@ -17,7 +17,8 @@ export class ArrivalTerrain {
   }
 
   step(x, z, active = false) {
-    const deadline = performance.now() + 4;
+    // 从太空/大气层落地期间可以多用一点帧预算，尽快完成核心区网格。
+    const deadline = performance.now() + 8;
     if (this.restore) {
       do {
         if (this.restore.next().done) this.restore = null;

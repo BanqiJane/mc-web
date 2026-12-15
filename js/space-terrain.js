@@ -10,6 +10,7 @@ const BEACH = [[199, 178, 129], [232, 223, 182]];
 const SOIL = [[106, 80, 54], [154, 118, 82]];
 const DUNES = [[154, 96, 52], [238, 204, 138]];
 const ROCK = [[72, 80, 94], [166, 158, 143]];
+const GRAVEL = [[86, 82, 78], [160, 153, 143]];
 const ICE = [[106, 169, 209], [174, 218, 240]];
 const SNOW = [[203, 223, 238], [245, 249, 255]];
 
@@ -40,6 +41,9 @@ export function sampleVisibleTerrain(terrain, x, z, sample = {}) {
     } else if (surface.top === BLOCK.DIRT) {
       palette = SOIL;
       blend = (elevation - seaLevel) / 10;
+    } else if (surface.top === BLOCK.GRAVEL) {
+      palette = GRAVEL;
+      blend = (elevation - seaLevel) / 20;
     } else if (surface.top === BLOCK.ICE) {
       palette = ICE;
     } else if (surface.top === BLOCK.SNOW) {

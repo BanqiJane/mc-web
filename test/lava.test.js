@@ -64,6 +64,9 @@ function advanceSim(sim, steps, stepMs = 500, startMs = 0) {
 test('新增黑曜石与岩浆铁桶 ID 唯一且不与既有方块物品冲突', () => {
   assert.equal(BLOCK.OBSIDIAN, 56);
   assert.equal(ITEM.IRON_BUCKET_LAVA, 162);
+  // 沙砾与燧石追加在末尾，旧存档中的 ID 不会改变
+  assert.equal(BLOCK.GRAVEL, 57);
+  assert.equal(ITEM.FLINT, 163);
   const blockIds = Object.values(BLOCK);
   const itemIds = Object.values(ITEM);
   assert.equal(new Set(blockIds).size, blockIds.length);

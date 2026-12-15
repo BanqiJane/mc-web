@@ -55,13 +55,16 @@ const SHALLOWS = { ...COAST, label: '浅海' };
 const MUD_BANK = { label: '泥岸', top: BLOCK.DIRT, soil: BLOCK.DIRT, depth: 3 };
 const ROCK_SHORE = { label: '乱石岸', top: BLOCK.STONE, soil: BLOCK.STONE, depth: 2 };
 const MUD_BED = { label: '泥质河床', top: BLOCK.DIRT, soil: BLOCK.DIRT, depth: 3 };
-const ROCK_BED = { label: '砾石河床', top: BLOCK.STONE, soil: BLOCK.STONE, depth: 2 };
+const ROCK_BED = { label: '岩石河床', top: BLOCK.STONE, soil: BLOCK.STONE, depth: 2 };
+const GRAVEL_BED = { label: '砾石河床', top: BLOCK.GRAVEL, soil: BLOCK.STONE, depth: 3 };
 const DUNES = { ...COAST, label: '沙丘', depth: 5 };
 const DUNE_VALLEY = { ...DUNES, label: '沙丘谷地' };
 const RIDGE = { label: '岩岭', top: BLOCK.STONE, soil: BLOCK.STONE, depth: 1 };
+const GRAVEL_PEAK = { label: '砾石山顶', top: BLOCK.GRAVEL, soil: BLOCK.STONE, depth: 2 };
 const ISLAND = { ...RIDGE, label: '岩石岛' };
 const OCEAN_FLOOR = { ...RIDGE, label: '深海海盆' };
-const ROCK_PLAIN = { ...RIDGE, label: '裸岩地', depth: 0 };
+const GRAVEL_FLOOR = { label: '砾石海床', top: BLOCK.GRAVEL, soil: BLOCK.STONE, depth: 2 };
+const ROCK_PLAIN = { ...RIDGE, label: '砾石荒原', top: BLOCK.GRAVEL, soil: BLOCK.GRAVEL, depth: 3 };
 const ROCK_PLATEAU = { ...ROCK_PLAIN, label: '断崖台地' };
 const FROZEN_SEA = { label: '冰封海洋', top: BLOCK.ICE, soil: BLOCK.ICE, depth: 2 };
 const FROZEN_RIVER = { ...FROZEN_SEA, label: '冰封河道', depth: 1 };
@@ -115,6 +118,16 @@ function shorePatchAt(x, z, seed) {
 
 function shoreRockAt(x, z, seed) {
   return fbm2D(x * 0.056 - 27, z * 0.056 + 91, seed ^ 0xa31f, 2);
+}
+
+/** 海床沙砾斑块：深海更常见，浅海只覆盖一部分，保留原版沙质浅滩 */
+function seabedGravelAt(x, z, seed) {
+  return fbm2D(x * 0.045 - 37, z * 0.045 + 83, seed ^ 0x3c7f, 2);
+}
+
+/** 高山砾石斑块：只在雪线以下的峰顶和高坡出露 */
+function mountainGravelAt(x, z, seed) {
+  return fbm2D(x * 0.037 + 71, z * 0.037 - 43, seed ^ 0x6a1d, 3);
 }
 
 export class PlanetTerrain {
@@ -347,7 +360,7 @@ export class PlanetTerrain {
       return { snowBlocks, snowCap: slope <= 1 && drift > 0.48, bareRock: false };
     }
 
-    if (this.planet.type === 'life' && (surface === RIDGE || surface === GRASSLAND || surface === WOODLAND)) {
+    if (this.planet.type === 'life' && (surface === RIDGE || surface === GRAVEL_PEAK || surface === GRASSLAND || surface === WOODLAND)) {
       const snowLine = this.snowLineAt(wx, wz);
       if (height >= snowLine - 6 && height < snowLine) {
         const slope = this.slopeAt(wx, wz, height);
@@ -362,6 +375,7 @@ export class PlanetTerrain {
   }
 
   surfaceAt(x, z, height) {
+    if (this.outsideChart(x, z)) ({ x, z } = surfaceBlock(x, z, this.surfaceSize));
     const { type, seaLevel } = this.planet;
     if (type === 'mineral') return height >= 68 ? ROCK_PLATEAU : ROCK_PLAIN;
     if (type === 'desert') return height >= 48 ? DUNES : DUNE_VALLEY;
@@ -371,19 +385,23 @@ export class PlanetTerrain {
       if (height >= 62) return GLACIER;
       // 用噪声的等值线在沿海低地找到蜿蜒的河道。
       if (height <= FROZEN_SEA_HEIGHT + 7) {
-        if (this.outsideChart(x, z)) ({ x, z } = surfaceBlock(x, z, this.surfaceSize));
         if (Math.abs(this.sampleAcrossLongitude(x, z, frozenRiverOffsetAt)) < 0.044) return FROZEN_RIVER;
       }
       return SNOW_FIELD;
     }
     if (type === 'ocean') {
-      if (height <= seaLevel - 16) return OCEAN_FLOOR;
-      if (height < seaLevel) return SHALLOWS;
+      const gravel = this.sampleAcrossLongitude(x, z, seabedGravelAt);
+      if (height <= seaLevel - 16) return gravel >= 0.6 ? GRAVEL_FLOOR : OCEAN_FLOOR;
+      if (height < seaLevel) return gravel >= 0.66 ? GRAVEL_FLOOR : SHALLOWS;
       return height <= seaLevel + 3 ? COAST : ISLAND;
     }
     if (height >= this.snowLineAt(x, z)) return SNOW_RIDGE;
-    if (height >= 70) return RIDGE;
-    if (this.outsideChart(x, z)) ({ x, z } = surfaceBlock(x, z, this.surfaceSize));
+    if (height >= 70) {
+      // 极点附近收拢为统一雪盖/岩面，避免贴图最外圈颜色随经度跳变
+      if (height >= 74 && this.polarWeight(z) >= 1
+        && this.sampleAcrossLongitude(x, z, mountainGravelAt) >= 0.64) return GRAVEL_PEAK;
+      return RIDGE;
+    }
     if (height <= seaLevel + 3) {
       const continent = this.sampleAcrossLongitude(x, z, continentAt);
       const patch = this.sampleAcrossLongitude(x, z, shorePatchAt);
@@ -392,10 +410,12 @@ export class PlanetTerrain {
       if (height < seaLevel) {
         if (inlandWater) {
           if (patch >= 0.63 || (patch >= 0.56 && rock > 0.64)) return ROCK_BED;
-          if (patch < 0.45) return MUD_BED;
+          if (patch >= 0.48) return GRAVEL_BED;
+          if (patch < 0.42) return MUD_BED;
           return SHALLOWS;
         }
         if (patch >= 0.74) return ROCK_BED;
+        if (patch >= 0.52) return GRAVEL_FLOOR;
         if (patch < 0.22) return MUD_BED;
         return SHALLOWS;
       }
@@ -452,6 +472,13 @@ export class PlanetTerrain {
     // 在 y = 26..30 之间锯齿过渡，还原原版深板岩过渡带
     const t = (DEEPSLATE_TOP + 2 - y) / 5;
     return hash3(x, y, z, this.seed ^ 0x51a7) < t;
+  }
+
+  /** 地下沙砾团块：用低频三维噪声形成原版风格的碎石包 */
+  gravelAt(x, y, z) {
+    if (y <= 2) return false;
+    const n = valueNoise3D(x * 0.08 + 13, y * 0.12 - 7, z * 0.08 + 29, this.seed ^ 0x5f2b);
+    return n > 0.76;
   }
 
   oreAt(x, y, z, mineral, deepslate = false) {
@@ -534,7 +561,8 @@ export class PlanetTerrain {
             }
           }
           const baseRock = deepslate ? BLOCK.DEEPSLATE : BLOCK.STONE;
-          data[column + y * LAYER] = this.oreAt(wx, y, wz, mineral, deepslate) || baseRock;
+          data[column + y * LAYER] = this.oreAt(wx, y, wz, mineral, deepslate)
+            || (this.gravelAt(wx, y, wz) ? BLOCK.GRAVEL : baseRock);
         }
         for (let y = stoneTop + 1; y <= coverBase; y++) data[column + y * LAYER] = BLOCK.WATER;
         if (surface === SNOW_FIELD) {

@@ -56,6 +56,8 @@ const LIB_ALIASES = {
   [ITEM.IRON_BUCKET_WATER]: '铁桶 水桶 装水 水 桶',
   [ITEM.IRON_BUCKET_LAVA]: '铁桶 岩浆桶 熔岩桶 装岩浆 岩浆 燃料 桶',
   [BLOCK.OBSIDIAN]: '黑曜石 曜石 火山玻璃 水浇岩浆',
+  [BLOCK.GRAVEL]: '沙砾 砾石 碎石 石子 燧石',
+  [ITEM.FLINT]: '燧石 火石 打火石',
   [ITEM.IRON_NUGGET]: '铁粒 铁碎片 铁屑',
   [ITEM.IRON_HELMET]: '铁头盔 头盔 盔甲 防具',
   [ITEM.IRON_CHESTPLATE]: '铁胸甲 胸甲 盔甲 防具',
@@ -1372,6 +1374,7 @@ export class InventoryUI {
       lines.push('方块');
       if (s.id === BLOCK.FARMLAND) lines.push('用锄头开垦草方块/泥土得到');
       if (s.id === BLOCK.SNOW_LAYER) lines.push('每层 1/8 格厚，右键叠放至 8 层合并为整格雪块');
+      if (s.id === BLOCK.GRAVEL) lines.push('受重力影响；破坏时有 10% 概率掉落燧石');
     }
     if (item && item.armor) {
       const armorNames = { helmet: '头盔', chest: '胸甲', legs: '护腿', boots: '靴子' };
@@ -1403,6 +1406,7 @@ export class InventoryUI {
     if (s.id === BLOCK.SAPLING) lines.push('种在草方块/泥土上，随机刻推进生长（约 2–3 分钟，骨粉可催熟）');
     if (s.id === ITEM.BONE) lines.push('合成骨粉：1 骨头 → 3 骨粉');
     if (s.id === ITEM.BONE_MEAL) lines.push('右键树苗/作物催熟，右键草地长出花草');
+    if (s.id === ITEM.FLINT) lines.push('挖掘沙砾有 10% 概率获得');
     if (s.id === ITEM.FEATHER) lines.push('鸡、鸭、鹅掉落');
     if (s.id === ITEM.EGG || s.id === ITEM.DUCK_EGG || s.id === ITEM.GOOSE_EGG) {
       lines.push('禽类有很低概率产下');

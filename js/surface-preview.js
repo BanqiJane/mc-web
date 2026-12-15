@@ -183,7 +183,7 @@ function readTerrainAtlasColors() {
   const { width, height } = atlasCanvas;
   const pixels = atlasCanvas.getContext('2d').getImageData(0, 0, width, height).data;
   const colors = [];
-  for (const id of [BLOCK.GRASS, BLOCK.SAND, BLOCK.STONE, BLOCK.WATER, BLOCK.LEAVES, BLOCK.SNOW, BLOCK.ICE]) {
+  for (const id of [BLOCK.GRASS, BLOCK.DIRT, BLOCK.SAND, BLOCK.STONE, BLOCK.GRAVEL, BLOCK.WATER, BLOCK.LEAVES, BLOCK.SNOW, BLOCK.ICE]) {
     const tile = BLOCKS[id].tiles.top;
     const ox = tile % COLS * TILE, oy = Math.floor(tile / COLS) * TILE;
     let r = 0, g = 0, b = 0, weight = 0;
@@ -368,7 +368,7 @@ export class SurfacePreview {
         colors[offset] = THREE.MathUtils.lerp(LINEAR[sample.r], atlas[BLOCK.LEAVES][0], canopy);
         colors[offset + 1] = THREE.MathUtils.lerp(LINEAR[sample.g], atlas[BLOCK.LEAVES][1], canopy);
         colors[offset + 2] = THREE.MathUtils.lerp(LINEAR[sample.b], atlas[BLOCK.LEAVES][2], canopy);
-        groundColors.set(atlas[sample.top], offset);
+        groundColors.set(atlas[sample.top] ?? atlas[BLOCK.STONE], offset);
         offset += 3;
       }
       yield;

@@ -68,7 +68,7 @@ export class Drops {
     this.scene = scene;
     this.world = world;
     this.items = [];    // 掉落物
-    this.falling = [];   // 下落中的方块（沙）
+    this.falling = [];   // 下落中的方块（沙子 / 沙砾）
   }
 
   get count() { return this.items.length; }
@@ -108,7 +108,7 @@ export class Drops {
     this.items.length = this.falling.length = 0;
   }
 
-  /** 生成一个下落方块实体（沙子），落地后恢复为方块 */
+  /** 生成一个下落方块实体（沙子 / 沙砾），落地后恢复为方块 */
   spawnFalling(id, x, y, z) {
     const def = BLOCKS[id];
     if (!def || !def.tiles) return;

@@ -121,6 +121,7 @@ class Chunk {
     this.skyLight = new Uint8Array(CHUNK * CHUNK * HEIGHT);   // 天空光 0..15
     this.blockLight = new Uint8Array(CHUNK * CHUNK * HEIGHT); // 方块光 0..15
     this.lightReady = false;
+    this.maxY = -1;     // 最高的非空气方块，网格只需扫到这一层
     this.meshRevision = 0; // 跨帧网格任务用来检测数据或光照变化
     this.mesh = null;   // 不透明网格
     this.meshT = null;  // 半透明网格（水/玻璃）
@@ -330,6 +331,16 @@ export class World {
 
     // 统计各 section 的可随机刻方块，供随机刻跳过空 section
     c.recountRandomTicks();
+
+    // 记录最高非空气层。上层大段空气无需参与网格循环。
+    let maxY = -1;
+    for (let y = HEIGHT - 1; y >= 0 && maxY < 0; y--) {
+      const base = y * CHUNK * CHUNK;
+      for (let i = 0; i < CHUNK * CHUNK; i++) {
+        if (data[base + i]) { maxY = y; break; }
+      }
+    }
+    c.maxY = maxY;
   }
 
   getBlock(wx, wy, wz) {
@@ -789,6 +800,7 @@ export class World {
     const i = (wy * CHUNK + (wz & 15)) * CHUNK + (wx & 15);
     const old = c.data[i];
     c.data[i] = id;
+    if (id && wy > c.maxY) c.maxY = wy;
     // 方块状态：显式传入则写入，否则清除旧状态（避免残留门/箱子朝向）
     const mk = wx + ',' + wy + ',' + wz;
     if (meta !== undefined) this.meta.set(mk, meta & 15);
@@ -845,15 +857,44 @@ export class World {
     const data = c.data;
     const smooth = this.smoothLighting;
 
-    for (let y = 0; y < HEIGHT; y++) {
+    // 网格的邻块读取都落在 3×3 数据环内：缓存区块引用后直接读数组，
+    // 避免每个面都走 ensureChunk 和世界坐标字符串键。
+    const halo = new Array(9);
+    for (let dz = -1; dz <= 1; dz++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        halo[(dz + 1) * 3 + dx + 1] = this.chunks.get(this.key(c.cx + dx, c.cz + dz)) ?? null;
+      }
+    }
+    const meshChunk = (wx, wz) => {
+      const ox = (wx - bx) >> 4, oz = (wz - bz) >> 4;
+      if (ox < -1 || ox > 1 || oz < -1 || oz > 1) return undefined;
+      return halo[(oz + 1) * 3 + ox + 1];
+    };
+    const meshBlock = (wx, wy, wz) => {
+      if (wy < 0) return BLOCK.BEDROCK;
+      if (wy >= HEIGHT) return BLOCK.AIR;
+      const mc = meshChunk(wx, wz);
+      if (!mc) return this.getBlock(wx, wy, wz);
+      return mc.data[this.blockIndex(wx, wy, wz)];
+    };
+    const meshOccluder = (wx, wy, wz) => !BLOCKS[meshBlock(wx, wy, wz)].transparent;
+    const meshLight = (wx, wy, wz) => {
+      if (wy < 0) return 0;
+      if (wy >= HEIGHT) return 15 << 8;
+      const mc = meshChunk(wx, wz);
+      if (!mc || !mc.lightReady) return this.contains(wx, wz) ? 0 : 15 << 8;
+      const i = this.blockIndex(wx, wy, wz);
+      return (mc.skyLight[i] << 8) | mc.blockLight[i];
+    };
+
+    const maxY = Math.min(HEIGHT - 1, c.maxY);
+    for (let y = 0; y <= maxY; y++) {
       for (let z = 0; z < CHUNK; z++) {
         for (let x = 0; x < CHUNK; x++) {
           const id = data[(y * CHUNK + z) * CHUNK + x];
           if (!id) continue;
           const def = BLOCKS[id];
           const wx = bx + x, wz = bz + z;
-          const meta = this.getMeta(wx, y, wz);
-          const chestPair = def.shape === 'chest' ? getChestPair(this, wx, y, wz) : null;
 
           // 交叉面渲染（作物 / 花草 / 火把）
           if (def.cross) {
@@ -880,6 +921,8 @@ export class World {
 
           // 非整方块（台阶/楼梯/栅栏/门/箱子/告示牌…）
           if (def.shape) {
+            const meta = this.getMeta(wx, y, wz);
+            const chestPair = def.shape === 'chest' ? getChestPair(this, wx, y, wz) : null;
             const boxes = getShapeBoxes(id, meta, this, wx, y, wz);
             if (!boxes) continue;
             const ci = (y * CHUNK + z) * CHUNK + x;
@@ -900,7 +943,7 @@ export class World {
                   (f.dir[2] === -1 && box.z0 <= 1e-6) ||
                   (f.dir[2] === 1 && box.z1 >= 1 - 1e-6);
                 if (onBoundary) {
-                  const nb = this.getBlock(wx + f.dir[0], y + f.dir[1], wz + f.dir[2]);
+                  const nb = meshBlock(wx + f.dir[0], y + f.dir[1], wz + f.dir[2]);
                   const nd = BLOCKS[nb];
                   if (nb !== BLOCK.AIR && nd && !nd.transparent) continue;
                   // 相邻顶层雪之间剔除被更高/等高雪层完全遮住的水平侧面
@@ -954,14 +997,14 @@ export class World {
           }
 
           let wcorners = null;
+          const isLava = id === BLOCK.LAVA;
+          const useTrans = def.transparent && !isLava;
           for (const f of FACES) {
-            const nb = this.getBlock(wx + f.dir[0], y + f.dir[1], wz + f.dir[2]);
+            const nb = meshBlock(wx + f.dir[0], y + f.dir[1], wz + f.dir[2]);
             if (nb !== BLOCK.AIR) {
               const nd = BLOCKS[nb];
               if (!nd.transparent || nb === id) continue; // 被不透明邻居挡住 / 同类透明方块内部
             }
-            const isLava = id === BLOCK.LAVA;
-            const useTrans = def.transparent && !isLava;
             const tile = TILE_UV[def.tiles[f.key]];
             const pos = useTrans ? tPos : oPos;
             const uv = useTrans ? tUV : oUV;
@@ -971,7 +1014,7 @@ export class World {
             const ind = useTrans ? tInd : oInd;
 
             // 面外侧格子的光照（天空光 / 方块光）
-            const front = this._lightPair(wx + f.dir[0], y + f.dir[1], wz + f.dir[2]);
+            const front = meshLight(wx + f.dir[0], y + f.dir[1], wz + f.dir[2]);
             const frontSky = front >> 8, frontBlk = front & 255;
 
             const ao = [3, 3, 3, 3];
@@ -981,21 +1024,21 @@ export class World {
               // 平滑光照：每个顶点由相邻 3 个遮挡方块决定 AO；光照取 4 格平均
               for (let ci = 0; ci < 4; ci++) {
                 const a = f.ao[ci];
-                const s1 = this.isOccluder(wx + a.s1[0], y + a.s1[1], wz + a.s1[2]);
-                const s2 = this.isOccluder(wx + a.s2[0], y + a.s2[1], wz + a.s2[2]);
-                const co = this.isOccluder(wx + a.co[0], y + a.co[1], wz + a.co[2]);
+                const s1 = meshOccluder(wx + a.s1[0], y + a.s1[1], wz + a.s1[2]);
+                const s2 = meshOccluder(wx + a.s2[0], y + a.s2[1], wz + a.s2[2]);
+                const co = meshOccluder(wx + a.co[0], y + a.co[1], wz + a.co[2]);
                 ao[ci] = (s1 && s2) ? 0 : 3 - (s1 + s2 + co);
                 let skySum = frontSky, blkSum = frontBlk;
                 if (!s1) {
-                  const lp = this._lightPair(wx + a.s1[0], y + a.s1[1], wz + a.s1[2]);
+                  const lp = meshLight(wx + a.s1[0], y + a.s1[1], wz + a.s1[2]);
                   skySum += lp >> 8; blkSum += lp & 255;
                 }
                 if (!s2) {
-                  const lp = this._lightPair(wx + a.s2[0], y + a.s2[1], wz + a.s2[2]);
+                  const lp = meshLight(wx + a.s2[0], y + a.s2[1], wz + a.s2[2]);
                   skySum += lp >> 8; blkSum += lp & 255;
                 }
                 if (!co) {
-                  const lp = this._lightPair(wx + a.co[0], y + a.co[1], wz + a.co[2]);
+                  const lp = meshLight(wx + a.co[0], y + a.co[1], wz + a.co[2]);
                   skySum += lp >> 8; blkSum += lp & 255;
                 }
                 lSky[ci] = skySum / 60;

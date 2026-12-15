@@ -8,6 +8,7 @@ const TOP_COLORS = {
   [BLOCK.GRASS]: [0.36, 0.62, 0.24],
   [BLOCK.DIRT]: [0.50, 0.36, 0.24],
   [BLOCK.SAND]: [0.85, 0.78, 0.54],
+  [BLOCK.GRAVEL]: [0.49, 0.47, 0.44],
   [BLOCK.STONE]: [0.50, 0.52, 0.55],
   [BLOCK.SNOW]: [0.92, 0.95, 0.98],
   [BLOCK.SNOW_LAYER]: [0.92, 0.95, 0.98],
