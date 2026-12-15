@@ -168,6 +168,27 @@ const FROZEN_SEA_HEIGHT = 46;
 export const DEEPSLATE_TOP = 28;
 const LAVA_LEVEL = 9;
 const POLAR_HEIGHT = { life: 48, mineral: 68, ocean: 36, desert: 52, ice: 78, scorched: 58 };
+// 沙漠、冰封和海洋星球同样拥有地下矿道与成脉矿藏。
+const MINE_TYPES = new Set(['desert', 'ice', 'ocean']);
+const ORE_VEINS = Object.freeze([
+  Object.freeze({ regular: BLOCK.COAL_ORE, deepslate: BLOCK.DEEPSLATE_COAL_ORE, count: 15, maxY: 72, minSize: 5, maxSize: 9 }),
+  Object.freeze({ regular: BLOCK.IRON_ORE, deepslate: BLOCK.DEEPSLATE_IRON_ORE, count: 11, maxY: 60, minSize: 4, maxSize: 8 }),
+  Object.freeze({ regular: BLOCK.GOLD_ORE, deepslate: BLOCK.DEEPSLATE_GOLD_ORE, count: 4, maxY: 46, minSize: 3, maxSize: 6 }),
+  Object.freeze({ regular: BLOCK.DIAMOND_ORE, deepslate: BLOCK.DEEPSLATE_DIAMOND_ORE, count: 1, chance: 0.8, maxY: 22, minSize: 3, maxSize: 5 }),
+]);
+const MINE_TUNNEL_BAND = 0.032;
+
+/** 小型确定性伪随机发生器：让每条矿脉的走向只取决于种子与锚点。 */
+function veinRandom(seed) {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
 
 function smooth01(value) {
   const t = Math.max(0, Math.min(value, 1));
@@ -1217,16 +1238,99 @@ export class PlanetTerrain {
     return BLOCK.COAL_ORE;
   }
 
+  /** 地下矿道：两组细带噪声相交，形成蜿蜒连通的管状通道。 */
+  mineTunnelAt(wx, y, wz, blend, wrapWx) {
+    const s = this.seed;
+    const ay = y * 0.075;
+    const x = wx * 0.045;
+    const z = wz * 0.045;
+    let a = valueNoise3D(x + 11, ay - 7, z + 23, s ^ 0x2c4a);
+    let b = valueNoise3D(x - 31, ay + 17, z - 13, s ^ 0x9f13);
+    if (blend) {
+      const wrapX = wrapWx * 0.045;
+      a = mix(a, valueNoise3D(wrapX + 11, ay - 7, z + 23, s ^ 0x2c4a), blend);
+      b = mix(b, valueNoise3D(wrapX - 31, ay + 17, z - 13, s ^ 0x9f13), blend);
+    }
+    return Math.abs(a - 0.5) < MINE_TUNNEL_BAND && Math.abs(b - 0.5) < MINE_TUNNEL_BAND;
+  }
+
+  /** 在沙漠、冰封和海洋星球地下生成成脉延伸的自然矿藏。 */
+  placeOreVeins(data, bx, bz) {
+    const chunks = this.surfaceSize === null ? 0 : Math.max(1, Math.round(this.surfaceSize / CHUNK));
+    let tcx = Math.round(bx / CHUNK), tcz = Math.round(bz / CHUNK);
+    if (chunks) {
+      const half = chunks / 2;
+      tcx = ((tcx + half) % chunks + chunks) % chunks - half;
+      tcz = ((tcz + half) % chunks + chunks) % chunks - half;
+    }
+    const tx = tcx * CHUNK, tz = tcz * CHUNK;
+    const place = (wx, y, wz, regular, deepslate) => {
+      const lx = wx - tx, lz = wz - tz;
+      if (lx < 0 || lx >= CHUNK || lz < 0 || lz >= CHUNK || y < 2 || y >= HEIGHT) return;
+      const i = lz * CHUNK + lx + y * LAYER;
+      const cur = data[i];
+      if (cur === BLOCK.DEEPSLATE) data[i] = deepslate;
+      else if (cur === BLOCK.STONE && regular !== BLOCK.DIAMOND_ORE) data[i] = regular;
+    };
+    for (let oz = -1; oz <= 1; oz++) {
+      for (let ox = -1; ox <= 1; ox++) {
+        const scx = tcx + ox, scz = tcz + oz;
+        const rng = veinRandom((hash2(scx, scz, this.seed ^ 0x4d17) * 4294967296) >>> 0);
+        const sbx = scx * CHUNK, sbz = scz * CHUNK;
+        const ground = this.heightAt(sbx + CHUNK / 2, sbz + CHUNK / 2);
+        for (const kind of ORE_VEINS) {
+          const count = kind.chance ? (rng() < kind.chance ? 1 : 0) : kind.count;
+          for (let n = 0; n < count; n++) {
+            const topY = Math.min(kind.maxY, Math.max(6, ground - 6));
+            let x = sbx + rng() * CHUNK;
+            let z = sbz + rng() * CHUNK;
+            let y = 5 + rng() * Math.max(1, topY - 5);
+            let dx = rng() * 2 - 1, dy = (rng() * 2 - 1) * 0.6, dz = rng() * 2 - 1;
+            const len = Math.hypot(dx, dy, dz) || 1;
+            dx /= len; dy /= len; dz /= len;
+            const steps = kind.minSize + Math.floor(rng() * (kind.maxSize - kind.minSize + 1));
+            let px = Math.floor(x), py = Math.floor(y), pz = Math.floor(z);
+            for (let step = 0; step < steps; step++) {
+              place(px, py, pz, kind.regular, kind.deepslate);
+              if (rng() < 0.55) {
+                const axis = Math.floor(rng() * 3);
+                const sign = rng() < 0.5 ? -1 : 1;
+                place(px + (axis === 0 ? sign : 0), py + (axis === 1 ? sign : 0),
+                  pz + (axis === 2 ? sign : 0), kind.regular, kind.deepslate);
+              }
+              dx += (rng() - 0.5) * 0.5;
+              dy += (rng() - 0.5) * 0.32;
+              dz += (rng() - 0.5) * 0.5;
+              const inv = 1 / (Math.hypot(dx, dy, dz) || 1);
+              dx *= inv; dy *= inv; dz *= inv;
+              x += dx; y += dy; z += dz;
+              if (y < 3) { y = 3; dy = Math.abs(dy); }
+              if (y > topY) { y = topY; dy = -Math.abs(dy); }
+              const nx = Math.floor(x), ny = Math.floor(y), nz = Math.floor(z);
+              // 补齐斜向跨格时的中间方块，保证矿脉在六邻域上连续。
+              let cx = px, cy = py, cz = pz;
+              if (nx !== cx) { place(nx, cy, cz, kind.regular, kind.deepslate); cx = nx; }
+              if (nz !== cz) { place(cx, cy, nz, kind.regular, kind.deepslate); cz = nz; }
+              if (ny !== cy) { place(cx, ny, cz, kind.regular, kind.deepslate); cy = ny; }
+              px = cx; py = cy; pz = cz;
+            }
+          }
+        }
+      }
+    }
+  }
+
   generateChunk(cx, cz, data) {
     const { type, seaLevel, richness } = this.planet;
     const life = type === 'life';
     const mineral = type === 'mineral';
     const scorched = type === 'scorched';
     const frozen = type === 'ice';
+    const mine = MINE_TYPES.has(type);
     const bx = cx * CHUNK;
     const bz = cz * CHUNK;
     const plantChance = life ? RICHNESS[richness].plants : 0;
-    const caveThreshold = mineral || scorched ? 0.72 : 0.77;
+    const caveThreshold = mineral || scorched ? 0.72 : mine ? 0.79 : 0.77;
     const caveSeed = this.seed ^ 0x8034;
     const offChart = this.outsideChart(bx, bz);
     data.fill(BLOCK.AIR);
@@ -1261,11 +1365,14 @@ export class PlanetTerrain {
         const coverBase = Math.max(0, height - coverDepth);
         const stoneTop = Math.max(0, coverBase - waterDepth);
         const caveMargin = Math.max(4, coverDepth + 2);
-        const caveTop = mineral || scorched || (life && height >= seaLevel + 6) ? height - caveMargin : 0;
+        const caveTop = mineral || scorched || (life && height >= seaLevel + 6)
+          ? height - caveMargin
+          : mine ? Math.max(0, stoneTop - 4) : 0;
         const caveX = wx * 0.057;
         const caveZ = wz * 0.057;
         const caveSeam = this.longitudeBlend(wx);
-        const wrapCaveX = (wx - this.surfaceSize) * 0.057;
+        const wrapWx = wx - this.surfaceSize;
+        const wrapCaveX = wrapWx * 0.057;
         data[column] = BLOCK.BEDROCK;
 
         for (let y = 1; y <= stoneTop; y++) {
@@ -1274,7 +1381,8 @@ export class PlanetTerrain {
             const density = valueNoise3D(caveX, y * 0.085, caveZ, caveSeed);
             const joined = caveSeam ? mix(density, valueNoise3D(wrapCaveX, y * 0.085, caveZ, caveSeed), caveSeam) : density;
             const threshold = deepslate ? caveThreshold - 0.03 : caveThreshold;
-            if (joined > threshold) {
+            const tunneled = mine && y >= 4 && this.mineTunnelAt(wx, y, wz, caveSeam, wrapWx);
+            if (joined > threshold || tunneled) {
               if (y <= LAVA_LEVEL) data[column + y * LAYER] = BLOCK.LAVA;
               continue;
             }
@@ -1285,7 +1393,7 @@ export class PlanetTerrain {
             }
           }
           const baseRock = deepslate ? BLOCK.DEEPSLATE : BLOCK.STONE;
-          data[column + y * LAYER] = this.oreAt(wx, y, wz, type, deepslate)
+          data[column + y * LAYER] = (mine ? 0 : this.oreAt(wx, y, wz, type, deepslate))
             || (this.basaltAt(wx, y, wz) ? BLOCK.BASALT : this.gravelAt(wx, y, wz) ? BLOCK.GRAVEL : baseRock);
         }
         for (let y = stoneTop + 1; y <= coverBase; y++) data[column + y * LAYER] = BLOCK.WATER;
@@ -1317,6 +1425,7 @@ export class PlanetTerrain {
       }
     }
 
+    if (mine) this.placeOreVeins(data, bx, bz);
     this.applyWaterfallColumns(data, bx, bz);
     if (life) this.generateTrees(data, bx, bz);
   }

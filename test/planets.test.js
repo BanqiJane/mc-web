@@ -268,6 +268,103 @@ test('冰封星球有冰雪地表、冰层与地下矿脉', () => {
   assert.equal(count(blocks, plants), 0);
 });
 
+test('沙漠、冰封和海洋星球地下自然生成连续矿脉与矿道，且海床和冰盖保持密封', () => {
+  const veinOres = new Set([
+    BLOCK.COAL_ORE, BLOCK.IRON_ORE, BLOCK.GOLD_ORE, BLOCK.DIAMOND_ORE,
+    BLOCK.DEEPSLATE_COAL_ORE, BLOCK.DEEPSLATE_IRON_ORE,
+    BLOCK.DEEPSLATE_GOLD_ORE, BLOCK.DEEPSLATE_DIAMOND_ORE,
+  ]);
+  const radius = 1;
+  const size = CHUNK * (2 * radius + 1);
+  const maxH = 100;
+
+  for (const type of ['desert', 'ice', 'ocean']) {
+    for (const s of [seed, 7919]) {
+      const config = createPlanet(type);
+      const terrain = new PlanetTerrain(s, config);
+      const grid = new Uint8Array(size * size * maxH);
+      let undergroundAir = 0;
+      let oreBlocks = 0;
+
+      for (let cz = -radius; cz <= radius; cz++) {
+        for (let cx = -radius; cx <= radius; cx++) {
+          const chunk = generate(terrain, cx, cz);
+          for (let z = 0; z < CHUNK; z++) {
+            for (let x = 0; x < CHUNK; x++) {
+              const wx = cx * CHUNK + x;
+              const wz = cz * CHUNK + z;
+              const height = terrain.heightAt(wx, wz);
+              const surface = terrain.surfaceAt(wx, wz, height);
+              const column = z * CHUNK + x;
+              const at = (y) => chunk[column + y * columnsPerChunk];
+              for (let y = 1; y <= height; y++) {
+                const id = at(y);
+                if (veinOres.has(id)) {
+                  const gx = wx + radius * CHUNK;
+                  const gz = wz + radius * CHUNK;
+                  grid[(y * size + gz) * size + gx] = 1;
+                  oreBlocks++;
+                }
+                if (y >= 3 && y <= height - 8 && (id === BLOCK.AIR || id === BLOCK.LAVA)) undergroundAir++;
+              }
+              if (type === 'desert') {
+                for (let y = height - 3; y <= height; y++) assert.notEqual(at(y), BLOCK.AIR);
+              } else if (type === 'ocean') {
+                if (height < config.seaLevel) {
+                  for (let y = height - 2; y <= height; y++) {
+                    assert.notEqual(at(y), BLOCK.AIR, '海洋海床不应被地下矿道挖穿');
+                  }
+                  for (let y = height + 1; y <= config.seaLevel; y++) assert.equal(at(y), BLOCK.WATER);
+                }
+              } else {
+                const depth = terrain.frozenWaterDepth(wx, wz, surface);
+                if (depth > 0) {
+                  assert.equal(at(height), BLOCK.ICE);
+                  const stoneTop = height - surface.depth - depth;
+                  for (let y = stoneTop - 3; y <= stoneTop; y++) {
+                    assert.ok(at(y) !== BLOCK.AIR && at(y) !== BLOCK.WATER,
+                      '冰封星球的冰盖与水层下方应保留完整岩层顶板');
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+
+      assert.ok(undergroundAir > 2000, `${type}(${s}) 地下应有自然矿道与洞穴 (air=${undergroundAir})`);
+      assert.ok(oreBlocks > 1200, `${type}(${s}) 地下应有自然矿脉 (ore=${oreBlocks})`);
+
+      const seen = new Uint8Array(grid.length);
+      let largest = 0;
+      let largeClusters = 0;
+      for (let start = 0; start < grid.length; start++) {
+        if (!grid[start] || seen[start]) continue;
+        const stack = [start];
+        seen[start] = 1;
+        let count = 0;
+        while (stack.length) {
+          const j = stack.pop();
+          count++;
+          const gx = j % size;
+          const gz = Math.floor(j / size) % size;
+          const y = Math.floor(j / (size * size));
+          for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0], [0, -1, 0]]) {
+            const nx = gx + dx, ny = y + dy, nz = gz + dz;
+            if (nx < 0 || nx >= size || nz < 0 || nz >= size || ny < 0 || ny >= maxH) continue;
+            const k = (ny * size + nz) * size + nx;
+            if (grid[k] && !seen[k]) { seen[k] = 1; stack.push(k); }
+          }
+        }
+        if (count > largest) largest = count;
+        if (count >= 5) largeClusters++;
+      }
+      assert.ok(largeClusters > 60, `${type}(${s}) 应形成多条连续矿脉`);
+      assert.ok(largest >= 20, `${type}(${s}) 应存在较长的主矿脉 (largest=${largest})`);
+    }
+  }
+});
+
 test('冰封海洋和河道在完整冰盖下生成液态水', () => {
   const body = createGalaxy(seed).getSystem('home').planets.at(-1);
   const terrain = new PlanetTerrain(body.seed, body.config, body.sizeBlocks);
