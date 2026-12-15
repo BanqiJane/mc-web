@@ -28,7 +28,13 @@ export function sampleVisibleTerrain(terrain, x, z, sample = {}) {
   sample.y = elevation + 1;
   sample.top = BLOCK.STONE;
   sample.treeChance = 0;
-  if (elevation < seaLevel) {
+  const waterfallTop = terrain.waterSurfaceAt?.(x, z) ?? null;
+  if (waterfallTop !== null) {
+    palette = WATER;
+    blend = 0.9;
+    sample.y = waterfallTop + 0.88;
+    sample.top = BLOCK.WATER;
+  } else if (elevation < seaLevel) {
     if (type === 'scorched') {
       palette = LAVA;
       blend = 0.82;

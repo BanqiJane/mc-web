@@ -153,10 +153,17 @@ const FROZEN_RIVER = { ...FROZEN_SEA, label: '冰封河道', depth: 1 };
 const SNOW_FIELD = { ...FROZEN_SEA, label: '雪原', top: BLOCK.SNOW, depth: 3 };
 const GLACIER = { ...FROZEN_SEA, label: '冰川', depth: 7 };
 const SNOW_RIDGE = { label: '雪岭', top: BLOCK.SNOW, soil: BLOCK.SNOW, depth: 4 };
+const WATERFALL_STREAM = { label: '山涧', top: BLOCK.GRAVEL, soil: BLOCK.STONE, depth: 2 };
+const WATERFALL_POOL = { label: '瀑布深潭', top: BLOCK.GRAVEL, soil: BLOCK.STONE, depth: 3 };
+const WATERFALL_CLIFF = { label: '瀑布崖', top: BLOCK.STONE, soil: BLOCK.STONE, depth: 2 };
 
 const LAYER = CHUNK * CHUNK;
 const HOME_X = 8;
 const HOME_Z = 8;
+const WATERFALL_DIRECTIONS = Object.freeze(Array.from({ length: 8 }, (_, index) => {
+  const angle = index * Math.PI / 4;
+  return Object.freeze([Math.cos(angle), Math.sin(angle)]);
+}));
 const FROZEN_SEA_HEIGHT = 46;
 export const DEEPSLATE_TOP = 28;
 const LAVA_LEVEL = 9;
@@ -249,6 +256,9 @@ export class PlanetTerrain {
       this.windX = Math.cos(angle) * 0.032;
       this.windZ = Math.sin(angle) * 0.032;
     }
+    this.waterfalls = [];
+    this.waterfallColumns = new Map();
+    if (planet.type === 'life') this.buildWaterfalls();
   }
 
   spawnColumn() { return { x: HOME_X, z: HOME_Z }; }
@@ -272,7 +282,63 @@ export class PlanetTerrain {
       const span = maxHeight - softStart;
       height = softStart + span * (1 - Math.exp(-(height - softStart) / span));
     }
+    height = this.carveWaterfallHeight(x, z, height);
     return Math.max(2, Math.min(maxHeight, Math.floor(height)));
+  }
+
+  /** 在天然陡坎上削出瀑布的源头河槽、落水崖面和瀑底深潭。 */
+  carveWaterfallHeight(x, z, height) {
+    if (!this.waterfalls.length) return height;
+    let result = height;
+    for (const site of this.waterfalls) {
+      const rx = x - site.x;
+      const rz = z - site.z;
+      const u = rx * site.dx + rz * site.dz;
+      const v = rx * -site.dz + rz * site.dx;
+      const half = Math.floor(site.width / 2);
+      const streamHalf = Math.min(1, half);
+      const poolHalf = half + 1;
+      let target = null;
+      let fullWidth = 0;
+      let falloff = 0;
+      let along = 1;
+
+      if (u >= -11 && u < -1 - 1e-6) {
+        // 上游山涧：源头小潭略宽略深，靠近唇口收窄成溪流。
+        const source = u <= -7;
+        fullWidth = (source ? half : streamHalf) + 0.5;
+        falloff = 2.5;
+        target = source ? site.top - 3 : site.top - 2;
+        along = smooth01((u + 11) / 2);
+      } else if (u >= -1 - 1e-6 && u <= 1e-6) {
+        // 唇口压平成一道浅槽，让水体从崖沿整体翻落。
+        fullWidth = half + 0.5;
+        falloff = 2.5;
+        target = site.top - 1;
+      } else if (u > 1e-6 && u < 2.6) {
+        // 落水崖面：把整段崖壁削成立槽，避免水柱埋在岩体里。
+        fullWidth = half + 0.5;
+        falloff = 0.5;
+        target = site.bottom - 2;
+      } else if (u >= 2.6 && u <= 12) {
+        // 瀑底深潭：向外缓缓收边，潭水低于上游河面。
+        fullWidth = poolHalf + 0.5;
+        falloff = 3;
+        target = site.bottom - 2;
+        along = 1 - smooth01((u - 10) / 2);
+      } else {
+        continue;
+      }
+
+      const spread = Math.abs(v);
+      if (spread > fullWidth + falloff) continue;
+      const lateral = spread <= fullWidth ? 1 : 1 - smooth01((spread - fullWidth) / falloff);
+      const weight = lateral * along;
+      if (weight <= 0) continue;
+      // 低于河床的洼地也要垫到目标高度，否则上游溪流和落水会悬在半空。
+      result = mix(result, target, weight);
+    }
+    return result;
   }
 
   outsideChart(x, z) {
@@ -288,6 +354,294 @@ export class PlanetTerrain {
     const seam = this.longitudeBlend(x);
     const value = sample(x, z, this.seed);
     return seam ? mix(value, sample(x - this.surfaceSize, z, this.seed), seam) : value;
+  }
+
+  /** 生命星球的山间瀑布：天然陡坎上的源头山涧、落水帘与瀑底深潭。 */
+  buildWaterfalls() {
+    const sites = [];
+    const trySite = (candidate) => {
+      if (!candidate || sites.length >= 4) return false;
+      if (sites.some(site => Math.hypot(site.x - candidate.x, site.z - candidate.z) < 150)) return false;
+      const site = this.makeWaterfallSite(candidate);
+      if (!site) return false;
+      sites.push(site);
+      return true;
+    };
+
+    // 先保证出生地附近有一条容易找到的瀑布，再在星球各处补充。
+    trySite(this.findSpawnWaterfall());
+    for (const candidate of this.waterfallCandidateSites()) {
+      if (sites.length >= 4) break;
+      if (trySite(this.findWaterfallNear(candidate.x, candidate.z, 30, 8))) continue;
+      trySite(this.findWaterfallNear(candidate.x, candidate.z, 36, 10, true));
+    }
+    this.waterfalls = sites;
+    for (const site of sites) this.addWaterfallSite(site);
+  }
+
+  waterfallCandidateSites() {
+    const finite = this.surfaceSize !== null;
+    const margin = 72;
+    const start = finite ? -this.halfSize + margin : -768;
+    const span = finite ? this.surfaceSize - margin * 2 : 1536;
+    return Array.from({ length: 20 }, (_, index) => ({
+      x: Math.round(start + hash2(index, 41, this.seed) * span),
+      z: Math.round(start + hash2(index, 53, this.seed) * span),
+    }));
+  }
+
+  /** 从出生点向外分圈寻找，优先较近的陡坎；严格条件找不到时放宽落差要求。 */
+  findSpawnWaterfall() {
+    const finite = this.surfaceSize !== null;
+    const maxDistance = finite ? Math.min(320, this.halfSize * 0.72) : 320;
+    if (maxDistance < 96) return null;
+    const baseAngle = hash2(5, 17, this.seed) * Math.PI * 2;
+    const shells = [
+      { distance: maxDistance * 0.55, relaxed: false },
+      { distance: maxDistance * 0.78, relaxed: false },
+      { distance: maxDistance, relaxed: false },
+      { distance: maxDistance * 0.68, relaxed: true },
+      { distance: maxDistance * 0.9, relaxed: true },
+      { distance: maxDistance, relaxed: true },
+    ];
+    for (const shell of shells) {
+      const ring = [];
+      for (let i = 0; i < 32; i++) {
+        const angle = baseAngle + i * Math.PI * 2 / 32;
+        const x = Math.round(HOME_X + Math.cos(angle) * shell.distance);
+        const z = Math.round(HOME_Z + Math.sin(angle) * shell.distance);
+        let low = this.heightAt(x, z);
+        let high = low;
+        for (const [dx, dz] of WATERFALL_DIRECTIONS) {
+          const sample = this.heightAt(Math.round(x + dx * 6), Math.round(z + dz * 6));
+          low = Math.min(low, sample);
+          high = Math.max(high, sample);
+        }
+        ring.push({ x, z, relief: high - low });
+      }
+      ring.sort((a, b) => b.relief - a.relief);
+      let best = null;
+      for (const point of ring.slice(0, 3)) {
+        const site = this.findWaterfallNear(point.x, point.z, 26, 8, shell.relaxed);
+        if (site && (!best || site.score > best.score)) best = site;
+      }
+      if (best) return best;
+    }
+    // 环形采样错过了陡坎时，再在出生点周围逐格扫描，尽量让每颗生命星球都有近处瀑布。
+    const spots = [];
+    for (let oz = -maxDistance; oz <= maxDistance; oz += 16) {
+      for (let ox = -maxDistance; ox <= maxDistance; ox += 16) {
+        const distance = Math.hypot(ox, oz);
+        if (distance < 96 || distance > maxDistance) continue;
+        const x = HOME_X + ox;
+        const z = HOME_Z + oz;
+        if (finite && (Math.abs(x) > this.halfSize - 40 || Math.abs(z) > this.halfSize - 40)) continue;
+        const top = this.heightAt(x, z);
+        if (top < this.planet.seaLevel + 10 || top > 122) continue;
+        let low = top;
+        let high = top;
+        for (const [dx, dz] of WATERFALL_DIRECTIONS) {
+          const sample = this.heightAt(Math.round(x + dx * 8), Math.round(z + dz * 8));
+          if (sample < low) low = sample;
+          if (sample > high) high = sample;
+        }
+        if (top - low >= 4) spots.push({ x, z, relief: high - low });
+      }
+    }
+    spots.sort((a, b) => b.relief - a.relief);
+    let best = null;
+    for (const spot of spots.slice(0, 16)) {
+      const site = this.findWaterfallNear(spot.x, spot.z, 24, 8, true);
+      if (site && (!best || site.score > best.score)) best = site;
+    }
+    return best;
+  }
+
+  /** 在给定区域内寻找适合挂瀑布的天然陡坎。 */
+  findWaterfallNear(cx, cz, radius = 30, step = 8, relaxed = false) {
+    const { seaLevel } = this.planet;
+    const minTop = seaLevel + (relaxed ? 10 : 16);
+    const minStepDrop = relaxed ? 2 : 4;
+    const minDrop = relaxed ? 6 : 9;
+    const maxRise = relaxed ? 8 : 6;
+    const maxFlat = relaxed ? 7 : 6;
+    let best = null;
+    for (let oz = -radius; oz <= radius; oz += step) {
+      for (let ox = -radius; ox <= radius; ox += step) {
+        const x = Math.round(cx + ox);
+        const z = Math.round(cz + oz);
+        if (this.surfaceSize !== null
+          && (Math.abs(x) > this.halfSize - 40 || Math.abs(z) > this.halfSize - 40)) continue;
+        const top = this.heightAt(x, z);
+        if (top < minTop || top > 122) continue;
+        for (const [dx, dz] of WATERFALL_DIRECTIONS) {
+          const h2 = this.heightAt(Math.round(x + dx * 2), Math.round(z + dz * 2));
+          if (top - h2 < minStepDrop) continue;
+          const h5 = this.heightAt(Math.round(x + dx * 5), Math.round(z + dz * 5));
+          const drop5 = top - Math.min(h2, h5);
+          if (drop5 < minDrop) continue;
+          const up2 = this.heightAt(Math.round(x - dx * 2), Math.round(z - dz * 2));
+          const up5 = this.heightAt(Math.round(x - dx * 5), Math.round(z - dz * 5));
+          const up = Math.max(up2, up5);
+          const rise = up - top;
+          if (rise > maxRise) continue;
+          // 瀑布上方需要接近平缓的台地，否则水会从坡面而不是崖沿翻落。
+          if (top - Math.min(up2, up5) > maxFlat) continue;
+          const bottom = Math.min(
+            this.heightAt(Math.round(x + dx * 7), Math.round(z + dz * 7)),
+            this.heightAt(Math.round(x + dx * 10), Math.round(z + dz * 10)),
+          );
+          if (bottom < seaLevel + 2 || top - bottom < minDrop) continue;
+          const score = drop5 * 2 + (top - h2) - Math.max(0, rise) * 1.5 + (top - bottom);
+          if (!best || score > best.score) best = { x, z, top, dx, dz, bottom, score, relaxed };
+        }
+      }
+    }
+    return best;
+  }
+
+  makeWaterfallSite(candidate) {
+    const { x, z, dx, dz } = candidate;
+    const perpX = -dz;
+    const perpZ = dx;
+    const width = 4 + Math.floor(hash2(x, z, this.seed ^ 0x7a31) * 3);
+    const half = Math.floor(width / 2);
+    let top = candidate.top;
+    for (let v = -half; v <= half; v++) {
+      top = Math.max(top, this.heightAt(
+        Math.round(x + perpX * v), Math.round(z + perpZ * v)));
+    }
+    let bottom = candidate.bottom;
+    for (let u = 4; u <= 10; u += 2) {
+      for (let v = -half; v <= half; v++) {
+        bottom = Math.min(bottom, this.heightAt(
+          Math.round(x + dx * u + perpX * v),
+          Math.round(z + dz * u + perpZ * v)));
+      }
+    }
+    const minDrop = candidate.relaxed ? 6 : 8;
+    if (bottom < this.planet.seaLevel + 2 || top - bottom < minDrop) return null;
+    return { x, z, dx, dz, width, top, bottom };
+  }
+
+  addWaterfallSite(site) {
+    const { x, z, dx, dz, width, top, bottom } = site;
+    const perpX = -dz;
+    const perpZ = dx;
+    const half = Math.floor(width / 2);
+    const streamHalf = Math.min(1, half);
+    const poolHalf = half + 1;
+
+    // 1) 上游山涧与源头小潭
+    for (let u = -9; u <= -2; u++) {
+      const source = u <= -7;
+      const spread = source ? half : streamHalf;
+      const desiredBottom = source ? top - 2 : top - 1;
+      for (let v = -spread; v <= spread; v++) {
+        const xv = Math.round(x + dx * u + perpX * v);
+        const zv = Math.round(z + dz * u + perpZ * v);
+        const ground = this.heightAt(xv, zv);
+        const bottomY = Math.min(desiredBottom, Math.max(1, ground + 1));
+        this.addWaterfallColumn(xv, zv, {
+          top,
+          bottom: bottomY,
+          bed: BLOCK.GRAVEL,
+          surface: source ? WATERFALL_POOL : WATERFALL_STREAM,
+        });
+      }
+    }
+
+    // 2) 唇口：水面与上游齐平，从崖沿整体翻落。地形偏低处让水柱向下接到底。
+    for (let u = -1; u <= 0; u++) {
+      for (let v = -half; v <= half; v++) {
+        const xv = Math.round(x + dx * u + perpX * v);
+        const zv = Math.round(z + dz * u + perpZ * v);
+        const ground = this.heightAt(xv, zv);
+        this.addWaterfallColumn(xv, zv, {
+          top, bottom: Math.min(top - 1, Math.max(1, ground + 1)), bed: null, surface: WATERFALL_STREAM,
+        });
+      }
+    }
+
+    // 3) 垂直落水帘：整段水柱贴着崖面垂下，底部与深潭水面相接。
+    for (let u = 1; u <= 2; u++) {
+      for (let v = -half; v <= half; v++) {
+        const xv = Math.round(x + dx * u + perpX * v);
+        const zv = Math.round(z + dz * u + perpZ * v);
+        const ground = this.heightAt(xv, zv);
+        this.addWaterfallColumn(xv, zv, {
+          top, bottom: Math.min(bottom - 1, Math.max(1, ground + 1)), bed: null, surface: WATERFALL_CLIFF,
+        });
+      }
+    }
+
+    // 4) 瀑底深潭
+    for (let u = 3; u <= 11; u++) {
+      const spread = u <= 4 ? half : poolHalf;
+      for (let v = -spread; v <= spread; v++) {
+        const xv = Math.round(x + dx * u + perpX * v);
+        const zv = Math.round(z + dz * u + perpZ * v);
+        const ground = this.heightAt(xv, zv);
+        if (ground > bottom - 1) continue;
+        this.addWaterfallColumn(xv, zv, {
+          top: bottom,
+          bottom: Math.min(bottom - 1, Math.max(1, ground + 1)),
+          bed: BLOCK.GRAVEL,
+          surface: WATERFALL_POOL,
+        });
+      }
+    }
+  }
+
+  addWaterfallColumn(x, z, column) {
+    if (column.top <= column.bottom) return;
+    const key = x + ',' + z;
+    const previous = this.waterfallColumns.get(key);
+    if (!previous) {
+      this.waterfallColumns.set(key, column);
+      return;
+    }
+    this.waterfallColumns.set(key, {
+      top: Math.max(previous.top, column.top),
+      bottom: Math.min(previous.bottom, column.bottom),
+      bed: previous.bed ?? column.bed,
+      surface: column.surface ?? previous.surface,
+    });
+  }
+
+  waterfallColumnAt(x, z) {
+    if (!this.waterfallColumns.size) return null;
+    if (this.surfaceSize !== null && this.outsideChart(x, z)) {
+      ({ x, z } = surfaceBlock(x, z, this.surfaceSize));
+    }
+    return this.waterfallColumns.get(x + ',' + z) ?? null;
+  }
+
+  waterSurfaceAt(x, z) {
+    return this.waterfallColumnAt(x, z)?.top ?? null;
+  }
+
+  applyWaterfallColumns(data, bx, bz) {
+    if (!this.waterfallColumns.size) return;
+    for (let z = 0; z < CHUNK; z++) {
+      for (let x = 0; x < CHUNK; x++) {
+        let wx = bx + x;
+        let wz = bz + z;
+        if (this.surfaceSize !== null && this.outsideChart(wx, wz)) {
+          ({ x: wx, z: wz } = surfaceBlock(wx, wz, this.surfaceSize));
+        }
+        const column = this.waterfallColumns.get(wx + ',' + wz);
+        if (!column) continue;
+        const offset = z * CHUNK + x;
+        const ground = this.heightAt(wx, wz);
+        const top = Math.min(HEIGHT - 2, column.top);
+        const bottom = Math.max(1, Math.min(top, column.bottom));
+        const clearTo = Math.min(HEIGHT - 1, Math.max(top + 1, ground + 2));
+        for (let y = top + 1; y <= clearTo; y++) data[offset + y * LAYER] = BLOCK.AIR;
+        for (let y = bottom; y <= top; y++) data[offset + y * LAYER] = BLOCK.WATER;
+        if (column.bed && bottom > 1) data[offset + (bottom - 1) * LAYER] = column.bed;
+      }
+    }
   }
 
   rawHeightAt(x, z) {
@@ -493,6 +847,8 @@ export class PlanetTerrain {
 
   surfaceAt(x, z, height) {
     if (this.outsideChart(x, z)) ({ x, z } = surfaceBlock(x, z, this.surfaceSize));
+    const waterfall = this.waterfallColumnAt(x, z);
+    if (waterfall) return waterfall.surface;
     const { type, seaLevel } = this.planet;
     if (type === 'scorched') {
       // 极点附近收拢为统一玄武岩盖，避免球面贴图最外圈出现经度条纹。
@@ -742,6 +1098,7 @@ export class PlanetTerrain {
       }
     }
 
+    this.applyWaterfallColumns(data, bx, bz);
     if (life) this.generateTrees(data, bx, bz);
   }
 

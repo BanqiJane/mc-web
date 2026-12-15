@@ -88,17 +88,22 @@ export class DistantTerrain {
       for (let gx = 0; gx < n; gx++) {
         const wx = (cx - r + gx) * STEP;
         const h = terrain.heightAt(wx, wz);
-        const liquid = seaLevel >= 0 && h < seaLevel;
+        const waterfallTop = terrain.waterSurfaceAt?.(wx, wz) ?? null;
+        const liquid = waterfallTop === null && seaLevel >= 0 && h < seaLevel;
         const lavaSea = liquid && terrain.planet.type === 'scorched';
-        const y = liquid ? seaLevel + 0.1 : h;
+        const y = waterfallTop !== null ? waterfallTop + 0.88 : liquid ? seaLevel + 0.1 : h;
         const idx = (gz * n + gx) * 3;
         verts[idx] = wx;
         verts[idx + 1] = y - 0.6; // 略微下沉避免与近景边缘闪烁
         verts[idx + 2] = wz;
 
-        const top = liquid ? (lavaSea ? BLOCK.LAVA : BLOCK.WATER) : terrain.surfaceAt(wx, wz, h).top;
+        const top = waterfallTop !== null ? BLOCK.WATER
+          : liquid ? (lavaSea ? BLOCK.LAVA : BLOCK.WATER)
+            : terrain.surfaceAt(wx, wz, h).top;
         const base = TOP_COLORS[top] ?? TOP_COLORS[BLOCK.STONE];
-        const shade = liquid ? (lavaSea ? 1 : 0.92) : Math.max(0.75, Math.min(1.12, 0.85 + (y - 44) * 0.004));
+        const shade = waterfallTop !== null ? 0.92
+          : liquid ? (lavaSea ? 1 : 0.92)
+            : Math.max(0.75, Math.min(1.12, 0.85 + (y - 44) * 0.004));
         cols[idx] = Math.min(1, base[0] * shade);
         cols[idx + 1] = Math.min(1, base[1] * shade);
         cols[idx + 2] = Math.min(1, base[2] * shade);

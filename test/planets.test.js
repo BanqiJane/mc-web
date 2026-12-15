@@ -6,7 +6,7 @@ import { createGalaxy } from '../js/galaxy.js';
 import { LegacyTerrain } from '../js/legacy-terrain.js';
 import { atmosphereStrength, createPlanet, PlanetTerrain } from '../js/planets.js';
 import { surfaceBlock } from '../js/surface-topology.js';
-import { buildOrbitalSurfaceMap } from '../js/space-terrain.js';
+import { buildOrbitalSurfaceMap, sampleVisibleTerrain } from '../js/space-terrain.js';
 import { CHUNK, HEIGHT } from '../js/terrain-common.js';
 
 const seed = 12345;
@@ -613,4 +613,108 @@ test('生命星球内陆河流具备充足河道宽度、水深与平滑河岸�
   }
   assert.equal(waterCount, sample.depth, '河道区块中的实际水体厚度应与河床深度一致');
   assert.notEqual(data[(seaLevel - sample.depth) * columnsPerChunk + col], BLOCK.AIR, '河床底部应为密实沙土/岩石');
+});
+
+test('生命星球生成 3~4 处山间瀑布，其他星球没有瀑布', () => {
+  for (const s of [12345, 7919, 277165]) {
+    const terrain = new PlanetTerrain(s, createPlanet('life'), 3072);
+    const sites = terrain.waterfalls;
+    assert.ok(sites.length >= 3 && sites.length <= 4, `生命星球应有 3~4 处瀑布 (count=${sites.length}, seed=${s})`);
+    const nearest = Math.min(...sites.map(site => Math.hypot(site.x - 8, site.z - 8)));
+    assert.ok(nearest <= 360, `出生地附近应能找到瀑布 (最近=${nearest.toFixed(0)}, seed=${s})`);
+    for (const site of sites) {
+      assert.ok(site.top - site.bottom >= 8, '瀑布落差应不少于 8 格');
+      assert.ok(site.bottom >= terrain.planet.seaLevel + 2, '瀑底应高于海平面，避免倒灌进海');
+      assert.ok(site.top <= 122, '瀑布源头不应超出山顶高度上限');
+      for (const other of sites) {
+        if (other === site) continue;
+        assert.ok(Math.hypot(other.x - site.x, other.z - site.z) >= 150, '两处瀑布应保持足够间距');
+      }
+    }
+    const again = new PlanetTerrain(s, createPlanet('life'), 3072);
+    assert.deepEqual(terrain.waterfalls, again.waterfalls, '同一种子应生成相同的瀑布');
+  }
+
+  for (const type of ['mineral', 'ocean', 'desert', 'ice', 'scorched']) {
+    const terrain = new PlanetTerrain(seed, createPlanet(type), 3072);
+    assert.equal(terrain.waterfalls.length, 0, `${type} 星球不应生成瀑布`);
+    assert.equal(terrain.waterfallColumns.size, 0);
+    assert.equal(terrain.waterSurfaceAt(0, 0), null);
+  }
+});
+
+test('瀑布从山涧、落崖到深潭水体连续，水柱底部有支撑且被河道环抱', () => {
+  const labels = new Set();
+  for (const s of [12345, 7919, 277165]) {
+    const terrain = new PlanetTerrain(s, createPlanet('life'), 3072);
+    const cache = new Map();
+    for (const site of terrain.waterfalls) {
+      let cliffColumns = 0;
+      let lipColumns = 0;
+      let poolColumns = 0;
+      for (const [key, column] of terrain.waterfallColumns) {
+        const [wx, wz] = key.split(',').map(Number);
+        if (Math.hypot(wx - site.x, wz - site.z) > 30) continue;
+        labels.add(column.surface.label);
+        const cx = Math.floor(wx / CHUNK);
+        const cz = Math.floor(wz / CHUNK);
+        const ck = cx + '|' + cz;
+        if (!cache.has(ck)) cache.set(ck, generate(terrain, cx, cz));
+        const data = cache.get(ck);
+        const lx = ((wx % CHUNK) + CHUNK) % CHUNK;
+        const lz = ((wz % CHUNK) + CHUNK) % CHUNK;
+        const offset = lz * CHUNK + lx;
+        const at = (y) => data[offset + y * columnsPerChunk];
+        for (let y = column.bottom; y <= column.top; y++) {
+          assert.equal(at(y), BLOCK.WATER, `瀑布水柱应连续填充 (seed=${s}, x=${wx}, z=${wz}, y=${y})`);
+        }
+        assert.notEqual(at(column.bottom - 1), BLOCK.AIR,
+          `水柱底部必须有实体或水体支撑，不能悬空 (seed=${s}, x=${wx}, z=${wz})`);
+        const above = at(column.top + 1);
+        assert.ok(above === BLOCK.AIR || above === BLOCK.LEAVES,
+          `瀑布顶面不应被其他方块掩埋 (seed=${s}, x=${wx}, z=${wz}, above=${above})`);
+        if (column.surface.label === '瀑布崖') {
+          cliffColumns++;
+          assert.equal(column.top, site.top, '落水帘顶端应与唇口齐平');
+          assert.ok(column.bottom <= site.bottom - 1, '落水帘底部应接到深潭水面');
+        } else if (column.surface.label === '瀑布深潭') {
+          if (column.top === site.bottom) poolColumns++;
+          assert.ok(column.top <= site.top, '深潭水面不应高于上游河面');
+          assert.equal(column.bed, BLOCK.GRAVEL, '深潭底部应铺砾石');
+        } else if (column.surface.label === '山涧') {
+          lipColumns++;
+          assert.equal(column.top, site.top, '山涧与唇口水面应与源头齐平');
+        }
+      }
+      assert.ok(cliffColumns > 0, '每处瀑布都应有垂直落水帘');
+      assert.ok(lipColumns > 0, '每处瀑布都应有山涧或唇口');
+      assert.ok(poolColumns > 0, '每处瀑布都应有瀑底深潭');
+      assert.equal(terrain.waterSurfaceAt(site.x, site.z), site.top);
+      // 落崖处的地形已被削低成槽，避免水柱埋在岩体里
+      const cliffSample = [...terrain.waterfallColumns.entries()]
+        .find(([key, column]) => column.surface.label === '瀑布崖'
+          && Math.hypot(Number(key.split(',')[0]) - site.x, Number(key.split(',')[1]) - site.z) < 30);
+      assert.ok(cliffSample);
+      const [cliffX, cliffZ] = cliffSample[0].split(',').map(Number);
+      assert.ok(terrain.heightAt(cliffX, cliffZ) <= site.bottom - 2);
+    }
+  }
+  assert.ok(labels.has('山涧') && labels.has('瀑布崖') && labels.has('瀑布深潭'));
+});
+
+test('轨道贴图与近地预览把瀑布采样为水面高度', () => {
+  const terrain = new PlanetTerrain(seed, createPlanet('life'), 3072);
+  const site = terrain.waterfalls[0];
+  const sample = sampleVisibleTerrain(terrain, site.x, site.z);
+  assert.equal(sample.top, BLOCK.WATER);
+  assert.equal(sample.y, terrain.waterSurfaceAt(site.x, site.z) + 0.88);
+  assert.ok(sample.b > sample.g && sample.g > sample.r, '瀑布像素应呈蓝色水面');
+  const pool = [...terrain.waterfallColumns.entries()]
+    .find(([key, column]) => column.surface.label === '瀑布深潭' && column.top === site.bottom
+      && Math.hypot(Number(key.split(',')[0]) - site.x, Number(key.split(',')[1]) - site.z) < 30);
+  assert.ok(pool);
+  const [px, pz] = pool[0].split(',').map(Number);
+  const poolSample = sampleVisibleTerrain(terrain, px, pz);
+  assert.equal(poolSample.top, BLOCK.WATER);
+  assert.equal(poolSample.y, site.bottom + 0.88);
 });
