@@ -48,7 +48,7 @@ export function sampleVisibleTerrain(terrain, x, z, sample = {}) {
   } else {
     const surface = terrain.surfaceAt(x, z, elevation);
     sample.top = surface.top ?? BLOCK.STONE;
-    sample.treeChance = terrain.treeChanceForSurface(surface);
+    sample.treeChance = terrain.treeChanceForSurface(surface, x, z);
     if (surface.top === BLOCK.GRASS) {
       palette = PLANTS;
       blend = (elevation - seaLevel) / 23;

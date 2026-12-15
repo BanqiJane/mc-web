@@ -718,3 +718,177 @@ test('轨道贴图与近地预览把瀑布采样为水面高度', () => {
   assert.equal(poolSample.top, BLOCK.WATER);
   assert.equal(poolSample.y, site.bottom + 0.88);
 });
+
+test('生命星球两极为平缓的极地雪原与冰封海洋，不再形成环比全球的裸岩长堤', () => {
+  const size = 3072, half = size / 2;
+  const planet = createPlanet('life', 'lush');
+  const terrain = new PlanetTerrain(seed, planet, size);
+  const { seaLevel } = planet;
+
+  for (const pole of [-1, 1]) {
+    const poleZ = pole > 0 ? half - 1 : -half;
+    const poleHeight = terrain.heightAt(0, poleZ);
+    assert.ok(poleHeight >= seaLevel + 3 && poleHeight <= seaLevel + 10,
+      `极点高度应贴近海平面之上的平缓雪原 (poleHeight=${poleHeight})`);
+    assert.equal(terrain.regionAt(0, poleZ), '雪原');
+
+    let snowFields = 0;
+    let frozenSeas = 0;
+    let ridges = 0;
+    let maxSlope = 0;
+    let variedNearPole = 0;
+    let seaIceSample = null;
+    let snowFieldSample = null;
+    let subPolarSnowGrass = 0;
+
+    for (let dz = -140; dz <= 140; dz += 4) {
+      const z = (pole > 0 ? half : -half) + dz;
+      for (let x = -half; x < half; x += 24) {
+        const h = terrain.heightAt(x, z);
+        const region = terrain.regionAt(x, z);
+        if (region === '雪原') {
+          snowFields++;
+          if (!snowFieldSample && Math.abs(dz) <= 24) snowFieldSample = { x, z };
+        } else if (region === '冰封海洋') {
+          frozenSeas++;
+          if (!seaIceSample && terrain.lifePolarUnfrozenHeightAt(x, z) <= seaLevel - 5) {
+            seaIceSample = { x, z };
+          }
+        }
+        if (Math.abs(dz) <= 72) {
+          if (region === '岩岭') ridges++;
+          const stepX = Math.abs(terrain.heightAt(x + 1, z) - h);
+          const stepZ = Math.abs(terrain.heightAt(x, z + 1) - h);
+          if (stepX > maxSlope) maxSlope = stepX;
+          if (stepZ > maxSlope) maxSlope = stepZ;
+        }
+        if (Math.abs(dz) === 8 && h !== poleHeight) variedNearPole++;
+      }
+    }
+
+    assert.equal(ridges, 0, '极核区域不应再生成裸露的岩岭长堤');
+    assert.ok(maxSlope <= 2, `极核地势应保持平缓自然过渡 (maxSlope=${maxSlope})`);
+    assert.ok(snowFields > 200, `两极应形成广阔的极地雪原 (snowFields=${snowFields})`);
+    assert.ok(frozenSeas > 20, `极地海域应冻结为冰封海洋 (frozenSeas=${frozenSeas})`);
+    assert.ok(variedNearPole > 20, '极线两侧应有二维柔和起伏而非宽阔笔直平顶台面');
+    assert.ok(snowFieldSample && seaIceSample, '应能采样到极地雪原与深水冰封海洋');
+
+    // 校验极地雪原区块：表层积雪 + 下覆冻土冰层，无树木
+    {
+      const cx = Math.floor(snowFieldSample.x / CHUNK);
+      const cz = Math.floor(snowFieldSample.z / CHUNK);
+      const data = generate(terrain, cx, cz);
+      const lx = ((snowFieldSample.x % CHUNK) + CHUNK) % CHUNK;
+      const lz = ((snowFieldSample.z % CHUNK) + CHUNK) % CHUNK;
+      const col = lz * CHUNK + lx;
+      const h = terrain.heightAt(snowFieldSample.x, snowFieldSample.z);
+      assert.equal(data[h * columnsPerChunk + col], BLOCK.SNOW);
+      let hasIceBelow = false;
+      for (let y = Math.max(1, h - 5); y < h; y++) {
+        if (data[y * columnsPerChunk + col] === BLOCK.ICE) hasIceBelow = true;
+      }
+      assert.ok(hasIceBelow, '极地雪原积雪下方应有冻土冰层');
+      assert.equal(terrain.treeAt(snowFieldSample.x, snowFieldSample.z), null, '极地雪原不应长树');
+    }
+
+    // 校验极地冰封海洋区块：冰盖与海平面齐平，冰层下方保留液态海水
+    {
+      const cx = Math.floor(seaIceSample.x / CHUNK);
+      const cz = Math.floor(seaIceSample.z / CHUNK);
+      const data = generate(terrain, cx, cz);
+      const lx = ((seaIceSample.x % CHUNK) + CHUNK) % CHUNK;
+      const lz = ((seaIceSample.z % CHUNK) + CHUNK) % CHUNK;
+      const col = lz * CHUNK + lx;
+      const h = terrain.heightAt(seaIceSample.x, seaIceSample.z);
+      assert.equal(h, seaLevel, '极地海冰顶面应与海平面齐平');
+      assert.equal(data[h * columnsPerChunk + col], BLOCK.ICE);
+      let waterBelow = 0;
+      for (let y = 1; y < h; y++) {
+        if (data[y * columnsPerChunk + col] === BLOCK.WATER) waterBelow++;
+      }
+      assert.ok(waterBelow >= 3, `极地海冰下方应保留液态海水 (waterBelow=${waterBelow})`);
+    }
+
+    // 校验亚极地过渡带：草地/林地与雪原交界处出现斑驳顶层雪
+    const edgeZ = pole > 0 ? half - 150 : -half + 150;
+    const edgeCz = Math.floor(edgeZ / CHUNK);
+    for (let cx = -12; cx < 12; cx++) {
+      const data = generate(terrain, cx, edgeCz);
+      for (let lz = 0; lz < CHUNK; lz++) {
+        for (let lx = 0; lx < CHUNK; lx++) {
+          const wx = cx * CHUNK + lx;
+          const wz = edgeCz * CHUNK + lz;
+          const h = terrain.heightAt(wx, wz);
+          const col = lz * CHUNK + lx;
+          if (data[h * columnsPerChunk + col] === BLOCK.GRASS
+            && data[(h + 1) * columnsPerChunk + col] === BLOCK.SNOW_LAYER) {
+            subPolarSnowGrass++;
+          }
+        }
+      }
+    }
+    assert.ok(subPolarSnowGrass > 0, '亚极地草地过渡带应生成斑驳顶层雪');
+  }
+});
+
+test('全部星球类型的两极均平滑贴合当地基准地貌，无人工高墙、跨海大坝或劈岛海峡', () => {
+  const size = 2560, half = size / 2;
+  let sawScorchedLavaPole = false;
+  let sawScorchedBasaltPole = false;
+
+  for (const type of ['ice', 'mineral', 'desert', 'ocean', 'scorched']) {
+    for (const s of [12345, 7919, 277165]) {
+      const config = createPlanet(type);
+      const terrain = new PlanetTerrain(s, config, size);
+      const { seaLevel } = config;
+
+      for (const [idx, pole] of [-1, 1].entries()) {
+        const poleZ = pole > 0 ? half - 1 : -half;
+        const baseZ = pole > 0 ? half : -half;
+        const poleHeight = terrain.heightAt(0, poleZ);
+        assert.equal(poleHeight, terrain.polarHeight[idx]);
+
+        if (type === 'scorched') {
+          if (poleHeight < seaLevel) sawScorchedLavaPole = true;
+          else sawScorchedBasaltPole = true;
+        }
+        if (type === 'ice') {
+          assert.ok(poleHeight >= 46 && poleHeight <= 58,
+            `冰封星球极点不应再拔起 78 格高雪墙 (poleHeight=${poleHeight})`);
+        }
+        if (type === 'ocean') {
+          assert.ok(poleHeight < seaLevel - 12, '海洋星球极点应保持深海海盆');
+        }
+
+        let maxSlope = 0;
+        let variedNearPole = 0;
+        for (let dz = -64; dz <= 64; dz += 4) {
+          const z = baseZ + dz;
+          for (let x = -half; x < half; x += 32) {
+            const h = terrain.heightAt(x, z);
+            const sx = Math.abs(terrain.heightAt(x + 1, z) - h);
+            const sz = Math.abs(terrain.heightAt(x, z + 1) - h);
+            if (sx > maxSlope) maxSlope = sx;
+            if (sz > maxSlope) maxSlope = sz;
+            if (Math.abs(dz) === 12 && h !== poleHeight) variedNearPole++;
+
+            if (type === 'ocean' && Math.abs(dz) <= 36) {
+              assert.ok(h < seaLevel, '海洋星球极核不应出现被直线劈开的海岛残片');
+            }
+            if (type === 'scorched' && poleHeight < seaLevel && Math.abs(dz) <= 32) {
+              assert.ok(h < seaLevel, '炙热星球熔岩海极冠内不应筑起跨海玄武岩大坝');
+            }
+          }
+        }
+
+        assert.ok(maxSlope <= 3, `${type} 星球 (seed=${s}) 极区坡度应平缓自然 (maxSlope=${maxSlope})`);
+        if (poleHeight > 46 || type !== 'ice') {
+          assert.ok(variedNearPole > 8, `${type} 星球 (seed=${s}) 极线外围应呈二维自然起伏而非宽平顶直堤`);
+        }
+      }
+    }
+  }
+
+  assert.ok(sawScorchedLavaPole && sawScorchedBasaltPole,
+    '炙热星球应能根据极圈当地海拔动态形成熔岩海极冠或平缓玄武岩极盖');
+});

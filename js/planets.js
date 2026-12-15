@@ -167,7 +167,7 @@ const WATERFALL_DIRECTIONS = Object.freeze(Array.from({ length: 8 }, (_, index) 
 const FROZEN_SEA_HEIGHT = 46;
 export const DEEPSLATE_TOP = 28;
 const LAVA_LEVEL = 9;
-const POLAR_HEIGHT = { life: 74, mineral: 68, ocean: 36, desert: 52, ice: 78, scorched: 58 };
+const POLAR_HEIGHT = { life: 48, mineral: 68, ocean: 36, desert: 52, ice: 78, scorched: 58 };
 
 function smooth01(value) {
   const t = Math.max(0, Math.min(value, 1));
@@ -239,6 +239,25 @@ function scorchedVentAt(x, z, seed) {
   return fbm2D(x * 0.034 + 83, z * 0.034 - 31, seed ^ 0x9e27, 2);
 }
 
+/** 生命星球极圈边界的低频蜿蜒扰动 */
+function polarEdgeNoiseAt(x, z, seed) {
+  return fbm2D(x * 0.0085 + 31, z * 0.0085 - 57, seed ^ 0x4e91, 3) - 0.5;
+}
+
+/** 极地平缓雪原的柔和微起伏（零均值，避免沿纬线形成笔直阶梯堤坝） */
+function polarUndulationAt(x, z, seed) {
+  const swell = fbm2D(x * 0.009 - 47, z * 0.009 + 63, seed ^ 0x72c5, 3) - 0.5;
+  const drift = fbm2D(x * 0.026 + 19, z * 0.026 - 37, seed ^ 0x3a8d, 2) - 0.5;
+  return swell * 12.5 + drift * 4.2;
+}
+
+/** 极地海冰外缘的浮冰斑块 */
+function polarFloeNoiseAt(x, z, seed) {
+  const pack = fbm2D(x * 0.028 - 61, z * 0.028 + 29, seed ^ 0x5b39, 2);
+  const detail = fbm2D(x * 0.075 + 17, z * 0.075 - 43, seed ^ 0x91d2, 2);
+  return pack * 0.72 + detail * 0.28;
+}
+
 export class PlanetTerrain {
   constructor(seed, planet, surfaceSize = null) {
     this.seed = seed | 0;
@@ -246,8 +265,9 @@ export class PlanetTerrain {
     this.surfaceSize = surfaceSize;
     this.halfSize = surfaceSize === null ? Infinity : surfaceSize / 2;
     this.seamWidth = surfaceSize === null ? 0 : Math.min(64, surfaceSize / 8);
-    this.polarWidth = surfaceSize === null ? 0 : Math.min(48, surfaceSize / 8);
-    this.polarHeight = [-1, 1].map(pole => POLAR_HEIGHT[planet.type] + Math.floor(hash2(pole, 47, this.seed) * 4));
+    this.polarClimateWidth = surfaceSize !== null
+      ? Math.min(224, Math.max(4, Math.floor(surfaceSize / 6)))
+      : 0;
     this.treeChance = planet.type === 'life' ? RICHNESS[planet.richness].trees : 0;
     this.desertHasLife = planet.type === 'desert' && planet.allowLife !== false
       && hash2(17, -11, this.seed ^ 0x56ac) < 0.02;
@@ -256,6 +276,7 @@ export class PlanetTerrain {
       this.windX = Math.cos(angle) * 0.032;
       this.windZ = Math.sin(angle) * 0.032;
     }
+    this.polarHeight = this.computePolarHeights();
     this.waterfalls = [];
     this.waterfallColumns = new Map();
     if (planet.type === 'life') this.buildWaterfalls();
@@ -269,11 +290,13 @@ export class PlanetTerrain {
     const seam = this.longitudeBlend(x);
     let height = this.rawHeightAt(x, z);
     if (seam) height = mix(height, this.rawHeightAt(x - this.surfaceSize, z), seam);
-    if (this.polarWidth) {
+    if (this.polarClimateWidth) {
       const distance = Math.min(z + this.halfSize, this.halfSize - 1 - z);
-      if (distance < this.polarWidth) {
-        const cap = this.polarHeight[Number(z >= 0)];
-        height = mix(cap, height, smooth01((distance - 2) / (this.polarWidth - 2)));
+      if (distance < this.polarClimateWidth) {
+        height = this.shapePolarHeight(x, z, height);
+        if (this.planet.type === 'life' && height < this.planet.seaLevel && this.isLifePolarFrozenSeaAt(x, z)) {
+          height = this.planet.seaLevel;
+        }
       }
     }
     const softStart = HEIGHT - 34;
@@ -436,6 +459,7 @@ export class PlanetTerrain {
         const x = HOME_X + ox;
         const z = HOME_Z + oz;
         if (finite && (Math.abs(x) > this.halfSize - 40 || Math.abs(z) > this.halfSize - 40)) continue;
+        if (this.polarClimateWidth && this.polarClimateAt(x, z) >= 0.25) continue;
         const top = this.heightAt(x, z);
         if (top < this.planet.seaLevel + 10 || top > 122) continue;
         let low = top;
@@ -472,6 +496,7 @@ export class PlanetTerrain {
         const z = Math.round(cz + oz);
         if (this.surfaceSize !== null
           && (Math.abs(x) > this.halfSize - 40 || Math.abs(z) > this.halfSize - 40)) continue;
+        if (this.polarClimateWidth && this.polarClimateAt(x, z) >= 0.25) continue;
         const top = this.heightAt(x, z);
         if (top < minTop || top > 122) continue;
         for (const [dx, dz] of WATERFALL_DIRECTIONS) {
@@ -773,18 +798,177 @@ export class PlanetTerrain {
     return this.surfaceAt(x, z, this.heightAt(x, z)).label;
   }
 
-  polarWeight(z) {
-    if (!this.polarWidth) return 1;
-    const distance = Math.min(z + this.halfSize, this.halfSize - 1 - z);
-    return distance < this.polarWidth ? smooth01((distance - 2) / (this.polarWidth - 2)) : 1;
+  /** 环绕南北极圈采样真实地形海拔，动态匹配各极点的自然基准收拢高度 */
+  computePolarHeights() {
+    const { type, seaLevel } = this.planet;
+    if (!this.polarClimateWidth) {
+      return [-1, 1].map(pole => POLAR_HEIGHT[type] + Math.floor(hash2(pole, 47, this.seed) * 4));
+    }
+    const sampleDist = Math.min(96, Math.max(1, Math.floor(this.polarClimateWidth * 0.45)));
+    const count = Math.min(32, this.surfaceSize);
+    const trimmedMean = (sorted) => {
+      const lo = Math.floor(sorted.length * 0.25);
+      const hi = Math.max(lo + 1, Math.ceil(sorted.length * 0.75));
+      let sum = 0;
+      for (let i = lo; i < hi; i++) sum += sorted[i];
+      return sum / (hi - lo);
+    };
+
+    return [-1, 1].map((pole) => {
+      const z = pole < 0 ? -this.halfSize + sampleDist : this.halfSize - 1 - sampleDist;
+      const samples = [];
+      for (let i = 0; i < count; i++) {
+        const x = -this.halfSize + Math.floor((i + 0.5) * this.surfaceSize / count);
+        const seam = this.longitudeBlend(x);
+        let h = this.rawHeightAt(x, z);
+        if (seam) h = mix(h, this.rawHeightAt(x - this.surfaceSize, z), seam);
+        samples.push(h);
+      }
+      samples.sort((a, b) => a - b);
+      const median = samples[Math.floor(samples.length / 2)];
+      const regional = trimmedMean(samples);
+
+      if (type === 'life') {
+        const target = mix(seaLevel + 4, regional, 0.35);
+        return Math.round(Math.max(seaLevel + 3, Math.min(seaLevel + 10, target)));
+      }
+      if (type === 'ice') {
+        if (median <= FROZEN_SEA_HEIGHT + 1.5) return FROZEN_SEA_HEIGHT;
+        return Math.round(Math.max(FROZEN_SEA_HEIGHT + 2, Math.min(58, regional)));
+      }
+      if (type === 'ocean') {
+        const seabed = trimmedMean(samples.map(h => Math.min(seaLevel - 10, h)).sort((a, b) => a - b));
+        return Math.round(Math.max(24, Math.min(seaLevel - 14, seabed)));
+      }
+      if (type === 'scorched') {
+        if (median < seaLevel) {
+          const lavaBed = trimmedMean(samples.map(h => Math.min(seaLevel - 3, h)).sort((a, b) => a - b));
+          return Math.round(Math.max(26, Math.min(seaLevel - 5, lavaBed)));
+        }
+        return Math.round(Math.max(seaLevel + 5, Math.min(68, regional)));
+      }
+      if (type === 'mineral') {
+        return Math.round(Math.max(40, Math.min(67, regional)));
+      }
+      // desert
+      return Math.round(Math.max(38, Math.min(56, regional)));
+    });
   }
 
-  /** 局部雪线高度：随噪声在 ±4 格内参差起伏，两极顶端收拢为统一高度 */
+  /** 极圈归一化距离（0 为极点，1 为极圈外缘），带跨经线连续的二维蜿蜒边界 */
+  polarProgressAt(x, z) {
+    if (!this.polarClimateWidth) return 1;
+    if (this.outsideChart(x, z)) ({ x, z } = surfaceBlock(x, z, this.surfaceSize));
+    const distance = Math.min(z + this.halfSize, this.halfSize - 1 - z);
+    if (distance >= this.polarClimateWidth) return 1;
+    if (distance <= 0) return 0;
+    const u = distance / this.polarClimateWidth;
+    const edge = this.sampleAcrossLongitude(x, z, polarEdgeNoiseAt);
+    return Math.max(0, Math.min(1, u + 4 * u * (1 - u) * 0.36 * edge));
+  }
+
+  /** 极区影响强度（0 为中低纬原地形，1 为极核） */
+  polarClimateAt(x, z) {
+    const u = this.polarProgressAt(x, z);
+    return u >= 1 ? 0 : 1 - smooth01(u);
+  }
+
+  /** 极核材质收拢权重：仅在紧贴极点的蜿蜒内核收拢岩性斑块，在极点单行精确归零 */
+  polarMaterialWeightAt(x, z) {
+    if (!this.polarClimateWidth) return 1;
+    const u = this.polarProgressAt(x, z);
+    return u >= 0.25 ? 1 : smooth01(u / 0.25);
+  }
+
+  /** 生命星球极地海域是否在当前经纬冻结成海冰（外缘呈破碎浮冰，向极核过渡为连续冰盖） */
+  isLifePolarFrozenSeaAt(x, z, polar = this.polarClimateAt(x, z)) {
+    if (polar >= 0.46) return true;
+    if (polar < 0.34) return false;
+    const floe = this.sampleAcrossLongitude(x, z, polarFloeNoiseAt);
+    return floe < (polar - 0.34) / 0.12;
+  }
+
+  /** 全星球通用极地地势平滑化：宽域二维蜿蜒削减陡峰/岛链，贴合当地基准面并在极点单行收拢 */
+  shapePolarHeight(x, z, rawHeight) {
+    const distance = Math.min(z + this.halfSize, this.halfSize - 1 - z);
+    if (distance >= this.polarClimateWidth) return rawHeight;
+    const poleCap = this.polarHeight[Number(z >= 0)];
+    const cap = poleCap + 0.5;
+    if (distance <= 0) return cap;
+
+    const u = this.polarProgressAt(x, z);
+    const { type, seaLevel } = this.planet;
+    const coreWidth = Math.max(2, Math.min(20, this.polarClimateWidth * 0.1));
+    const coreFade = smooth01(distance / coreWidth);
+    const undulation = this.sampleAcrossLongitude(x, z, polarUndulationAt) * coreFade;
+
+    if (type === 'life') {
+      const reliefKeep = smooth01((u - 0.18) / 0.78);
+      const basinKeep = smooth01((u - 0.14) / 0.28);
+      const tempered = seaLevel
+        + Math.max(0, rawHeight - seaLevel) * reliefKeep
+        + Math.min(0, rawHeight - seaLevel) * basinKeep;
+      return tempered + ((cap - seaLevel) + undulation) * (1 - reliefKeep);
+    }
+
+    if (type === 'ice') {
+      if (poleCap <= FROZEN_SEA_HEIGHT) {
+        return FROZEN_SEA_HEIGHT + (rawHeight - FROZEN_SEA_HEIGHT) * smooth01((u - 0.12) / 0.84);
+      }
+      const reliefKeep = smooth01((u - 0.18) / 0.78);
+      return Math.max(FROZEN_SEA_HEIGHT, mix(cap + undulation * 0.75, rawHeight, reliefKeep));
+    }
+
+    if (type === 'ocean') {
+      const shoal = seaLevel - 8;
+      const islandKeep = smooth01((u - 0.28) / 0.70);
+      const submerged = rawHeight > shoal ? shoal + (rawHeight - shoal) * islandKeep : rawHeight;
+      const seabedKeep = smooth01((u - 0.16) / 0.80);
+      return Math.min(seaLevel - 2 + Math.max(0, rawHeight - (seaLevel - 2)) * islandKeep,
+        mix(cap + undulation * 0.7, submerged, seabedKeep));
+    }
+
+    if (type === 'scorched') {
+      if (poleCap < seaLevel) {
+        const shoal = seaLevel - 3;
+        const ridgeKeep = smooth01((u - 0.26) / 0.72);
+        const submerged = rawHeight > shoal ? shoal + (rawHeight - shoal) * ridgeKeep : rawHeight;
+        const bedKeep = smooth01((u - 0.16) / 0.80);
+        const blended = mix(cap + undulation * 0.65, submerged, bedKeep);
+        return u <= 0.22 ? Math.min(seaLevel - 1.2, blended) : blended;
+      }
+      const reliefKeep = smooth01((u - 0.18) / 0.78);
+      const basinKeep = smooth01((u - 0.16) / 0.30);
+      const tempered = seaLevel
+        + Math.max(0, rawHeight - seaLevel) * reliefKeep
+        + Math.min(0, rawHeight - seaLevel) * basinKeep;
+      return tempered + ((cap - seaLevel) + undulation * 0.75) * (1 - reliefKeep);
+    }
+
+    // mineral & desert：削平构造断阶/高耸风蚀台地与斜沙丘波峰，柔和过渡到当地极圈基准面
+    const reliefKeep = smooth01((u - 0.18) / 0.78);
+    const amp = type === 'desert' ? 0.7 : 0.85;
+    return mix(cap + undulation * amp, rawHeight, reliefKeep);
+  }
+
+  /** 生命星球极地海冰下方的真实海床高度，用于保留冰盖下的液态海水深度 */
+  lifePolarUnfrozenHeightAt(x, z) {
+    if (this.outsideChart(x, z)) ({ x, z } = surfaceBlock(x, z, this.surfaceSize));
+    const seam = this.longitudeBlend(x);
+    let raw = this.rawHeightAt(x, z);
+    if (seam) raw = mix(raw, this.rawHeightAt(x - this.surfaceSize, z), seam);
+    return Math.max(2, Math.floor(this.shapePolarHeight(x, z, raw)));
+  }
+
+  /** 局部雪线高度：随噪声在 ±4 格内参差起伏，向两极随纬度收拢压低 */
   snowLineAt(x, z) {
     if (this.outsideChart(x, z)) ({ x, z } = surfaceBlock(x, z, this.surfaceSize));
     const base = this.planet.type === 'ice' ? 76 : 86;
-    const pw = this.polarWeight(z);
-    return pw === 0 ? base : base + this.sampleAcrossLongitude(x, z, snowLineOffsetAt) * pw;
+    const pw = this.polarMaterialWeightAt(x, z);
+    const line = pw === 0 ? base : base + this.sampleAcrossLongitude(x, z, snowLineOffsetAt) * pw;
+    if (!this.polarClimateWidth || this.planet.type !== 'life') return line;
+    const polar = this.polarClimateAt(x, z);
+    return polar > 0 ? mix(line, 62, smooth01(polar / 0.46)) : line;
   }
 
   canonicalHeightAt(x, z) {
@@ -841,6 +1025,17 @@ export class PlanetTerrain {
           if (drift < bandT * 0.85) return { snowBlocks: 0, snowCap: true, bareRock: false };
         }
       }
+      if (this.polarClimateWidth && height > this.planet.seaLevel + 1) {
+        const polar = this.polarClimateAt(wx, wz);
+        if (polar >= 0.22 && polar < 0.46) {
+          const slope = this.slopeAt(wx, wz, height);
+          if (slope <= 2) {
+            const polarT = (polar - 0.22) / 0.24;
+            const drift = this.sampleAcrossLongitude(wx, wz, snowDriftAt);
+            if (drift < polarT * 0.82) return { snowBlocks: 0, snowCap: true, bareRock: false };
+          }
+        }
+      }
     }
     return null;
   }
@@ -851,8 +1046,8 @@ export class PlanetTerrain {
     if (waterfall) return waterfall.surface;
     const { type, seaLevel } = this.planet;
     if (type === 'scorched') {
-      // 极点附近收拢为统一玄武岩盖，避免球面贴图最外圈出现经度条纹。
-      const polar = this.polarWeight(z);
+      // 极核收拢为统一玄武岩盖或熔岩海床，避免球面贴图最外圈出现经度条纹。
+      const polar = this.polarMaterialWeightAt(x, z);
       const rock = mix(0.5, this.sampleAcrossLongitude(x, z, scorchedRockAt), polar);
       const patch = mix(0.5, this.sampleAcrossLongitude(x, z, scorchedPatchAt), polar);
       const vent = mix(0, this.sampleAcrossLongitude(x, z, scorchedVentAt), polar);
@@ -865,8 +1060,8 @@ export class PlanetTerrain {
       return rock >= 0.44 ? BASALT_FIELD : BLACKSTONE_PLAIN;
     }
     if (type === 'mineral') {
-      // 极点附近收拢为统一砾石盖，避免贴图最外圈颜色随经度跳变。
-      const rocky = mix(0.5, this.sampleAcrossLongitude(x, z, mineralRockAt), this.polarWeight(z));
+      // 极核收拢为统一砾石盖，避免贴图最外圈颜色随经度跳变。
+      const rocky = mix(0.5, this.sampleAcrossLongitude(x, z, mineralRockAt), this.polarMaterialWeightAt(x, z));
       if (height >= 68) return rocky >= 0.72 ? ROCK_MOUNTAIN : GRAVEL_PLATEAU;
       return rocky >= 0.72 ? ROCK_PLAIN : GRAVEL_PLAIN;
     }
@@ -875,22 +1070,28 @@ export class PlanetTerrain {
       if (height <= FROZEN_SEA_HEIGHT) return FROZEN_SEA;
       if (height >= this.snowLineAt(x, z)) return SNOW_RIDGE;
       if (height >= 62) return GLACIER;
-      // 用噪声的等值线在沿海低地找到蜿蜒的河道。
-      if (height <= FROZEN_SEA_HEIGHT + 7) {
+      // 用噪声的等值线在沿海低地找到蜿蜒的河道；极核内部收拢为连续雪原。
+      if (height <= FROZEN_SEA_HEIGHT + 7 && this.polarClimateAt(x, z) < 0.65) {
         if (Math.abs(this.sampleAcrossLongitude(x, z, frozenRiverOffsetAt)) < 0.044) return FROZEN_RIVER;
       }
       return SNOW_FIELD;
     }
     if (type === 'ocean') {
-      const gravel = this.sampleAcrossLongitude(x, z, seabedGravelAt);
+      const gravel = mix(0.5, this.sampleAcrossLongitude(x, z, seabedGravelAt), this.polarMaterialWeightAt(x, z));
       if (height <= seaLevel - 16) return gravel >= 0.6 ? GRAVEL_FLOOR : OCEAN_FLOOR;
       if (height < seaLevel) return gravel >= 0.66 ? GRAVEL_FLOOR : SHALLOWS;
       return height <= seaLevel + 3 ? COAST : ISLAND;
     }
+    if (this.polarClimateWidth) {
+      const polar = this.polarClimateAt(x, z);
+      if (height === seaLevel && this.isLifePolarFrozenSeaAt(x, z, polar)) return FROZEN_SEA;
+      if (polar >= 0.46 && height > seaLevel) {
+        return height >= this.snowLineAt(x, z) ? SNOW_RIDGE : SNOW_FIELD;
+      }
+    }
     if (height >= this.snowLineAt(x, z)) return SNOW_RIDGE;
     if (height >= 70) {
-      // 极点附近收拢为统一雪盖/岩面，避免贴图最外圈颜色随经度跳变
-      if (height >= 74 && this.polarWeight(z) >= 1
+      if (height >= 74 && this.polarClimateAt(x, z) === 0
         && this.sampleAcrossLongitude(x, z, mountainGravelAt) >= 0.64) return GRAVEL_PEAK;
       return RIDGE;
     }
@@ -936,9 +1137,15 @@ export class PlanetTerrain {
     return 3 + Math.floor(smooth01(-relief / 14) * 9);
   }
 
-  treeChanceForSurface(surface) {
-    if (surface === WOODLAND) return this.treeChance;
-    return surface === GRASSLAND ? this.treeChance * 0.27 : 0;
+  treeChanceForSurface(surface, x = null, z = null) {
+    let chance = 0;
+    if (surface === WOODLAND) chance = this.treeChance;
+    else if (surface === GRASSLAND) chance = this.treeChance * 0.27;
+    if (chance > 0 && this.polarClimateWidth && x !== null && z !== null) {
+      const polar = this.polarClimateAt(x, z);
+      if (polar > 0.12) chance *= 1 - smooth01((polar - 0.12) / 0.30);
+    }
+    return chance;
   }
 
   // 区块中的树与高空预览使用同一树根和树高。
@@ -949,7 +1156,7 @@ export class PlanetTerrain {
     const roll = hash2(x, z, this.seed ^ 0xf4ad);
     if (roll >= this.treeChance) return null;
     const height = this.heightAt(x, z);
-    if (roll >= this.treeChanceForSurface(this.surfaceAt(x, z, height))) return null;
+    if (roll >= this.treeChanceForSurface(this.surfaceAt(x, z, height), x, z)) return null;
     result.height = height;
     result.trunk = 4 + Math.floor(hash2(x, z, this.seed ^ 0x6529) * 3);
     result.x = x;
@@ -1032,14 +1239,26 @@ export class PlanetTerrain {
         const column = z * CHUNK + x;
         const height = this.heightAt(wx, wz);
         const surface = this.surfaceAt(wx, wz, height);
-        const snow = (life || frozen) && height >= (frozen ? FROZEN_SEA_HEIGHT + 1 : 74)
+        const checkSnow = frozen
+          ? height >= FROZEN_SEA_HEIGHT + 1
+          : life && (surface === SNOW_RIDGE || surface === SNOW_FIELD || height >= 74
+            || (this.polarClimateWidth > 0 && height > seaLevel + 1
+              && Math.min(wz + this.halfSize, this.halfSize - 1 - wz) < this.polarClimateWidth));
+        const snow = checkSnow
           ? this.snowColumnAt(wx, wz, height, surface)
           : null;
         let coverDepth = surface.depth;
         if (surface === SNOW_RIDGE) coverDepth = snow?.bareRock ? 0 : (snow?.snowBlocks ?? surface.depth);
         else if (surface === SNOW_FIELD) coverDepth = (snow?.snowBlocks ?? 2) + 2;
+        let waterDepth = frozen ? this.frozenWaterDepth(wx, wz, surface) : 0;
+        if (life && surface === FROZEN_SEA) {
+          const bed = this.lifePolarUnfrozenHeightAt(wx, wz);
+          if (bed < height) {
+            coverDepth = height - bed >= 4 && this.polarClimateAt(wx, wz) >= 0.58 ? 2 : 1;
+            waterDepth = Math.max(0, height - coverDepth - bed);
+          }
+        }
         const coverBase = Math.max(0, height - coverDepth);
-        const waterDepth = frozen ? this.frozenWaterDepth(wx, wz, surface) : 0;
         const stoneTop = Math.max(0, coverBase - waterDepth);
         const caveMargin = Math.max(4, coverDepth + 2);
         const caveTop = mineral || scorched || (life && height >= seaLevel + 6) ? height - caveMargin : 0;
