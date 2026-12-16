@@ -272,7 +272,7 @@ export class SpaceFlight {
     view.chart = { x: player.pos.x, z: player.pos.z };
     view.pose = surfaceToSpace(body, view.center, {
       x: player.pos.x, y: player.pos.y + SURFACE_EYE, z: player.pos.z,
-      yaw: player.yaw, pitch: player.pitch, roll: player.camera.rotation?.z,
+      yaw: player.yaw, pitch: player.pitch, roll: player.roll ?? player.camera.rotation?.z,
     }, bodyOrientation(system, body, this.time));
     this.position.copy(view.pose);
   }

@@ -10,6 +10,10 @@ import {
   ATMOSPHERIC_CLIMB_SPEED, ATMOSPHERIC_FLIGHT_SPEED, HANDOFF_ALTITUDE,
   ROLL_LEVEL_ALTITUDE, SURFACE_EYE, smoothBand, surfaceFlightSpeedFactor,
 } from './planet-frame.js';
+import {
+  THIRD_PERSON_DISTANCE, lookVector, nextPerspective, perspectiveOffset,
+  perspectiveRotation, unobstructedDistance,
+} from './perspective.js';
 
 const GRAVITY = 30;      // 重力加速度
 const JUMP_V = 8.5;      // 起跳初速度（≈1.2格）
@@ -20,6 +24,7 @@ const REACH = 5;         // 交互距离（格）
 const HALF_W = 0.3;      // 玩家碰撞盒半宽
 const P_HEIGHT = 1.8;    // 玩家身高
 const EYE = SURFACE_EYE;
+const CAMERA_RADIUS = 0.16; // 第三人称相机避免贴墙/穿墙的包围盒半径
 const ACT_CD = 220;      // 挖掘/放置连发间隔 ms
 // 工具速度倍率（徒手/木/石/铁/钻）与方块材质适配
 const TOOL_SPEED = [1, 2, 4, 6, 8];
@@ -43,7 +48,13 @@ export class Player {
     this.vel = new THREE.Vector3();
     this.yaw = Math.PI * 0.75;
     this.pitch = -0.05;
+    this.roll = 0;          // 玩家视角横滚（高空地表倾斜），与相机在正面视角下的横滚区分
     this.surfaceRoll = null;
+    this.perspective = 'first'; // first | thirdBack | thirdFront（F5 循环）
+    this.cameraDistance = 0;    // 第三人称相机实际距离（被方块遮挡时缩短）
+    this.eyePosition = new THREE.Vector3();
+    this._look = new THREE.Vector3();
+    this._cameraOffset = new THREE.Vector3();
     this.sensitivity = 1;   // 鼠标灵敏度倍率（Esc 菜单可调）
     this.fly = false;
     this.inSpace = false;
@@ -139,6 +150,7 @@ export class Player {
       // 旁观 → 创造：保持飞行，避免卡在方块里突然坠落
       this.fly = true;
     }
+    this.syncCamera();
     return prev;
   }
 
@@ -172,9 +184,59 @@ export class Player {
     this.vel.set(0, 0, 0);
   }
 
+  /** 切换视角人称（first / thirdBack / thirdFront），非法值返回 false。 */
+  setPerspective(perspective) {
+    if (perspective !== 'first' && perspective !== 'thirdBack' && perspective !== 'thirdFront') return false;
+    this.perspective = perspective;
+    this.syncCamera();
+    return true;
+  }
+
+  /** 按原版 F5 顺序循环切换视角，返回切换后的视角。 */
+  cyclePerspective() {
+    this.perspective = nextPerspective(this.perspective);
+    this.syncCamera();
+    return this.perspective;
+  }
+
+  /** 写入当前视线方向的单位向量（不受相机在第三人称下的偏移/反向影响）。 */
+  lookDirection(target = new THREE.Vector3()) {
+    return lookVector(this.yaw, this.pitch, target);
+  }
+
+  currentRoll(feetY = this.pos.y) {
+    if (feetY <= ROLL_LEVEL_ALTITUDE) this.surfaceRoll = null;
+    this.roll = this.surfaceRoll
+      ? this.surfaceRoll.angle * smoothBand(feetY, ROLL_LEVEL_ALTITUDE, this.surfaceRoll.feetY)
+      : 0;
+    return this.roll;
+  }
+
   syncCamera() {
+    this.eyePosition.set(this.pos.x, this.pos.y + EYE, this.pos.z);
     this.syncLook();
-    this.camera.position.set(this.pos.x, this.pos.y + EYE, this.pos.z);
+    if (this.perspective === 'first') {
+      this.cameraDistance = 0;
+      this.camera.position.copy(this.eyePosition);
+      return;
+    }
+    perspectiveOffset(this.yaw, this.pitch, this.perspective, 1, this._cameraOffset);
+    const distance = this._clearCameraDistance(this._cameraOffset, THIRD_PERSON_DISTANCE);
+    this.cameraDistance = distance;
+    this.camera.position.copy(this.eyePosition).addScaledVector(this._cameraOffset, distance);
+  }
+
+  /** 从眼位沿相机偏移方向探测实体方块遮挡；旁观模式可穿墙，不缩短镜头。 */
+  _clearCameraDistance(direction, maxDistance) {
+    if (this.isSpectator) return maxDistance;
+    const eye = this.eyePosition, r = CAMERA_RADIUS;
+    const blocked = (t) => {
+      const x = eye.x + direction.x * t;
+      const y = eye.y + direction.y * t;
+      const z = eye.z + direction.z * t;
+      return aabbBlocked(this.world, x - r, y - r, z - r, x + r, y + r, z + r);
+    };
+    return unobstructedDistance(maxDistance, blocked, 0.1);
   }
 
   setSurfaceRoll(roll, feetY = this.pos.y) {
@@ -185,11 +247,9 @@ export class Player {
   }
 
   syncLook(feetY = this.pos.y) {
-    if (feetY <= ROLL_LEVEL_ALTITUDE) this.surfaceRoll = null;
-    const roll = this.surfaceRoll
-      ? this.surfaceRoll.angle * smoothBand(feetY, ROLL_LEVEL_ALTITUDE, this.surfaceRoll.feetY)
-      : 0;
-    this.camera.rotation.set(this.pitch, this.yaw, roll);
+    const roll = this.currentRoll(feetY);
+    const view = perspectiveRotation(this.yaw, this.pitch, roll, this.perspective);
+    this.camera.rotation.set(view.pitch, view.yaw, view.roll);
   }
 
   /** 离开旁观模式时若卡在方块里，向上找到安全位置（找不到则回出生点） */
@@ -241,7 +301,8 @@ export class Player {
     const lim = Math.PI / 2 - 0.001;
     if (this.pitch > lim) this.pitch = lim;
     if (this.pitch < -lim) this.pitch = -lim;
-    this.syncLook();
+    if (this.perspective === 'first') this.syncLook();
+    else this.syncCamera();
   }
 
   _mouseDown(e) {
@@ -310,9 +371,8 @@ export class Player {
   /** DDA 体素射线检测：返回视线 5 格内第一个可交互方块及命中面法线 */
   getTarget() {
     if (!this.canInteract) return null;
-    const cam = this.camera;
-    cam.getWorldDirection(_dir);
-    const o = cam.position;
+    this.lookDirection(_dir);
+    const o = this.eyePosition;
     let ix = Math.floor(o.x), iy = Math.floor(o.y), iz = Math.floor(o.z);
     const sx = _dir.x >= 0 ? 1 : -1, sy = _dir.y >= 0 ? 1 : -1, sz = _dir.z >= 0 ? 1 : -1;
     const tdx = _dir.x !== 0 ? Math.abs(1 / _dir.x) : Infinity;
@@ -353,9 +413,8 @@ export class Player {
 
   /** 视线内最近的可舀取流体源头（原版 SOURCE_ONLY：穿过流动水/流浆寻找源头，撞实体方块终止） */
   _findFluidRay() {
-    const cam = this.camera;
-    cam.getWorldDirection(_dir);
-    const o = cam.position;
+    this.lookDirection(_dir);
+    const o = this.eyePosition;
     let ix = Math.floor(o.x), iy = Math.floor(o.y), iz = Math.floor(o.z);
     const sx = _dir.x >= 0 ? 1 : -1, sy = _dir.y >= 0 ? 1 : -1, sz = _dir.z >= 0 ? 1 : -1;
     const tdx = _dir.x !== 0 ? Math.abs(1 / _dir.x) : Infinity;
@@ -539,8 +598,8 @@ export class Player {
         }
       }
       if (this.mouseL && !punching && this.mobs && now - this._lastPunch > 350) {
-        this.camera.getWorldDirection(_dir);
-        const hit = this.mobs.raycast(this.camera.position, _dir, REACH);
+        this.lookDirection(_dir);
+        const hit = this.mobs.raycast(this.eyePosition, _dir, REACH);
         if (hit) {
           const held = this.inventory ? this.inventory.slots[this.slotIndex] : null;
           const heldItem = held && ITEMS[held.id];

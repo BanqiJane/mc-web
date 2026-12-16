@@ -7,7 +7,7 @@ import { openVoyage, surfaceUrl, spaceUrl, archiveUrl } from './voyage.js';
 import { StarMap, SpaceHUD } from './star-map.js';
 import { SpaceFlight } from './space-flight.js';
 import { planetMoons } from './galaxy.js';
-import { HANDOFF_ALTITUDE, APPROACH_ALTITUDE, orbitVectorToSurface, smoothBand, spacePlanetRadius, surfaceFrame, surfaceVelocityToOrbit } from './planet-frame.js';
+import { HANDOFF_ALTITUDE, APPROACH_ALTITUDE, SURFACE_EYE, orbitVectorToSurface, smoothBand, spacePlanetRadius, surfaceFrame, surfaceVelocityToOrbit } from './planet-frame.js';
 import { bodyOrientation, secondsForSolarTime, solarTimeOfDay, surfaceSunDirection, unrotateBodyVector } from './orbits.js';
 import { spacePlanetPosition } from './space-navigation.js';
 import { PlanetView, LOWER_SKY, PREPARE_HEIGHT } from './planet-view.js';
@@ -17,6 +17,8 @@ import { SurfaceDetails } from './surface-details.js';
 import { ArrivalTerrain } from './arrival-terrain.js';
 import { hash2 } from './noise.js';
 import { Player } from './player.js';
+import { PlayerModel } from './player-model.js';
+import { PERSPECTIVE_NAMES } from './perspective.js';
 import { BLOCK, BLOCKS, ITEM, ITEMS, matOpaque, matTrans, lightUniforms, makeCrackTextures, itemStack, maxStackSize, toolDurability } from './blocks.js';
 import { Clouds } from './clouds.js';
 import { DistantTerrain } from './distant-terrain.js';
@@ -473,6 +475,7 @@ const containerUI = new ContainerUI(inventory, {
   onLeftover: (id, count) => drops.spawn(id, player.pos.x, player.pos.y + 1.2, player.pos.z, count),
 });
 const hand = new Hand(camera, renderer);
+const playerModel = new PlayerModel(surfaceEntities, world);
 inventory.onChange = () => { invUI.refresh(); containerUI.refresh(); updateHotbar(); };
 player.inventory = inventory;
 /** 骨粉：催熟树苗/作物，或让草地长出花草 */
@@ -546,15 +549,15 @@ const _boatLook = new THREE.Vector3();
 player.onRightClick = (t) => {
   if (player.vehicle) { boats.dismount(player); return true; }
   if (boats.mountCooldown > 0) return false;
-  const b = boats.raycast(camera, 5);
+  const b = boats.raycast(player.eyePosition, player.lookDirection(_boatLook), 5);
   if (b) return boats.mount(b, player);
 
   const held = inventory.slots[player.slotIndex];
   if (!held || held.id !== ITEM.BOAT) return false;
   // 先沿视线寻找水面（水方块上方为空），避免深海够不到海底
   let waterX = null, waterY = 0, waterZ = 0;
-  camera.getWorldDirection(_boatLook);
-  const o = camera.position;
+  player.lookDirection(_boatLook);
+  const o = player.eyePosition;
   for (let d = 0.4; d <= 5; d += 0.15) {
     const wx = Math.floor(o.x + _boatLook.x * d);
     const wy = Math.floor(o.y + _boatLook.y * d);
@@ -591,7 +594,7 @@ player.onRightClick = (t) => {
 };
 player.onLeftClick = () => {
   if (player.vehicle) return false;
-  const b = boats.raycast(camera, 5);
+  const b = boats.raycast(player.eyePosition, player.lookDirection(_boatLook), 5);
   return b ? boats.breakBoat(b) : false;
 };
 player.onVehicleTick = (dt) => boats.updateRidden(dt, player);
@@ -910,12 +913,12 @@ const waterOverlay = document.getElementById('waterOverlay');
 const lavaOverlay = document.getElementById('lavaOverlay');
 const underwaterFlag = () => underwater || inLavaView;
 function updateUnderwaterFrame() {
-  const cp = camera.position;
-  const bx = Math.floor(cp.x), by = Math.floor(cp.y), bz = Math.floor(cp.z);
+  const ex = player.pos.x, ey = player.pos.y + SURFACE_EYE, ez = player.pos.z;
+  const bx = Math.floor(ex), by = Math.floor(ey), bz = Math.floor(ez);
   const lh = lavaHeightAt(world, bx, by, bz);
-  const eyeInLava = lh !== null && cp.y < by + lh;
+  const eyeInLava = lh !== null && ey < by + lh;
   const wh = eyeInLava ? null : waterHeightAt(world, bx, by, bz);
-  const eyeInWater = !eyeInLava && wh !== null && cp.y < by + wh;
+  const eyeInWater = !eyeInLava && wh !== null && ey < by + wh;
   if (eyeInWater !== underwater || eyeInLava !== inLavaView) {
     underwater = eyeInWater;
     inLavaView = eyeInLava;
@@ -974,7 +977,7 @@ function flushHistoricalSurface() {
 }
 function surfacePose() {
   const { x, y, z } = player.pos;
-  const roll = player.camera.rotation.z;
+  const roll = player.roll;
   return {
     x, y, z, yaw: player.yaw, pitch: player.pitch,
     ...(Math.abs(roll) > 1e-6 ? { roll } : {}),
@@ -1198,6 +1201,14 @@ function setGameMode(mode, { toast = true } = {}) {
   refreshMenuUI();
   if (toast) showModeToast(`游戏模式：${GAME_MODE_NAMES[mode]}`);
   return true;
+}
+
+/** 循环切换第一/第三人称视角（F5 或菜单按钮） */
+function cyclePerspective() {
+  const view = player.cyclePerspective();
+  showModeToast(`视角：${PERSPECTIVE_NAMES[view]}${flight ? ' · 返回地表后生效' : ''}`);
+  refreshMenuUI();
+  return view;
 }
 
 // 受伤红闪
@@ -1528,6 +1539,7 @@ const menuInfo = $id('menuInfo');
 const btnModeSurvival = $id('btnModeSurvival');
 const btnModeCreative = $id('btnModeCreative');
 const btnModeSpectator = $id('btnModeSpectator');
+const btnPerspective = $id('btnPerspective');
 const modeVal = $id('modeVal');
 
 let starMapReturn = 'menu';
@@ -1634,6 +1646,7 @@ function refreshMenuUI() {
   btnModeSurvival.classList.toggle('active', player.gamemode === 'survival');
   btnModeCreative.classList.toggle('active', player.gamemode === 'creative');
   btnModeSpectator.classList.toggle('active', player.gamemode === 'spectator');
+  if (btnPerspective) btnPerspective.textContent = PERSPECTIVE_NAMES[player.perspective];
   const p = player.pos;
   const region = flight ? flightLabel() : world.regionAt(Math.floor(p.x), Math.floor(p.z));
   menuInfo.textContent = `${locationName()} · ${region} · ${body ? '星区种子 ' + galaxy.seed : '地形种子 ' + seed}`;
@@ -1643,6 +1656,7 @@ btnResume.addEventListener('click', closeMenu);
 btnModeSurvival.addEventListener('click', () => setGameMode('survival'));
 btnModeCreative.addEventListener('click', () => setGameMode('creative'));
 btnModeSpectator.addEventListener('click', () => setGameMode('spectator'));
+if (btnPerspective) btnPerspective.addEventListener('click', cyclePerspective);
 btnMapToggle.addEventListener('click', () => {
   settings.minimap = !settings.minimap;
   applySettings();
@@ -1922,6 +1936,14 @@ if (arriving || departingArchive) {
 
 // ---------- 输入 ----------
 window.addEventListener('keydown', (e) => {
+  if (e.code === 'F5') {
+    // 游戏内拦截浏览器刷新；仅在地表游玩/暂停菜单中切换视角。
+    if (gameState !== 'menu') {
+      e.preventDefault();
+      if (!e.repeat && (gameState === 'playing' || gameState === 'paused')) cyclePerspective();
+    }
+    return;
+  }
   if (gameState === 'starmap') {
     if (e.code === 'Escape' || e.code === 'KeyG') {
       e.preventDefault();
@@ -2041,12 +2063,12 @@ function alignOrbitView() {
   }
   const observer = chartOffset.x || chartOffset.y ? {
     pos: { x: player.pos.x - chartOffset.x, y: player.pos.y, z: player.pos.z - chartOffset.y },
-    yaw: player.yaw, pitch: player.pitch, camera,
+    yaw: player.yaw, pitch: player.pitch, roll: player.roll, camera,
   } : player;
   surfaceOrbit.followSurface(address.system, address.body, observer, simulationSeconds);
   planetView.prepare(address.body, observer.pos.x, observer.pos.z);
   planetView.warmResources(renderer, surfaceOrbit, camera, scene);
-  if (camera.position.y < LOWER_SKY) planetView.preview.warm(observer.pos.x, observer.pos.z, 1.2);
+  if (player.pos.y + SURFACE_EYE < LOWER_SKY) planetView.preview.warm(observer.pos.x, observer.pos.z, 1.2);
 }
 
 function markFlightTarget(orbit) {
@@ -2169,6 +2191,7 @@ function adoptIncoming() {
   spawn = next.spawn ?? new THREE.Vector3(8.5, world.heightAt(8, 8) + 1.01, 8.5);
   player.spawn.copy(spawn);
   player.world = world;
+  playerModel.world = world;
   mobs.world = world;
   boats.world = world;
   drops.world = world;
@@ -2212,6 +2235,7 @@ function enterAtmosphere(destination) {
   if (destination.remainingSeconds > 0) player.update(destination.remainingSeconds);
   rebasePlayerChart();
   updateDayNight();
+  playerModel.update(0, player, worldLight, gameState === 'playing');
   surfaceOrbit.setTarget(null);
   if (waypoint) markFlightTarget(surfaceOrbit);
   updateFlightHint();
@@ -2223,25 +2247,26 @@ function enterAtmosphere(destination) {
 
 function renderSurface() {
   updateFlightHint();
-  if (!orbitalAddress() || (!player.fly && camera.position.y < LOWER_SKY && fallbackTerrain === 0)) {
+  const eyeY = player.pos.y + SURFACE_EYE;
+  if (!orbitalAddress() || (!player.fly && eyeY < LOWER_SKY && fallbackTerrain === 0)) {
     spaceHud.hide();
     distantTerrain.update(world, player.pos.x, player.pos.z, settings.renderDist, settings.viewDist);
     renderer.render(scene, camera);
     hand.render();
     return;
   }
-  if (camera.position.y >= PREPARE_HEIGHT || fallbackTerrain > 0 || !surfaceOrbit || planetView.warmPhase <= 5) alignOrbitView();
-  const mix = smoothBand(camera.position.y, HANDOFF_ALTITUDE - 46, HANDOFF_ALTITUDE - 18);
+  if (eyeY >= PREPARE_HEIGHT || fallbackTerrain > 0 || !surfaceOrbit || planetView.warmPhase <= 5) alignOrbitView();
+  const mix = smoothBand(eyeY, HANDOFF_ALTITUDE - 46, HANDOFF_ALTITUDE - 18);
   spaceHud.blend(mix);
   if (mix > 0) {
     const status = surfaceOrbit.status();
-    const position = { x: camera.position.x - chartOffset.x, y: camera.position.y, z: camera.position.z - chartOffset.y };
+    const position = { x: player.pos.x - chartOffset.x, y: eyeY, z: player.pos.z - chartOffset.y };
     const velocity = surfaceVelocityToOrbit(orbitalAddress().body, position, player.vel);
     status.speed = gameState === 'playing' ? Math.hypot(velocity.x, velocity.y, velocity.z) : 0;
     status.location = `${orbitalAddress().body.name} · ${hasSurfaceAtmosphere() ? '高层大气' : '近地轨道'}`;
     spaceHud.update(status);
   }
-  if (camera.position.y < LOWER_SKY && fallbackTerrain === 0) {
+  if (eyeY < LOWER_SKY && fallbackTerrain === 0) {
     distantTerrain.update(world, player.pos.x, player.pos.z, settings.renderDist, settings.viewDist);
     renderer.render(scene, camera);
   } else {
@@ -2378,8 +2403,10 @@ function loop(now) {
     drawMapComposite();
   }
 
-  hand.setVisible(active && player.canInteract && camera.position.y < LOWER_SKY + 2);
+  hand.setVisible(active && player.canInteract && player.perspective === 'first'
+    && player.pos.y + SURFACE_EYE < LOWER_SKY + 2);
   if (active) hand.update(dt, player, world, worldLight);
+  playerModel.update(dt, player, worldLight, active);
   renderSurface();
 
   frames++;
@@ -2444,8 +2471,9 @@ if (qs.get('debug')) {
     get camera() { return flight?.camera ?? camera; }, get flight() { return flight; },
     get surfaceOrbit() { return surfaceOrbit; }, get incoming() { return incoming; },
     get system() { return system; }, get body() { return body; }, get waypoint() { return waypoint; },
-    inventory, drops, invUI, containerUI, hand,
+    inventory, drops, invUI, containerUI, hand, playerModel,
     signGroup, boats,
+    cyclePerspective,
     getLight(x, y, z) { return { sky: world.getSkyLight(x, y, z), block: world.getBlockLight(x, y, z) }; },
     get water() { return water; },
     get timeOfDay() { return timeOfDay; },

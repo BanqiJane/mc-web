@@ -50,6 +50,8 @@ export class Boats {
     scene.add(this.group);
     this.raycaster = new THREE.Raycaster();
     this._ndc = new THREE.Vector2(0, 0);
+    this._rayOrigin = new THREE.Vector3();
+    this._rayDirection = new THREE.Vector3();
     this._bobT = 0;
     this.mountCooldown = 0;
   }
@@ -94,10 +96,17 @@ export class Boats {
     }
   }
 
-  raycast(camera, reach = 5) {
+  raycast(originOrCamera, directionOrReach = 5, maybeReach) {
     if (!this.list.length) return null;
-    this.raycaster.setFromCamera(this._ndc, camera);
-    this.raycaster.far = reach;
+    if (originOrCamera?.isCamera) {
+      this.raycaster.setFromCamera(this._ndc, originOrCamera);
+      this.raycaster.far = typeof directionOrReach === 'number' ? directionOrReach : 5;
+    } else {
+      this._rayOrigin.set(originOrCamera.x, originOrCamera.y, originOrCamera.z);
+      this._rayDirection.set(directionOrReach.x, directionOrReach.y, directionOrReach.z).normalize();
+      this.raycaster.set(this._rayOrigin, this._rayDirection);
+      this.raycaster.far = maybeReach ?? 5;
+    }
     const reference = this.raycaster.ray.origin;
     for (const boat of this.list) this.updateMesh(boat, reference);
     this.group.updateMatrixWorld(true);
@@ -168,7 +177,7 @@ export class Boats {
     player.pos.set(boat.x, boat.y + 0.03, boat.z);
     player.vel.set(0, 0, 0);
     player.onGround = false;
-    player.camera.position.set(player.pos.x, player.pos.y + 1.62, player.pos.z);
+    player.syncCamera();
     return true;
   }
 
