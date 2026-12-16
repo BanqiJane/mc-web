@@ -15,7 +15,7 @@ import { wrapSurfaceX } from './surface-topology.js';
 import { SurfacePreloader } from './terrain-streaming.js';
 import { SurfaceDetails } from './surface-details.js';
 import { ArrivalTerrain } from './arrival-terrain.js';
-import { hash2 } from './noise.js';
+import { hash2, hash3 } from './noise.js';
 import { Player } from './player.js';
 import { PlayerModel } from './player-model.js';
 import { PERSPECTIVE_NAMES } from './perspective.js';
@@ -345,7 +345,9 @@ function configureSurfaceSky() {
   }
   sun.material.color.set(system?.star.color ?? 0xfff3b0);
   const pts = [];
-  const skySeed = system ? hash2(Math.round(system.x * 100), Math.round(system.y * 100), galaxy.seed) * 2 ** 32 : seed;
+  const skySeed = system
+    ? hash3(Math.round(system.x * 100), Math.round(system.y * 100), Math.round(system.z * 100), galaxy.seed) * 2 ** 32
+    : seed;
   for (let i = 0; i < 400; i++) {
     const u = hash2(i, 0, skySeed) * 2 - 1;
     const a = hash2(i, 1, skySeed) * Math.PI * 2;

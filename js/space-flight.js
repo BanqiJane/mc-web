@@ -247,8 +247,8 @@ export class SpaceFlight {
   get mapPosition() {
     return {
       x: this.position.x / SPACE_UNITS_PER_LY,
-      y: this.position.z / SPACE_UNITS_PER_LY,
-      elevationLy: this.position.y / SPACE_UNITS_PER_LY,
+      y: this.position.y / SPACE_UNITS_PER_LY,
+      z: this.position.z / SPACE_UNITS_PER_LY,
     };
   }
 
@@ -371,12 +371,13 @@ export class SpaceFlight {
   }
 
   refreshSystems() {
-    const { x, z } = this.position;
-    if (this.queryCenter && Math.hypot(x - this.queryCenter.x, z - this.queryCenter.z) < QUERY_INTERVAL) return;
-    this.queryCenter = { x, z };
+    const { x, y, z } = this.position;
+    if (this.queryCenter
+      && Math.hypot(x - this.queryCenter.x, y - this.queryCenter.y, z - this.queryCenter.z) < QUERY_INTERVAL) return;
+    this.queryCenter = { x, y, z };
     const position = this.mapPosition;
-    // 覆盖星图投影上的邻域。飞行时用完整三轴距离筛选局部星系和检测接触。
-    this.systems = this.galaxy.systemsNear(position.x, position.y, QUERY_RADIUS);
+    // 飞行时用完整三轴距离筛选局部星系和检测接触。
+    this.systems = this.galaxy.systemsNear(position.x, position.y, position.z, QUERY_RADIUS);
     const oldLayouts = new Map(this.layouts?.map(layout => [layout.system.id, layout]));
     this.layouts = this.systems.map(system => oldLayouts.get(system.id) ?? createLayout(system, this.time));
 
@@ -719,11 +720,11 @@ export class SpaceFlight {
   }
 
   status() {
-    const { x, y, elevationLy } = this.mapPosition;
+    const { x, y, z } = this.mapPosition;
     const marker = this.target;
     const distance = marker ? marker.center.distanceTo(this.position) : null;
     return {
-      x, y, elevationLy, systems: this.systems, nearestSystem: this.nearestSystem,
+      x, y, z, systems: this.systems, nearestSystem: this.nearestSystem,
       location: this.currentSystem ? this.currentSystem.name + ' · 太空' : '星际空间',
       target: marker ? marker.system.name + (marker.body ? ' · ' + marker.body.name : '') : null,
       distance: distance === null ? null

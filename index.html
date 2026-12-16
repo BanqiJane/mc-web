@@ -783,25 +783,22 @@
     <div class="star-workspace">
       <section class="star-pane" aria-labelledby="starSectorHeading">
         <div class="star-pane-header">
-          <h3 id="starSectorHeading">恒星分布 · 俯视投影</h3>
+          <h3 id="starSectorHeading">恒星分布 · 三维星图</h3>
           <span id="starMapCount" class="star-muted"></span>
         </div>
-        <div id="starSectorPlot" class="star-plot star-sector-plot" tabindex="0" role="group" aria-label="恒星俯视投影，拖动或用方向键移动">
-          <div id="starSectorChart">
-            <div id="starWaypointLine" class="star-route-line star-waypoint-line" aria-hidden="true" hidden></div>
-            <div id="starRouteLine" class="star-route-line" aria-hidden="true" hidden></div>
-            <div id="starSystemPoints"></div>
-            <div id="starPilotMarker" class="star-pilot" aria-hidden="true" title="当前位置" hidden></div>
-          </div>
+        <div id="starSectorPlot" class="star-plot star-sector-plot" tabindex="0" role="group" aria-label="三维恒星分布，拖动旋转，滚轮缩放，右键平移">
+          <canvas id="starSectorCanvas" aria-hidden="true"></canvas>
+          <div id="starSectorLabels" aria-hidden="true"></div>
           <div id="starScale" class="star-scale" aria-hidden="true"></div>
           <div id="starChartCenter" class="star-chart-center"></div>
+          <div class="star-3d-hint" aria-hidden="true">拖动旋转 · 滚轮缩放 · 右键平移</div>
         </div>
         <div class="star-map-tools">
-          <div class="star-pan-buttons" role="group" aria-label="移动星图">
-            <button class="star-secondary" type="button" data-pan="-1,0" aria-label="向西查看">←</button>
-            <button class="star-secondary" type="button" data-pan="0,1" aria-label="向北查看">↑</button>
-            <button class="star-secondary" type="button" data-pan="0,-1" aria-label="向南查看">↓</button>
-            <button class="star-secondary" type="button" data-pan="1,0" aria-label="向东查看">→</button>
+          <div class="star-pan-buttons" role="group" aria-label="旋转星图">
+            <button class="star-secondary" type="button" data-pan="-1,0" aria-label="向左旋转">←</button>
+            <button class="star-secondary" type="button" data-pan="0,1" aria-label="向上旋转">↑</button>
+            <button class="star-secondary" type="button" data-pan="0,-1" aria-label="向下旋转">↓</button>
+            <button class="star-secondary" type="button" data-pan="1,0" aria-label="向右旋转">→</button>
           </div>
           <button id="starCenterMap" class="star-secondary" type="button">回到当前位置</button>
         </div>

@@ -20,15 +20,18 @@ test('恒星系、星图位置和行星地址由同一个种子稳定生成', ()
       })),
   }));
   const fingerprint = createHash('sha256').update(JSON.stringify(existingSystems)).digest('hex');
-  assert.equal(fingerprint, 'b7fc03f23cb64a14dcb6f01fd72e8a5f80d6a38dcb07f531459e4ef214a24c8f');
+  assert.equal(fingerprint, '67d0c9a6ea5b813f08629e93a303957b0c9aaa7e72063531f68f871020baf325');
   const systemIds = new Set(galaxy.systems.map(system => system.id));
   const systemNames = new Set(galaxy.systems.map(system => system.name));
   assert.equal(systemIds.size, galaxy.systems.length);
   assert.equal(systemNames.size, galaxy.systems.length);
   assert.ok(galaxy.systems.slice(1).every(system => {
-    const distance = Math.hypot(system.x, system.y);
+    const distance = Math.hypot(system.x, system.y, system.z);
     return distance >= 5.5 && distance <= 27;
   }));
+  // 起始星团不再铺在单一平面上：三个壳层都应有明显的银道高度差。
+  assert.ok(galaxy.systems.slice(1).some(system => system.y > 3));
+  assert.ok(galaxy.systems.slice(1).some(system => system.y < -3));
 });
 
 test('家园围绕 G2V 恒星运行，兼容原普通生命星球的地形种子', () => {
@@ -51,44 +54,52 @@ test('家园围绕 G2V 恒星运行，兼容原普通生命星球的地形种子
 test('任意方向和远距离的光年位置都可按需查询，重叠区域的恒星保持相同地址和轨道', () => {
   const galaxy = createGalaxy(12345);
   const independentlyGenerated = createGalaxy(12345);
-  const distantPositions = [[48, 0], [-48, 0], [0, 48], [0, -48], [-12345, 67890], [2 ** 36, -(2 ** 38)]];
-  for (const [x, y] of distantPositions) {
+  const distantPositions = [
+    [48, 0, 0], [-48, 0, 0], [0, 0, 48], [0, 0, -48], [36, 34, -28],
+    [-12345, 6789, 23456], [2 ** 36, -(2 ** 35), -(2 ** 38)],
+  ];
+  for (const [x, y, z] of distantPositions) {
     const radius = 24;
-    const nearby = galaxy.systemsNear(x, y, radius);
-    assert.ok(nearby.length >= 12);
+    const nearby = galaxy.systemsNear(x, y, z, radius);
+    assert.ok(nearby.length >= 10);
     assert.equal(new Set(nearby.map(system => system.id)).size, nearby.length);
     assert.ok(nearby.some(({ id }) => id.startsWith('g')));
     let previous = 0;
     for (const system of nearby) {
-      const distance = Math.hypot(system.x - x, system.y - y);
+      const distance = Math.hypot(system.x - x, system.y - y, system.z - z);
       assert.ok(distance >= previous && distance <= radius);
       previous = distance;
       assert.deepEqual(independentlyGenerated.getSystem(system.id), system);
     }
-    const shifted = new Map(independentlyGenerated.systemsNear(x + GALAXY_CELL_SIZE, y, radius)
+    const shifted = new Map(independentlyGenerated.systemsNear(x + GALAXY_CELL_SIZE, y, z, radius)
       .map(system => [system.id, system]));
     const shared = nearby.filter(system => shifted.has(system.id));
     assert.ok(shared.length > 0);
     for (const system of shared) assert.deepEqual(shifted.get(system.id), system);
   }
   assert.equal(galaxy.systems.length, 25);
-  assert.equal(galaxy.getSystem('g0:0'), null);
-  assert.equal(galaxy.getSystem('g10:2\n'), null);
-  assert.equal(galaxy.getSystem('g01:2'), null);
-  assert.equal(galaxy.getSystem('g999999999999999999:-5'), null);
-  assert.deepEqual(galaxy.systemsNear(Infinity, 0), []);
-  assert.ok(galaxy.systemsNear(450, -290, 24).some(system => system.planets.at(-1).config.type === 'ice'));
+  assert.equal(galaxy.getSystem('g0:0:0'), null);
+  assert.equal(galaxy.getSystem('g10:0:2\n'), null);
+  assert.equal(galaxy.getSystem('g01:0:2'), null);
+  assert.equal(galaxy.getSystem('g999999999999999999:0:-5'), null);
+  assert.deepEqual(galaxy.systemsNear(Infinity, 0, 0), []);
+  assert.ok(galaxy.systemsNear(450, 0, -290, 24).some(system => system.planets.at(-1).config.type === 'ice'));
+  const limited = galaxy.systemsNear(450, 0, -290, 24, 5);
+  assert.equal(limited.length, 5);
+  assert.deepEqual(limited, galaxy.systemsNear(450, 0, -290, 24).slice(0, 5));
 });
 
 test('超过 32 位的网格坐标不会复用同一批行星', () => {
   const galaxy = createGalaxy(12345);
-  const source = galaxy.getSystem('g10:-8');
-  const farX = galaxy.getSystem(`g${10 + 2 ** 32}:-8`);
-  const farY = galaxy.getSystem(`g10:${-8 - 2 ** 32}`);
+  const source = galaxy.getSystem('g10:0:-8');
+  const farX = galaxy.getSystem(`g${10 + 2 ** 32}:0:-8`);
+  const farY = galaxy.getSystem(`g10:0:${-8 - 2 ** 32}`);
+  const farZ = galaxy.getSystem(`g10:${2 ** 33}:-8`);
   const terrainSeeds = (system) => system.planets.map(planet => planet.seed);
   assert.notDeepEqual(terrainSeeds(farX), terrainSeeds(source));
   assert.notDeepEqual(terrainSeeds(farY), terrainSeeds(source));
-  assert.deepEqual(galaxy.systemsNear(farY.x, farY.y, 0), [farY]);
+  assert.notDeepEqual(terrainSeeds(farZ), terrainSeeds(source));
+  assert.deepEqual(galaxy.systemsNear(farY.x, farY.y, farY.z, 0), [farY]);
 });
 
 test('所有生命星球位于各自恒星的宜居带，轨道有序且地表尺寸按区块对齐', () => {
@@ -100,7 +111,7 @@ test('所有生命星球位于各自恒星的宜居带，轨道有序且地表�
       const nearby = galaxy.systems[index + 1];
       assert.ok(nearby.planets.some(planet => planet.config.type === 'life' && planet.config.richness === richness));
     }
-    for (const system of [...galaxy.systems, ...galaxy.systemsNear(75, -80, 12)]) {
+    for (const system of [...galaxy.systems, ...galaxy.systemsNear(75, 12, -80, 12)]) {
       const { star, habitableZone: zone, planets } = system;
       assert.ok(zone.inner > 0 && zone.inner < zone.outer);
       assert.ok(Math.abs(star.luminosity / zone.inner ** 2 - 1.1) < 1e-12);

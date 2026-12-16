@@ -1,4 +1,4 @@
-import { findBody, planetMoons, systemElevationLy } from './galaxy.js';
+import { findBody, planetMoons } from './galaxy.js';
 import { bodyOrientation, orbitAngle, orbitAngularSpeed } from './orbits.js';
 import {
   APPROACH_ALTITUDE, FLIGHT_PITCH_LIMIT, HANDOFF_ALTITUDE, SURFACE_EYE, orbitRadiusAtHeight,
@@ -13,7 +13,7 @@ const TAU = 2 * Math.PI;
 const clamp = (value, min, max) => Math.max(min, Math.min(value, max));
 
 export function spaceSystemPosition(system) {
-  return { x: system.x * SPACE_UNITS_PER_LY, y: systemElevationLy(system) * SPACE_UNITS_PER_LY, z: system.y * SPACE_UNITS_PER_LY };
+  return { x: system.x * SPACE_UNITS_PER_LY, y: system.y * SPACE_UNITS_PER_LY, z: system.z * SPACE_UNITS_PER_LY };
 }
 
 export function spaceSystemRadius(system) {

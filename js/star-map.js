@@ -1,4 +1,5 @@
-import { findBody, planetMoons, systemElevationLy } from './galaxy.js';
+import * as THREE from 'three';
+import { findBody, planetMoons } from './galaxy.js';
 import { isTidallyLocked, orbitAngle, orbitPeriod, rotationAngle, rotationPeriod, solarDayPeriod } from './orbits.js';
 
 const PLANET_COLORS = {
@@ -6,8 +7,17 @@ const PLANET_COLORS = {
   scorched: '#f07a4e',
 };
 const formatNumber = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 3 });
-const MAP_SPAN = 46; // 地图较短的一边所显示的光年数。
-const MAP_INSET = 17;
+const TAU = Math.PI * 2;
+const DEG = Math.PI / 180;
+const MAP_FOV = 48;
+const MAP_MIN_DISTANCE = 9;
+const MAP_MAX_DISTANCE = 190;
+const MAP_DEFAULT_DISTANCE = 48;
+const MAP_MAX_VISIBLE = 280;
+const MAP_LABEL_DISTANCE = 42;
+const MAP_QUERY_LIMIT = 320;
+
+const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 
 function number(value) { return formatNumber.format(value); }
 
@@ -43,24 +53,95 @@ function marker(className, label, color) {
   return button;
 }
 
-/** 航线可能延伸到几个视窗以外，只绘制落在可视区的部分。 */
-function clipRoute(origin, destination, width, height) {
-  let start = 0, end = 1;
-  const dx = destination.x - origin.x, dy = destination.y - origin.y;
-  for (const [position, delta, extent] of [[origin.x, dx, width], [origin.y, dy, height]]) {
-    if (!delta) {
-      if (position < 0 || position > extent) return null;
-      continue;
-    }
-    const atStart = -position / delta, atEnd = (extent - position) / delta;
-    start = Math.max(start, Math.min(atStart, atEnd));
-    end = Math.min(end, Math.max(atStart, atEnd));
-    if (start >= end) return null;
+/** 星点与光晕共用的软圆贴图。 */
+function makeGlowTexture(size = 96) {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = size;
+  const context = canvas.getContext('2d');
+  const half = size / 2;
+  const gradient = context.createRadialGradient(half, half, 0, half, half, half);
+  gradient.addColorStop(0, 'rgba(255,255,255,1)');
+  gradient.addColorStop(0.16, 'rgba(255,255,255,0.96)');
+  gradient.addColorStop(0.38, 'rgba(255,255,255,0.42)');
+  gradient.addColorStop(0.72, 'rgba(255,255,255,0.08)');
+  gradient.addColorStop(1, 'rgba(255,255,255,0)');
+  context.fillStyle = gradient;
+  context.fillRect(0, 0, size, size);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+/** 选中、航点和当前位置的圆环贴图。 */
+function makeRingTexture(dashed = false) {
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = size;
+  const context = canvas.getContext('2d');
+  context.strokeStyle = '#ffffff';
+  context.lineWidth = 5;
+  if (dashed) context.setLineDash([13, 10]);
+  context.beginPath();
+  context.arc(size / 2, size / 2, 52, 0, TAU);
+  context.stroke();
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+function makeBackdropStars() {
+  const count = 1100;
+  const positions = new Float32Array(count * 3);
+  for (let i = 0; i < count; i++) {
+    const u = Math.random() * 2 - 1;
+    const angle = Math.random() * TAU;
+    const radius = 640 + Math.random() * 360;
+    const ring = Math.sqrt(1 - u * u);
+    positions[i * 3] = radius * ring * Math.cos(angle);
+    positions[i * 3 + 1] = radius * u;
+    positions[i * 3 + 2] = radius * ring * Math.sin(angle);
   }
-  return {
-    x: origin.x + dx * start, y: origin.y + dy * start,
-    dx: dx * (end - start), dy: dy * (end - start),
-  };
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  const material = new THREE.PointsMaterial({
+    color: 0x9fc4e0, size: 1.35, sizeAttenuation: false,
+    transparent: true, opacity: 0.55, depthWrite: false,
+  });
+  const stars = new THREE.Points(geometry, material);
+  stars.frustumCulled = false;
+  return stars;
+}
+
+function makeDashedLine(color, opacity) {
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3));
+  const material = new THREE.LineDashedMaterial({
+    color, transparent: true, opacity, dashSize: 2, gapSize: 1.4, depthWrite: false,
+  });
+  const line = new THREE.Line(geometry, material);
+  line.frustumCulled = false;
+  line.visible = false;
+  return line;
+}
+
+function setLinePoints(line, start, end) {
+  if (!line) return;
+  if (!start || !end) {
+    line.visible = false;
+    return;
+  }
+  const length = Math.hypot(end.x - start.x, end.y - start.y, end.z - start.z);
+  line.visible = length > 0.001;
+  if (!line.visible) return;
+  const position = line.geometry.attributes.position;
+  position.setXYZ(0, start.x, start.y, start.z);
+  position.setXYZ(1, end.x, end.y, end.z);
+  position.needsUpdate = true;
+  line.geometry.computeBoundingSphere();
+  const dash = clamp(length / 70, 0.55, 7);
+  line.material.dashSize = dash;
+  line.material.gapSize = dash * 0.72;
+  line.computeLineDistances();
 }
 
 export class StarMap {
@@ -70,19 +151,35 @@ export class StarMap {
     this.onTravel = onTravel;
     this.onWaypoint = onWaypoint;
     this.getSimulationTime = getSimulationTime;
-    this.orbitFrame = null;
-    this.tickOrbits = this.tickOrbits.bind(this);
+    this.mapFrame = null;
+    this.tickMap = this.tickMap.bind(this);
     this.trip = null;
+    this.map = null;
+    this.mapState = null;
+    this.viewport = null;
+    this.visibleSystems = [];
+    this.starObjects = new Map();
+    this.hitSprites = [];
+    this.systemMarkers = new Map();
+    this.planetMarkers = new Map();
+    this.query = null;
+    this.sectorSignature = null;
+    this.scaleDistance = null;
+    this.centerLabel = '';
+    this.hovered = null;
+    this.pointers = new Map();
+    this.drag = null;
+    this.pinch = null;
+    this.raycaster = new THREE.Raycaster();
+    this.pointer = new THREE.Vector2();
+
     this.elements = {
       close: root.querySelector('#starMapClose'),
       location: root.querySelector('#starMapLocation'),
       count: root.querySelector('#starMapCount'),
       sector: root.querySelector('#starSectorPlot'),
-      chart: root.querySelector('#starSectorChart'),
-      points: root.querySelector('#starSystemPoints'),
-      route: root.querySelector('#starRouteLine'),
-      waypointLine: root.querySelector('#starWaypointLine'),
-      pilot: root.querySelector('#starPilotMarker'),
+      canvas: root.querySelector('#starSectorCanvas'),
+      labels: root.querySelector('#starSectorLabels'),
       scale: root.querySelector('#starScale'),
       chartCenter: root.querySelector('#starChartCenter'),
       systems: root.querySelector('#starSystemList'),
@@ -103,9 +200,7 @@ export class StarMap {
     this.elements.close.addEventListener('click', () => this.onClose());
     this.elements.travel.addEventListener('click', () => this.travel());
     this.elements.waypoint.addEventListener('click', () => this.setWaypoint());
-    this.elements.center.addEventListener('click', () => {
-      if (!this.isTravelling) this.setCenter(this.anchor.x, this.anchor.y);
-    });
+    this.elements.center.addEventListener('click', () => this.resetView());
     for (const button of this.panButtons) {
       const [x, y] = button.dataset.pan.split(',').map(Number);
       button.addEventListener('click', () => this.pan(x, y));
@@ -117,14 +212,29 @@ export class StarMap {
     const { sector } = this.elements;
     sector.addEventListener('keydown', (event) => {
       const direction = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowDown: [0, -1], ArrowUp: [0, 1] }[event.key];
-      if (!direction) return;
-      event.preventDefault();
-      this.pan(...direction);
+      if (direction) {
+        event.preventDefault();
+        this.pan(...direction);
+        return;
+      }
+      if (event.key === '+' || event.key === '=') {
+        event.preventDefault();
+        this.zoomBy(0.82);
+      } else if (event.key === '-' || event.key === '_') {
+        event.preventDefault();
+        this.zoomBy(1.22);
+      }
     });
     sector.addEventListener('pointerdown', (event) => this.startDrag(event));
-    sector.addEventListener('pointermove', (event) => this.updateDrag(event));
+    sector.addEventListener('pointermove', (event) => this.updatePointer(event));
     sector.addEventListener('pointerup', (event) => this.endDrag(event, true));
+    sector.addEventListener('pointercancel', (event) => this.endDrag(event, false));
     sector.addEventListener('lostpointercapture', (event) => this.endDrag(event, false));
+    sector.addEventListener('pointerleave', () => {
+      if (!this.drag && !this.pinch) this.setHover(null);
+    });
+    sector.addEventListener('wheel', (event) => this.onWheel(event), { passive: false });
+    sector.addEventListener('contextmenu', (event) => event.preventDefault());
     const resize = new ResizeObserver(() => {
       if (root.open) this.layoutSector();
     });
@@ -133,17 +243,77 @@ export class StarMap {
 
   get isTravelling() { return this.trip !== null; }
 
+  get mapCamera() { return this.map?.camera ?? null; }
+
+  initMap() {
+    if (this.map) return;
+    const { canvas } = this.elements;
+    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setClearColor(0x000000, 0);
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(MAP_FOV, 1, 0.1, 1600);
+    const starGroup = new THREE.Group();
+    scene.add(starGroup);
+
+    // 银道面参考网格。它跟随焦点平移，但不进入星空球。
+    const grid = new THREE.GridHelper(240, 24, 0x3a627d, 0x1f3548);
+    grid.material.transparent = true;
+    grid.material.opacity = 0.24;
+    grid.material.depthWrite = false;
+    scene.add(grid);
+
+    const backdrop = makeBackdropStars();
+    scene.add(backdrop);
+
+    const textures = {
+      glow: makeGlowTexture(),
+      ring: makeRingTexture(false),
+      dashed: makeRingTexture(true),
+    };
+    const route = makeDashedLine(0x83e5e8, 0.8);
+    const waypointLine = makeDashedLine(0xf8cb7e, 0.8);
+    scene.add(route, waypointLine);
+
+    const pilot = new THREE.Mesh(
+      new THREE.OctahedronGeometry(1.15, 0),
+      new THREE.MeshBasicMaterial({ color: 0x7ce7f1, toneMapped: false }),
+    );
+    pilot.visible = false;
+    const pilotRing = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: textures.ring, color: 0x7ce7f1, transparent: true, opacity: 0.9,
+      depthWrite: false, blending: THREE.AdditiveBlending,
+    }));
+    pilotRing.scale.setScalar(5.2);
+    pilotRing.visible = false;
+    scene.add(pilot, pilotRing);
+
+    const travelDot = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: textures.glow, color: 0xffffff, transparent: true, opacity: 1,
+      depthWrite: false, blending: THREE.AdditiveBlending,
+    }));
+    travelDot.scale.setScalar(4.5);
+    travelDot.visible = false;
+    scene.add(travelDot);
+
+    this.map = { renderer, scene, camera, starGroup, grid, backdrop, textures, route, waypointLine, pilot, pilotRing, travelDot };
+    this.mapState = {
+      focus: new THREE.Vector3(), yaw: 0.72, pitch: 0.5, distance: MAP_DEFAULT_DISTANCE,
+    };
+  }
+
   open({ galaxy, currentSystemId, currentPlanetId, currentLocationLabel, position, waypoint, canSetWaypoint = !!this.onWaypoint }) {
     if (this.root.open) return;
     this.galaxy = galaxy;
     this.currentSystem = galaxy.getSystem(currentSystemId);
     this.currentPlanet = findBody(this.currentSystem, currentPlanetId);
-    this.position = Number.isFinite(position?.x) && Number.isFinite(position?.y)
-      ? { x: position.x, y: position.y, elevationLy: position.elevationLy }
-      : this.currentSystem;
-    this.anchor = this.position ?? { x: 0, y: 0 };
+    this.position = [position?.x, position?.y, position?.z].every(Number.isFinite)
+      ? { x: position.x, y: position.y, z: position.z }
+      : this.currentSystem
+        ? { x: this.currentSystem.x, y: this.currentSystem.y, z: this.currentSystem.z }
+        : null;
+    this.anchor = this.position ?? { x: 0, y: 0, z: 0 };
     this.elements.center.textContent = this.position ? '回到当前位置' : '回到家园星区';
-    this.center = { x: this.anchor.x, y: this.anchor.y };
     this.canSetWaypoint = canSetWaypoint && !!this.onWaypoint;
     this.waypointSystem = waypoint ? galaxy.getSystem(waypoint.systemId) : null;
     this.waypoint = this.waypointSystem
@@ -152,183 +322,554 @@ export class StarMap {
     this.system = null;
     this.viewport = null;
     this.systemMarkers = new Map();
+    this.planetMarkers = new Map();
+    this.visibleSystems = [];
+    this.sectorSignature = null;
+    this.query = null;
+    this.scaleDistance = null;
+    this.hovered = null;
+    this.clearStarObjects();
     this.elements.location.textContent = this.currentPlanet
       ? `当前位置 · ${this.currentSystem.name} / ${this.currentPlanet.name}`
       : `当前位置 · ${currentLocationLabel ?? '历史地表'}`;
     this.root.showModal();
-    const [nearest] = galaxy.systemsNear(this.anchor.x, this.anchor.y);
+    this.initMap();
+    this.resetView(false);
+
+    const [nearest] = galaxy.systemsNear(this.anchor.x, this.anchor.y, this.anchor.z, 44, 1);
     const initial = this.waypointSystem ?? this.currentSystem ?? nearest ?? galaxy.getSystem(galaxy.homeSystemId);
+    this.layoutSector();
     this.selectSystem(initial);
     if (this.waypoint && initial.id === this.waypoint.systemId) {
       this.selectPlanet(findBody(initial, this.waypoint.planetId));
     }
-    this.layoutSector();
-    if (this.orbitFrame === null) this.orbitFrame = requestAnimationFrame(this.tickOrbits);
+    if (this.mapFrame === null) this.mapFrame = requestAnimationFrame(this.tickMap);
   }
 
   close() {
-    if (this.orbitFrame !== null) {
-      cancelAnimationFrame(this.orbitFrame);
-      this.orbitFrame = null;
+    if (this.mapFrame !== null) {
+      cancelAnimationFrame(this.mapFrame);
+      this.mapFrame = null;
     }
     this.trip = null;
     delete this.root.dataset.travel;
     this.stopDrag();
+    this.setHover(null);
+    if (this.map) {
+      setLinePoints(this.map.route, null, null);
+      setLinePoints(this.map.waypointLine, null, null);
+    }
+    this.clearStarObjects();
+    this.systemMarkers = new Map();
+    this.visibleSystems = [];
+    this.sectorSignature = null;
+    this.query = null;
     this.root.close();
   }
 
-  setCenter(x, y) {
-    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
-    this.center = { x, y };
-    this.layoutSector();
+  clearStarObjects() {
+    for (const object of this.starObjects.values()) this.disposeStarObject(object);
+    this.starObjects = new Map();
+    this.hitSprites = [];
+    this.elements.labels?.replaceChildren();
+  }
+
+  disposeStarObject(object) {
+    object.group.removeFromParent();
+    for (const sprite of [object.star, object.glow, object.selectedRing, object.waypointRing, object.currentRing]) {
+      sprite.material?.dispose();
+    }
+    object.label.remove();
+  }
+
+  resetView(refresh = true) {
+    if (!this.mapState) return;
+    const focus = this.position ?? this.anchor;
+    this.mapState.focus.set(focus.x, focus.y, focus.z);
+    this.mapState.yaw = 0.72;
+    this.mapState.pitch = 0.5;
+    this.mapState.distance = MAP_DEFAULT_DISTANCE;
+    this.query = null;
+    if (refresh) {
+      this.layoutSector();
+      this.refreshVisibleSystems(true);
+    }
   }
 
   pan(dx, dy) {
-    if (this.isTravelling || !this.viewport) return;
-    const { width, height, pixelsPerLy } = this.viewport;
-    this.setCenter(this.center.x + dx * width * 0.64 / pixelsPerLy,
-      this.center.y + dy * height * 0.64 / pixelsPerLy);
+    if (this.isTravelling || !this.mapState) return;
+    this.mapState.yaw -= dx * 0.34;
+    this.mapState.pitch = clamp(this.mapState.pitch + dy * 0.28, -1.34, 1.34);
+  }
+
+  zoomBy(factor) {
+    if (this.isTravelling || !this.mapState) return;
+    this.mapState.distance = clamp(this.mapState.distance * factor, MAP_MIN_DISTANCE, MAP_MAX_DISTANCE);
+    this.query = null;
+  }
+
+  onWheel(event) {
+    if (this.isTravelling || !this.mapState) return;
+    event.preventDefault();
+    this.zoomBy(Math.exp(event.deltaY * 0.0012));
   }
 
   startDrag(event) {
-    if (event.button !== 0 || !event.isPrimary || this.isTravelling || !this.viewport
-      || event.target.closest('button')) return;
-    this.drag = { id: event.pointerId, x: event.clientX, y: event.clientY, dx: 0, dy: 0 };
+    if (this.isTravelling || !this.mapState) return;
+    if (event.button !== 0 && event.button !== 1 && event.button !== 2) return;
+    if (event.target.closest?.('button')) return;
+    this.pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
     this.elements.sector.setPointerCapture(event.pointerId);
-    this.elements.sector.dataset.dragging = '';
+    if (this.pointers.size === 1) {
+      this.drag = {
+        id: event.pointerId,
+        x: event.clientX,
+        y: event.clientY,
+        mode: event.button === 0 && !event.shiftKey ? 'orbit' : 'pan',
+        moved: false,
+      };
+      this.elements.sector.dataset.dragging = '';
+    } else if (this.pointers.size === 2) {
+      this.beginPinch();
+    }
+  }
+
+  beginPinch() {
+    const [a, b] = [...this.pointers.values()];
+    this.pinch = {
+      distance: Math.hypot(a.x - b.x, a.y - b.y),
+      center: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 },
+      zoom: this.mapState.distance,
+    };
+    this.drag = null;
+  }
+
+  updatePointer(event) {
+    if (this.pointers.has(event.pointerId)) {
+      this.updateDrag(event);
+      return;
+    }
+    this.setHover(this.pickSystem(event));
   }
 
   updateDrag(event) {
-    const drag = this.drag;
-    if (event.pointerId !== drag?.id) return;
-    drag.dx = event.clientX - drag.x;
-    drag.dy = event.clientY - drag.y;
-    this.elements.chart.style.transform = `translate(${drag.dx}px, ${drag.dy}px)`;
+    const pointer = this.pointers.get(event.pointerId);
+    if (!pointer) return;
+    pointer.x = event.clientX;
+    pointer.y = event.clientY;
+    if (this.pinch && this.pointers.size === 2) {
+      const [a, b] = [...this.pointers.values()];
+      const distance = Math.max(1, Math.hypot(a.x - b.x, a.y - b.y));
+      const center = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+      this.mapState.distance = clamp(this.pinch.zoom * (this.pinch.distance / distance), MAP_MIN_DISTANCE, MAP_MAX_DISTANCE);
+      this.panPixels(center.x - this.pinch.center.x, center.y - this.pinch.center.y);
+      this.pinch.center = center;
+      this.query = null;
+      return;
+    }
+    if (!this.drag || event.pointerId !== this.drag.id) return;
+    const dx = event.clientX - this.drag.x;
+    const dy = event.clientY - this.drag.y;
+    if (Math.abs(dx) + Math.abs(dy) > 2) this.drag.moved = true;
+    if (this.drag.mode === 'orbit') {
+      this.mapState.yaw -= dx * 0.006;
+      this.mapState.pitch = clamp(this.mapState.pitch + dy * 0.005, -1.34, 1.34);
+    } else {
+      this.panPixels(dx, dy);
+    }
+    this.drag.x = event.clientX;
+    this.drag.y = event.clientY;
+  }
+
+  panPixels(dx, dy) {
+    if (!this.viewport || !this.mapState) return;
+    const { height } = this.viewport;
+    const scale = 2 * this.mapState.distance * Math.tan(MAP_FOV * DEG / 2) / Math.max(1, height);
+    this.updateMapCamera();
+    const right = new THREE.Vector3().setFromMatrixColumn(this.mapCamera.matrixWorld, 0);
+    const up = new THREE.Vector3().setFromMatrixColumn(this.mapCamera.matrixWorld, 1);
+    this.mapState.focus.addScaledVector(right, -dx * scale);
+    this.mapState.focus.addScaledVector(up, dy * scale);
+    this.query = null;
   }
 
   endDrag(event, commit) {
-    if (event.pointerId !== this.drag?.id) return;
-    this.updateDrag(event);
-    const { dx, dy } = this.drag;
-    this.stopDrag();
-    if (!commit || Math.hypot(dx, dy) < 3) return;
-    const scale = this.viewport.pixelsPerLy;
-    this.setCenter(this.center.x - dx / scale, this.center.y + dy / scale);
+    if (!this.pointers.has(event.pointerId)) return;
+    const dragged = this.drag?.id === event.pointerId ? this.drag.moved : !!this.pinch;
+    this.pointers.delete(event.pointerId);
+    const { sector } = this.elements;
+    if (sector.hasPointerCapture(event.pointerId)) sector.releasePointerCapture(event.pointerId);
+    if (this.pointers.size === 0) {
+      this.drag = null;
+      this.pinch = null;
+      delete sector.dataset.dragging;
+      if (commit && !dragged) {
+        const id = this.pickSystem(event);
+        const system = id ? this.galaxy.getSystem(id) : null;
+        if (system) this.selectSystem(system);
+      }
+      return;
+    }
+    if (this.pointers.size === 1) {
+      const [id, point] = this.pointers.entries().next().value;
+      this.pinch = null;
+      this.drag = { id, x: point.x, y: point.y, mode: 'orbit', moved: true };
+    }
   }
 
   stopDrag() {
-    const id = this.drag?.id;
-    this.drag = null;
     const { sector } = this.elements;
-    if (id !== undefined && sector.hasPointerCapture(id)) sector.releasePointerCapture(id);
+    for (const id of this.pointers.keys()) {
+      if (sector.hasPointerCapture(id)) sector.releasePointerCapture(id);
+    }
+    this.pointers.clear();
+    this.drag = null;
+    this.pinch = null;
     delete sector.dataset.dragging;
-    this.elements.chart.style.transform = '';
+  }
+
+  pickSystem(event) {
+    if (!this.map || !this.viewport || !this.hitSprites.length) return null;
+    const rect = this.elements.sector.getBoundingClientRect();
+    if (!rect.width || !rect.height) return null;
+    this.pointer.set(
+      (event.clientX - rect.left) / rect.width * 2 - 1,
+      -((event.clientY - rect.top) / rect.height) * 2 + 1,
+    );
+    this.raycaster.setFromCamera(this.pointer, this.mapCamera);
+    const hit = this.raycaster.intersectObjects(this.hitSprites, false)[0];
+    return hit?.object.userData.systemId ?? null;
+  }
+
+  setHover(id) {
+    if (this.hovered === id) return;
+    this.hovered = id;
+    this.elements.sector.style.cursor = id ? 'pointer' : '';
+  }
+
+  layoutSector() {
+    const { sector } = this.elements;
+    const { clientWidth: width, clientHeight: height } = sector;
+    if (width < 80 || height < 70 || !this.map) return;
+    const previous = this.viewport;
+    const resized = !previous || previous.width !== width || previous.height !== height;
+    this.viewport = { width, height };
+    this.map.renderer.setSize(width, height, false);
+    this.map.camera.aspect = width / height;
+    this.map.camera.updateProjectionMatrix();
+    this.updateMapCamera();
+    if (resized || !this.query) this.refreshVisibleSystems(true);
+    this.updateScale();
+  }
+
+  updateScale() {
+    if (!this.viewport || !this.mapState) return;
+    const { height } = this.viewport;
+    const pixelsPerLy = height / (2 * this.mapState.distance * Math.tan(MAP_FOV * DEG / 2));
+    const steps = [1, 2, 5, 10, 20, 50, 100, 200];
+    let length = steps[0];
+    for (const step of steps) if (step * pixelsPerLy <= 150) length = step;
+    if (length * pixelsPerLy < 26) {
+      length = steps.find((step) => step * pixelsPerLy >= 26) ?? steps.at(-1);
+    }
+    this.elements.scale.textContent = `${length} 光年`;
+    this.elements.scale.style.width = `${length * pixelsPerLy}px`;
+    this.scaleDistance = this.mapState.distance;
+  }
+
+  updateMapCamera() {
+    if (!this.map || !this.mapState) return;
+    const { focus, yaw, pitch, distance } = this.mapState;
+    const horizontal = Math.cos(pitch);
+    this.mapCamera.position.set(
+      focus.x + distance * horizontal * Math.sin(yaw),
+      focus.y + distance * Math.sin(pitch),
+      focus.z + distance * horizontal * Math.cos(yaw),
+    );
+    this.mapCamera.lookAt(focus);
+    this.mapCamera.updateMatrixWorld();
+    this.map.grid.position.set(focus.x, 0, focus.z);
+    this.map.backdrop.position.copy(this.mapCamera.position);
+  }
+
+  refreshVisibleSystems(force = false) {
+    if (!this.map || !this.mapState || !this.galaxy || !this.viewport) return;
+    const { focus, distance } = this.mapState;
+    const aspect = Math.max(1, this.mapCamera.aspect);
+    const radius = clamp(distance * Math.tan(MAP_FOV * DEG / 2) * aspect * 1.15 + 10, 18, 120);
+    const previous = this.query;
+    if (!force && previous
+      && previous.focus.distanceToSquared(focus) < 4 && Math.abs(previous.radius - radius) < 4) return;
+    this.query = { focus: focus.clone(), radius };
+    let nearby;
+    try {
+      nearby = this.galaxy.systemsNear(focus.x, focus.y, focus.z, radius, MAP_QUERY_LIMIT);
+    } catch {
+      nearby = this.galaxy.systemsNear(focus.x, focus.y, focus.z, radius * 0.55, MAP_QUERY_LIMIT);
+      this.query.radius = radius * 0.55;
+    }
+    const visible = nearby.slice(0, MAP_MAX_VISIBLE);
+    const seen = new Set(visible.map((system) => system.id));
+    for (const system of [this.currentSystem, this.system, this.waypointSystem]) {
+      if (system && !seen.has(system.id)) {
+        visible.push(system);
+        seen.add(system.id);
+      }
+    }
+    this.renderSector(visible);
   }
 
   renderSector(visible) {
-    const { points, systems } = this.elements;
-    this.systemMarkers = new Map();
-    points.replaceChildren();
+    const { systems, count } = this.elements;
+    this.visibleSystems = visible;
+    const signature = visible.map((system) => system.id).join('|');
+    if (signature === this.sectorSignature) return;
+    this.sectorSignature = signature;
+
+    const ids = new Set(visible.map((system) => system.id));
+    for (const [id, object] of this.starObjects) {
+      if (ids.has(id)) continue;
+      this.disposeStarObject(object);
+      this.starObjects.delete(id);
+    }
+    for (const system of visible) {
+      if (!this.starObjects.has(system.id)) this.createStarObject(system);
+    }
+    this.hitSprites = [...this.starObjects.values()].flatMap((object) => [object.glow, object.star]);
+
     systems.replaceChildren();
+    this.systemMarkers = new Map();
     for (const system of visible) {
       const { name, star, id } = system;
-      const point = marker('star-point', name, star.color);
-      point.tabIndex = -1;
-      point.style.setProperty('--marker-size', `${7 + Math.min(4, Math.sqrt(star.luminosity))}px`);
       const chip = marker('star-chip', name, star.color);
       const spectral = document.createElement('small');
       spectral.textContent = star.spectralType;
       chip.append(spectral);
-      for (const button of [point, chip]) {
-        button.dataset.system = id;
-        if (this.currentPlanet && id === this.currentSystem.id) button.dataset.current = '';
-        button.title = `${name} · ${star.spectralType} ${star.label}`;
-        button.setAttribute('aria-label', button.title);
-        button.addEventListener('click', () => this.selectSystem(system));
-      }
-      const position = this.project(system);
-      point.style.left = `${position.x}px`;
-      point.style.top = `${position.y}px`;
-      if (position.y < 35) point.dataset.labelBelow = '';
-      this.systemMarkers.set(id, { point, chip });
-      points.append(point);
+      chip.dataset.system = id;
+      if (this.currentPlanet && id === this.currentSystem?.id) chip.dataset.current = '';
+      chip.title = `${name} · ${star.spectralType} ${star.label}`;
+      chip.setAttribute('aria-label', chip.title);
+      chip.addEventListener('click', () => this.selectSystem(system));
+      this.systemMarkers.set(id, { chip });
       systems.append(chip);
     }
     this.updateSystemMarkers();
-    this.elements.count.textContent = `视野内 ${visible.length} 个恒星系`;
+    count.textContent = `视野内 ${visible.length} 个恒星系`;
     systems.scrollTop = 0;
   }
 
-  layoutSector() {
-    const { sector, scale: scaleMarker } = this.elements;
-    const { clientWidth: width, clientHeight: height } = sector;
-    if (width < 80 || height < 70) return;
-    const { x, y } = this.center;
-    const previous = this.viewport;
-    if (previous?.width === width && previous.height === height
-      && previous.x === x && previous.y === y) return;
-    const pixelsPerLy = (Math.min(width, height) - MAP_INSET * 2) / MAP_SPAN;
-    this.viewport = { width, height, pixelsPerLy, x, y };
-    const halfX = (width / 2 - MAP_INSET) / pixelsPerLy;
-    const halfY = (height / 2 - MAP_INSET) / pixelsPerLy;
-    const visible = this.galaxy.systemsNear(x, y, Math.hypot(halfX, halfY))
-      .filter(system => Math.abs(system.x - x) <= halfX && Math.abs(system.y - y) <= halfY);
-    this.renderSector(visible);
-    const { pilot } = this.elements;
-    pilot.hidden = !this.position || !!this.currentPlanet;
-    if (!pilot.hidden) {
-      const position = this.project(this.position);
-      pilot.hidden = position.x < 0 || position.y < 0 || position.x > width || position.y > height;
-      pilot.style.left = `${position.x}px`;
-      pilot.style.top = `${position.y}px`;
-    }
-    scaleMarker.textContent = '10 光年';
-    scaleMarker.style.width = `${10 * pixelsPerLy}px`;
-    this.elements.chartCenter.textContent = `X ${number(Math.round(x))} · Y ${number(Math.round(y))} 光年`;
-    this.renderRoutes();
-  }
+  createStarObject(system) {
+    const { textures } = this.map;
+    const group = new THREE.Group();
+    group.position.set(system.x, system.y, system.z);
+    const color = new THREE.Color(system.star.color);
+    const size = 0.65 + 0.78 * Math.sqrt(system.star.luminosity);
 
-  project(position) {
-    const { width, height, pixelsPerLy, x, y } = this.viewport;
-    return { x: width / 2 + (position.x - x) * pixelsPerLy,
-      y: height / 2 - (position.y - y) * pixelsPerLy };
-  }
+    const glow = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: textures.glow, color, transparent: true, opacity: 0.28,
+      depthWrite: false, blending: THREE.AdditiveBlending,
+    }));
+    glow.scale.setScalar(size * 4.4);
+    glow.userData.systemId = system.id;
 
-  drawRoute(line, destination) {
-    line.hidden = true;
-    if (!this.position || !destination || !this.viewport) return;
-    const { width, height } = this.viewport;
-    const clipped = clipRoute(this.project(this.position), this.project(destination), width, height);
-    line.hidden = !clipped || Math.hypot(clipped.dx, clipped.dy) < 1;
-    if (line.hidden) return;
-    const { x, y, dx, dy } = clipped;
-    line.style.left = `${x}px`;
-    line.style.top = `${y}px`;
-    line.style.width = `${Math.hypot(dx, dy)}px`;
-    line.style.transform = `rotate(${Math.atan2(dy, dx)}rad)`;
-  }
+    const star = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: textures.glow, color, transparent: true, opacity: 0.96,
+      depthWrite: false, blending: THREE.AdditiveBlending,
+    }));
+    star.scale.setScalar(size);
+    star.userData.systemId = system.id;
 
-  renderRoutes() {
-    this.drawRoute(this.elements.waypointLine, this.waypointSystem);
-    const sameRoute = this.waypointSystem?.id === this.system?.id;
-    this.drawRoute(this.elements.route, sameRoute && !this.isTravelling ? null : this.system);
+    const ringMaterial = (ringColor) => new THREE.SpriteMaterial({
+      map: textures.ring, color: ringColor, transparent: true, opacity: 0.92,
+      depthWrite: false, blending: THREE.AdditiveBlending,
+    });
+    const selectedRing = new THREE.Sprite(ringMaterial(0x97ebef));
+    selectedRing.scale.setScalar(size * 4.8);
+    selectedRing.visible = false;
+    const waypointRing = new THREE.Sprite(ringMaterial(0xf8cb7e));
+    waypointRing.scale.setScalar(size * 5.5);
+    waypointRing.visible = false;
+    const currentRing = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: textures.dashed, color: 0xd7fbff, transparent: true, opacity: 0.88,
+      depthWrite: false, blending: THREE.AdditiveBlending,
+    }));
+    currentRing.scale.setScalar(size * 3.8);
+    currentRing.visible = false;
+
+    group.add(glow, star, selectedRing, waypointRing, currentRing);
+    this.map.starGroup.add(group);
+
+    const label = document.createElement('button');
+    label.type = 'button';
+    label.tabIndex = -1;
+    label.className = 'star-3d-label';
+    label.dataset.system = system.id;
+    const name = document.createElement('span');
+    name.textContent = system.name;
+    const spectral = document.createElement('small');
+    spectral.textContent = system.star.spectralType;
+    label.append(name, spectral);
+    label.title = `${system.name} · ${system.star.spectralType} ${system.star.label}`;
+    label.setAttribute('aria-label', label.title);
+    label.addEventListener('click', (event) => {
+      event.stopPropagation();
+      this.selectSystem(system);
+    });
+    label.addEventListener('pointerdown', (event) => event.stopPropagation());
+    this.elements.labels.append(label);
+
+    const object = {
+      system, group, glow, star, selectedRing, waypointRing, currentRing, label, size,
+      labelWidth: 16 + [...system.name].length * 9.8 + system.star.spectralType.length * 5.4,
+    };
+    this.starObjects.set(system.id, object);
+    return object;
   }
 
   updateSystemMarkers() {
-    for (const [id, { point, chip }] of this.systemMarkers) {
-      for (const marker of [point, chip]) {
-        marker.setAttribute('aria-pressed', id === this.system?.id);
-        marker.toggleAttribute('data-waypoint', id === this.waypoint?.systemId);
-      }
+    for (const [id, { chip }] of this.systemMarkers) {
+      chip.setAttribute('aria-pressed', String(id === this.system?.id));
+      chip.toggleAttribute('data-waypoint', id === this.waypoint?.systemId);
     }
   }
 
+  updateMapVisuals() {
+    if (!this.map || !this.mapState) return;
+    const { pilot, pilotRing, travelDot } = this.map;
+    if (this.position) {
+      pilot.visible = true;
+      pilotRing.visible = true;
+      pilot.position.set(this.position.x, this.position.y, this.position.z);
+      pilotRing.position.copy(pilot.position);
+      pilot.rotation.y += 0.012;
+    } else {
+      pilot.visible = false;
+      pilotRing.visible = false;
+    }
+
+    for (const object of this.starObjects.values()) {
+      const id = object.system.id;
+      const selected = id === this.system?.id;
+      const current = id === this.currentSystem?.id;
+      const waypoint = id === this.waypoint?.systemId;
+      const hovered = id === this.hovered;
+      object.selectedRing.visible = selected;
+      object.waypointRing.visible = waypoint;
+      object.currentRing.visible = current;
+      object.glow.material.opacity = hovered ? 0.58 : 0.28;
+      object.star.material.opacity = hovered ? 1 : 0.96;
+    }
+
+    if (this.trip) {
+      const progress = clamp((performance.now() - this.trip.started) / Math.max(1, this.trip.duration), 0, 1);
+      const start = this.trip.from;
+      const end = this.trip.system;
+      travelDot.visible = true;
+      travelDot.position.set(
+        start.x + (end.x - start.x) * progress,
+        start.y + (end.y - start.y) * progress,
+        start.z + (end.z - start.z) * progress,
+      );
+    } else {
+      travelDot.visible = false;
+    }
+  }
+
+  updateLabels() {
+    if (!this.viewport || !this.map) return;
+    const { width, height } = this.viewport;
+    const namesVisible = this.mapState.distance < MAP_LABEL_DISTANCE;
+    const cameraPosition = this.mapCamera.position;
+    const entries = [];
+    for (const object of this.starObjects.values()) {
+      const { label, group, system } = object;
+      const projected = group.position.clone().project(this.mapCamera);
+      const selected = system.id === this.system?.id;
+      const current = system.id === this.currentSystem?.id;
+      const waypoint = system.id === this.waypoint?.systemId;
+      const hovered = system.id === this.hovered;
+      const major = selected || current || waypoint || hovered;
+      label.classList.toggle('is-major', major);
+      label.setAttribute('aria-pressed', String(selected));
+      label.toggleAttribute('data-waypoint', waypoint);
+      label.toggleAttribute('data-current', current);
+      const onScreen = projected.z > -1 && projected.z < 1
+        && projected.x > -1.08 && projected.x < 1.08
+        && projected.y > -1.08 && projected.y < 1.08;
+      if (!onScreen || (!namesVisible && !major)) {
+        label.classList.remove('is-visible');
+        continue;
+      }
+      entries.push({
+        label,
+        x: (projected.x * 0.5 + 0.5) * width,
+        y: (-projected.y * 0.5 + 0.5) * height,
+        priority: selected ? 0 : waypoint ? 1 : current ? 2 : hovered ? 3 : 4,
+        width: object.labelWidth,
+        cameraDistance: cameraPosition.distanceToSquared(group.position),
+      });
+    }
+
+    // 近景显示全部星名时按优先级贪心避让，避免标签堆叠成一片。
+    entries.sort((a, b) => a.priority - b.priority || a.cameraDistance - b.cameraDistance);
+    const boxes = [];
+    for (const entry of entries) {
+      const top = entry.y + 12;
+      const left = entry.x - entry.width / 2;
+      let visible = left >= 1 && left + entry.width <= width - 1
+        && top >= 1 && top + 18 <= height - 1;
+      if (visible) {
+        for (const box of boxes) {
+          if (left < box.right + 2 && left + entry.width + 2 > box.left
+            && top < box.bottom + 2 && top + 18 + 2 > box.top) {
+            visible = false;
+            break;
+          }
+        }
+      }
+      entry.label.classList.toggle('is-visible', visible);
+      if (!visible) continue;
+      boxes.push({ left, right: left + entry.width, top, bottom: top + 18 });
+      entry.label.style.left = `${entry.x}px`;
+      entry.label.style.top = `${top}px`;
+    }
+  }
+
+  updateRoutes() {
+    if (!this.map) return;
+    const selected = this.system;
+    const waypoint = this.waypointSystem;
+    const sameRoute = waypoint && selected && waypoint.id === selected.id;
+    setLinePoints(this.map.waypointLine, this.position, waypoint);
+    setLinePoints(this.map.route, sameRoute && !this.isTravelling ? null : this.position, selected);
+  }
+
+  tickMap() {
+    this.mapFrame = null;
+    if (!this.root.open) return;
+    this.updateOrbitPositions();
+    this.updateMapCamera();
+    this.refreshVisibleSystems();
+    this.updateMapVisuals();
+    this.updateLabels();
+    this.updateRoutes();
+    if (this.scaleDistance !== this.mapState.distance) this.updateScale();
+    const focus = this.mapState.focus;
+    const label = `X ${Math.round(focus.x)} · Y ${Math.round(focus.y)} · Z ${Math.round(focus.z)} 光年`;
+    if (label !== this.centerLabel) {
+      this.centerLabel = label;
+      this.elements.chartCenter.textContent = label;
+    }
+    this.map.renderer.render(this.map.scene, this.map.camera);
+    this.mapFrame = requestAnimationFrame(this.tickMap);
+  }
+
   selectSystem(system) {
-    if (this.isTravelling || this.system?.id === system.id) return;
+    if (!system || this.isTravelling || this.system?.id === system.id) return;
     this.system = system;
     this.updateSystemMarkers();
     this.renderOrbits();
-    this.renderRoutes();
+    this.updateRoutes();
     const preferred = system.id === this.currentSystem?.id && this.currentPlanet
       ? findBody(system, this.currentPlanet.id)
       : system.planets.find(planet => planet.config.type === 'life');
@@ -464,13 +1005,6 @@ export class StarMap {
     }
   }
 
-  tickOrbits() {
-    this.orbitFrame = null;
-    if (!this.root.open) return;
-    this.updateOrbitPositions();
-    this.orbitFrame = requestAnimationFrame(this.tickOrbits);
-  }
-
   selectPlanet(planet) {
     if (this.isTravelling) return;
     this.planet = planet;
@@ -489,11 +1023,9 @@ export class StarMap {
   }
 
   routeDistance() {
-    const { system, position, currentSystem } = this;
-    if (!position) return null;
-    const elevation = Number.isFinite(position.elevationLy) ? position.elevationLy
-      : currentSystem ? systemElevationLy(currentSystem) : 0;
-    return Math.hypot(system.x - position.x, system.y - position.y, systemElevationLy(system) - elevation);
+    const { system, position } = this;
+    if (!position || !system) return null;
+    return Math.hypot(system.x - position.x, system.y - position.y, system.z - position.z);
   }
 
   renderDestination() {
@@ -561,16 +1093,19 @@ export class StarMap {
   async travel() {
     if (this.elements.travel.disabled) return;
     const { system, planet } = this;
-    const trip = { system, planet };
     const interstellar = system.id !== this.currentSystem?.id;
     const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
     const jumpDuration = Math.min(1800, Math.round(800 + (this.routeDistance() ?? 0) * 22));
     const duration = reducedMotion ? 80 : interstellar ? jumpDuration : 420;
+    const trip = {
+      system, planet, from: this.position ?? this.currentSystem, duration,
+      started: performance.now(),
+    };
     this.trip = trip;
     this.root.dataset.travel = interstellar ? 'jump' : 'landing';
     this.root.style.setProperty('--travel-duration', `${duration}ms`);
     this.setStatus(interstellar ? `正在跃迁前往 ${system.name}` : `正在接近 ${planet.name}`);
-    this.renderRoutes();
+    this.updateRoutes();
     this.renderDestination();
     await new Promise(resolve => setTimeout(resolve, duration));
     if (this.trip !== trip) return;
@@ -586,7 +1121,7 @@ export class StarMap {
     if (outcome === false || typeof outcome === 'string') {
       this.trip = null;
       delete this.root.dataset.travel;
-      this.renderRoutes();
+      this.updateRoutes();
       this.setStatus(outcome || '航程未完成，请重试。');
       this.renderDestination();
     }

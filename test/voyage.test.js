@@ -129,7 +129,7 @@ test('飞行座标和远区航点随最近出发地恢复，显式地表地址�
   assert.ok(writeSave(ordinary, { ...checkpoint(1535, BLOCK.LEAVES), seed: 73 }));
   const oldRecord = loadSave(ordinary);
   const home = enter('galaxy=73');
-  const target = home.galaxy.getSystem('g-201:452');
+  const target = home.galaxy.getSystem('g-201:0:452');
   const body = target.planets[1];
   const flight = {
     x: -72134.125, y: 563.2, z: 123456.75, yaw: 1, pitch: 0.25,
@@ -234,9 +234,9 @@ test('生存和创造保存太空检查点、入层飞行和着陆后的状态',
 
 test('飞入其他行星时只更新目的地落点，各行星改动和旅行物品分别保留', (t) => {
   const storage = memoryStorage(t);
-  const remote = enter('galaxy=-77&system=g301:-202&body=p1');
+  const remote = enter('galaxy=-77&system=g301:0:-202&body=p1');
   const remoteState = { ...checkpoint(39, BLOCK.GOLD_ORE), signs: { '0,12,0': '远方居所' } };
-  assert.equal(remote.system.id, 'g301:-202');
+  assert.equal(remote.system.id, 'g301:0:-202');
   assert.ok(remote.voyage.save(remote.system, remote.body, remoteState));
   const home = enter('galaxy=-77&system=home&body=p2');
   // 同一地址由独立模型对象解析，星系和行星不依赖对象引用。
@@ -322,7 +322,7 @@ test('入层落点接收展开坐标，正好过南北极的存档在同一张�
   assert.ok(voyage.save(system, body, source));
   assert.deepEqual(enter(`galaxy=${seed}`).save.player, source.player, '旧规范坐标按原朝向恢复');
 
-  const otherSystem = galaxy.getSystem('g9:-6');
+  const otherSystem = galaxy.getSystem('g9:0:-6');
   const otherBody = otherSystem.planets[0];
   assert.ok(voyage.save(system, body, source, { nextSystem: otherSystem, nextBody: otherBody }));
   const traveler = enter(`galaxy=${seed}`);
@@ -363,7 +363,7 @@ test('实际飞行写入失败时只更新本会话，未启用时连内存也�
   const start = checkpoint(18, BLOCK.STONE);
   assert.ok(voyage.save(system, body, start));
   storage.full = true;
-  const nextSystem = mover.galaxy.getSystem('g8:-7');
+  const nextSystem = mover.galaxy.getSystem('g8:0:-7');
   const nextBody = nextSystem.planets[0];
   const changed = checkpoint(31, BLOCK.LOG);
   const entry = { x: 61, y: 105, z: -24, yaw: 1, pitch: -0.8 };
@@ -398,7 +398,7 @@ test('暂存多次起降不访问存储，最后一次暂存可重试后原子�
   const original = checkpoint(14, BLOCK.STONE);
   assert.ok(voyage.save(system, body, original));
 
-  const nextSystem = galaxy.getSystem('g14:-32');
+  const nextSystem = galaxy.getSystem('g14:0:-32');
   const nextBody = nextSystem.planets[1];
   const start = checkpoint(85, BLOCK.LOG);
   const end = checkpoint(72, BLOCK.GOLD_ORE);
@@ -584,7 +584,7 @@ test('星区时钟与飞行、快速跃迁、重开地表一起保存，换行�
   const home = enter('galaxy=445');
   const stale = enter('galaxy=445');
   const { system, body, voyage } = home;
-  const nextSystem = home.galaxy.getSystem('g12:-8');
+  const nextSystem = home.galaxy.getSystem('g12:0:-8');
   const nextBody = nextSystem.planets[0];
   const start = { ...checkpoint(21, BLOCK.GLASS), simulationSeconds: 320.75 };
   assert.equal(home.simulationSeconds, 0);

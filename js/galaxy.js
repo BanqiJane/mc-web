@@ -38,12 +38,13 @@ const TAU = Math.PI * 2;
 const SIZE_STEP = CHUNK * 2;
 const UINT32_RANGE = 2 ** 32;
 const STARTER_CLEARANCE = 30;
-export const GALAXY_CELL_SIZE = 8; // 光年
+const MAX_CACHED_SYSTEMS = 8192;
+const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
+export const GALAXY_CELL_SIZE = 12; // 光年
 
-/** 星图 x/y 是银盘俯视投影；恒星高度同样由种子确定，单位为光年。 */
+/** 恒星系的三维坐标以光年为单位，y 轴为银道高度。 */
 export function systemElevationLy(system) {
-  if (system.id === 'home') return 0;
-  return (hash2(19, 7, system.planets[0].seed) - 0.5) * 7;
+  return system?.y ?? 0;
 }
 
 function spacedOrbits(count, start, end, draw, channel) {
@@ -163,7 +164,7 @@ function chooseTerrain(orbitAU, zone, habitability, spectralClass, roll, scorchR
   return type;
 }
 
-function createSystem(seed, index, x, y, identity) {
+function createSystem(seed, index, x, y, z, identity) {
   const draw = (channel) => hash2(index, channel, seed ^ 0x1931b7f7);
   const home = index === 0;
   const nameOffset = Math.floor(hash2(82, 41, seed) * SYSTEM_NAMES.length);
@@ -228,22 +229,32 @@ function createSystem(seed, index, x, y, identity) {
   );
   const id = identity?.id ?? (home ? 'home' : `s${index}`);
   return Object.freeze({
-    id, name, x, y, star, habitableZone: zone,
+    id, name, x, y, z, star, habitableZone: zone,
     planets: Object.freeze(planets),
     moons: Object.freeze(moons),
   });
 }
 
 function createStarterSystems(seed) {
-  const systems = [createSystem(seed, 0, 0, 0)];
-  const rings = [{ radius: 7.5, count: 6 }, { radius: 15.5, count: 8 }, { radius: 25, count: 10 }];
-  for (const [ring, { radius, count }] of rings.entries()) {
-    const rotation = hash2(ring, 1, seed ^ 0x8fe93b22) * TAU;
+  const systems = [createSystem(seed, 0, 0, 0, 0)];
+  const shells = [{ radius: 7.5, count: 6 }, { radius: 15.5, count: 8 }, { radius: 25, count: 10 }];
+  for (const [shell, { radius, count }] of shells.entries()) {
+    const rotation = hash2(shell, 1, seed ^ 0x8fe93b22) * TAU;
+    // 每个壳层以球面均匀分布，再叠加以种子决定的轻微倾角，让起始星团也是立体的。
+    const tilt = (hash2(shell, 4, seed ^ 0x8fe93b22) - 0.5) * 0.9;
+    const cosTilt = Math.cos(tilt), sinTilt = Math.sin(tilt);
     for (let i = 0; i < count; i++) {
       const index = systems.length;
-      const angle = rotation + (i + (hash2(index, 2, seed) - 0.5) * 0.62) * TAU / count;
+      const vertical = 1 - 2 * ((i + 0.5) / count);
+      const ring = Math.sqrt(Math.max(0, 1 - vertical * vertical));
+      const angle = rotation + i * GOLDEN_ANGLE + (hash2(index, 2, seed) - 0.5) * 0.52;
       const distance = radius + (hash2(index, 3, seed) - 0.5) * 4;
-      systems.push(createSystem(seed, index, Math.cos(angle) * distance, Math.sin(angle) * distance));
+      const x = Math.cos(angle) * ring * distance;
+      const z0 = Math.sin(angle) * ring * distance;
+      const y0 = vertical * distance;
+      const y = y0 * cosTilt - z0 * sinTilt;
+      const z = y0 * sinTilt + z0 * cosTilt;
+      systems.push(createSystem(seed, index, x, y, z));
     }
   }
   return Object.freeze(systems);
@@ -253,23 +264,33 @@ function validCell(cell) {
   return Number.isSafeInteger(cell) && Number.isSafeInteger(cell * GALAXY_CELL_SIZE);
 }
 
-function starInCell(seed, cellX, cellY) {
+function starInCell(seed, cellX, cellY, cellZ) {
   // 混合坐标高位，避免 noise.js 的 32 位整数哈希使远处出现整块重复。
-  const high = hash2(Math.floor(cellX / UINT32_RANGE), Math.floor(cellY / UINT32_RANGE), seed ^ 0x2382af31);
-  const cellSeed = (hash2(cellX, cellY, high * UINT32_RANGE) * UINT32_RANGE) | 0;
-  const x = (cellX + 0.18 + hash2(0, 1, cellSeed) * 0.64) * GALAXY_CELL_SIZE;
-  const y = (cellY + 0.18 + hash2(0, 2, cellSeed) * 0.64) * GALAXY_CELL_SIZE;
-  if (Math.hypot(x, y) < STARTER_CLEARANCE) return null;
-  return { cellSeed, cellX, cellY, x, y };
+  const high = hash3(
+    Math.floor(cellX / UINT32_RANGE),
+    Math.floor(cellY / UINT32_RANGE),
+    Math.floor(cellZ / UINT32_RANGE),
+    seed ^ 0x2382af31,
+  );
+  const cellSeed = (hash3(cellX, cellY, cellZ, high * UINT32_RANGE) * UINT32_RANGE) | 0;
+  const x = (cellX + 0.18 + hash3(0, 1, 0, cellSeed) * 0.64) * GALAXY_CELL_SIZE;
+  const y = (cellY + 0.18 + hash3(0, 2, 0, cellSeed) * 0.64) * GALAXY_CELL_SIZE;
+  const z = (cellZ + 0.18 + hash3(0, 3, 0, cellSeed) * 0.64) * GALAXY_CELL_SIZE;
+  if (Math.hypot(x, y, z) < STARTER_CLEARANCE) return null;
+  return { cellSeed, cellX, cellY, cellZ, x, y, z };
 }
 
-function generateCellSystem({ cellSeed, cellX, cellY, x, y }) {
+function cellId(cellX, cellY, cellZ) {
+  return `g${cellX}:${cellY}:${cellZ}`;
+}
+
+function generateCellSystem({ cellSeed, cellX, cellY, cellZ, x, y, z }) {
   const prefix = SYSTEM_NAMES[Math.floor(hash2(0, 3, cellSeed) * SYSTEM_NAMES.length)];
   const identity = {
-    id: `g${cellX}:${cellY}`,
-    name: `${prefix} ${cellX}·${cellY}系`,
+    id: cellId(cellX, cellY, cellZ),
+    name: `${prefix} ${cellX}·${cellY}·${cellZ}系`,
   };
-  return createSystem(cellSeed, 25, x, y, identity);
+  return createSystem(cellSeed, 25, x, y, z, identity);
 }
 
 class Galaxy {
@@ -278,46 +299,70 @@ class Galaxy {
     this.systems = createStarterSystems(this.seed);
     this.homeSystemId = 'home';
     this.homePlanetId = 'p2';
+    this.systemCache = new Map();
     Object.freeze(this);
+  }
+
+  cacheSystem(system) {
+    if (this.systemCache.size >= MAX_CACHED_SYSTEMS) {
+      const oldest = this.systemCache.keys().next().value;
+      this.systemCache.delete(oldest);
+    }
+    this.systemCache.set(system.id, system);
+    return system;
+  }
+
+  systemFromCell(cell) {
+    const id = cellId(cell.cellX, cell.cellY, cell.cellZ);
+    return this.systemCache.get(id) ?? this.cacheSystem(generateCellSystem(cell));
   }
 
   getSystem(id) {
     if (typeof id !== 'string') return null;
     const starter = this.systems.find((system) => system.id === id);
     if (starter) return starter;
-    const match = /^g(0|-?[1-9]\d*):(0|-?[1-9]\d*)$/.exec(id);
+    const match = /^g(0|-?[1-9]\d*):(0|-?[1-9]\d*):(0|-?[1-9]\d*)$/.exec(id);
     if (!match || match[0] !== id) return null;
-    const cellX = Number(match[1]), cellY = Number(match[2]);
-    if (!validCell(cellX) || !validCell(cellY)) return null;
-    const cell = starInCell(this.seed, cellX, cellY);
-    return cell ? generateCellSystem(cell) : null;
+    const cellX = Number(match[1]), cellY = Number(match[2]), cellZ = Number(match[3]);
+    if (!validCell(cellX) || !validCell(cellY) || !validCell(cellZ)) return null;
+    const cached = this.systemCache.get(id);
+    if (cached) return cached;
+    const cell = starInCell(this.seed, cellX, cellY, cellZ);
+    return cell ? this.systemFromCell(cell) : null;
   }
 
-  systemsNear(x, y, radiusLy = 32) {
-    if (![x, y, radiusLy].every(Number.isFinite) || radiusLy < 0) return [];
+  systemsNear(x, y, z, radiusLy = 32, limit = Infinity) {
+    if (![x, y, z, radiusLy].every(Number.isFinite) || radiusLy < 0) return [];
+    const maxResults = Number.isInteger(limit) && limit >= 0 ? limit : Infinity;
     const xMin = Math.floor((x - radiusLy) / GALAXY_CELL_SIZE);
     const xMax = Math.floor((x + radiusLy) / GALAXY_CELL_SIZE);
     const yMin = Math.floor((y - radiusLy) / GALAXY_CELL_SIZE);
     const yMax = Math.floor((y + radiusLy) / GALAXY_CELL_SIZE);
-    if (![xMin, xMax, yMin, yMax].every(validCell)) return [];
-    if ((xMax - xMin + 1) * (yMax - yMin + 1) > 65536) {
+    const zMin = Math.floor((z - radiusLy) / GALAXY_CELL_SIZE);
+    const zMax = Math.floor((z + radiusLy) / GALAXY_CELL_SIZE);
+    if (![xMin, xMax, yMin, yMax, zMin, zMax].every(validCell)) return [];
+    const cells = (xMax - xMin + 1) * (yMax - yMin + 1) * (zMax - zMin + 1);
+    if (!Number.isSafeInteger(cells) || cells > 65536) {
       throw new RangeError('单次查询覆盖的恒星网格过多');
     }
     const nearby = [];
     for (const system of this.systems) {
-      const distance = Math.hypot(system.x - x, system.y - y);
+      const distance = Math.hypot(system.x - x, system.y - y, system.z - z);
       if (distance <= radiusLy) nearby.push({ system, distance });
     }
     for (let cellX = xMin; cellX <= xMax; cellX++) {
       for (let cellY = yMin; cellY <= yMax; cellY++) {
-        const cell = starInCell(this.seed, cellX, cellY);
-        if (!cell) continue;
-        const distance = Math.hypot(cell.x - x, cell.y - y);
-        if (distance <= radiusLy) nearby.push({ system: generateCellSystem(cell), distance });
+        for (let cellZ = zMin; cellZ <= zMax; cellZ++) {
+          const cell = starInCell(this.seed, cellX, cellY, cellZ);
+          if (!cell) continue;
+          const distance = Math.hypot(cell.x - x, cell.y - y, cell.z - z);
+          if (distance <= radiusLy) nearby.push({ cell, distance });
+        }
       }
     }
     nearby.sort((a, b) => a.distance - b.distance);
-    return nearby.map(({ system }) => system);
+    const chosen = maxResults === Infinity ? nearby : nearby.slice(0, maxResults);
+    return chosen.map((entry) => entry.system ?? this.systemFromCell(entry.cell));
   }
 }
 

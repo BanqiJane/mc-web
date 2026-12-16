@@ -27,7 +27,7 @@ function angularDifference(a, b) {
 
 test('公转保留初始位置，周期在同一恒星系内符合开普勒关系', () => {
   assert.equal(orbitPeriod(home, aoshima), 1800);
-  for (const system of [...galaxy.systems, ...galaxy.systemsNear(105, -242, 16)]) {
+  for (const system of [...galaxy.systems, ...galaxy.systemsNear(105, 16, -242, 16)]) {
     const inner = system.planets[0];
     const innerPeriod = orbitPeriod(system, inner);
     assert.ok(innerPeriod >= 420 - 1e-9);

@@ -89,7 +89,7 @@ test('宇宙高度改变飞行方向及命中位置，行星随所属恒星系�
   const galaxy = createGalaxy(12345);
   const home = galaxy.getSystem('home');
   assert.equal(spaceSystemPosition(home).y, 0);
-  const system = galaxy.systemsNear(0, 0).find(candidate => Math.abs(systemElevationLy(candidate)) > 0.3);
+  const system = galaxy.systemsNear(0, 0, 0).find(candidate => Math.abs(systemElevationLy(candidate)) > 0.3);
   assert.ok(system, '起始星区应有不同高度的恒星系');
   const body = system.planets[0];
   const center = spacePlanetPosition(system, body);

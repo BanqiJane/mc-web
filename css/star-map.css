@@ -141,7 +141,59 @@
 
 .star-sector-plot[data-dragging] { cursor: grabbing; }
 .star-sector-plot:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-#starSectorChart, #starSystemPoints { position: absolute; inset: 0; }
+#starSectorCanvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+#starSectorLabels {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+#starMapScreen .star-3d-label {
+  position: absolute;
+  z-index: 2;
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  padding: 2px 5px;
+  transform: translate(-50%, 0);
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: #081422d9;
+  color: var(--ink);
+  font-size: 10px;
+  line-height: 1.25;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+}
+
+#starMapScreen .star-3d-label.is-visible { opacity: 0.78; pointer-events: auto; }
+#starMapScreen .star-3d-label.is-major { opacity: 1; border-color: #35526a; }
+#starMapScreen .star-3d-label[aria-pressed="true"] { border-color: var(--accent); color: #e5fdff; }
+#starMapScreen .star-3d-label[data-waypoint] { border-color: #f8cb7e; color: #ffe6b8; }
+#starMapScreen .star-3d-label[data-current] { border-style: dashed; }
+#starMapScreen .star-3d-label small { color: var(--muted); font-size: 9px; }
+
+.star-3d-hint {
+  position: absolute;
+  top: 6px;
+  left: 9px;
+  z-index: 1;
+  padding: 2px 6px;
+  border-radius: 3px;
+  background: #081422cc;
+  color: #a8bbcdb8;
+  font-size: 10px;
+  pointer-events: none;
+}
 
 #starMapScreen .star-point {
   position: absolute;
@@ -195,33 +247,9 @@
 .star-point[data-current] span,
 .star-point[aria-pressed="true"] span { display: block; }
 
-.star-sector-plot .star-point[aria-pressed="true"] span,
 .star-orbit-planet[data-label-above] span {
   top: auto;
   bottom: calc(100% + 2px);
-}
-
-.star-sector-plot .star-point[data-label-below] span { top: calc(100% + 2px); bottom: auto; }
-
-.star-route-line {
-  position: absolute;
-  transform-origin: left center;
-  border-top: 1px dashed #83e5e8;
-  pointer-events: none;
-}
-
-.star-waypoint-line { border-top-color: #f8cb7e; }
-
-.star-pilot {
-  position: absolute;
-  z-index: 3;
-  width: 9px;
-  height: 9px;
-  border: 1px solid #d7fbff;
-  transform: translate(-50%, -50%) rotate(45deg);
-  background: #7ce7f1;
-  box-shadow: 0 0 8px #75deefb3;
-  pointer-events: none;
 }
 
 .star-scale {
@@ -372,25 +400,6 @@
 
 .star-footer .star-travel-status { color: var(--accent); }
 
-[data-travel="jump"] .star-route-line::after {
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 7px;
-  height: 7px;
-  transform: translate(-50%, -50%);
-  border-radius: 50%;
-  background: #e9ffff;
-  box-shadow: 0 0 8px #8beef4;
-  content: '';
-  animation: star-route-transit var(--travel-duration) linear both;
-}
-
-@keyframes star-route-transit {
-  from { left: 0; }
-  to { left: 100%; }
-}
-
 [data-travel="landing"] .star-orbit-ring.is-selected {
   border-color: #c5f9ff;
   box-shadow: 0 0 10px #97ebef52;
@@ -398,10 +407,6 @@
 
 #starMapScreen[data-travel="landing"] .star-orbit-planet[aria-pressed="true"] {
   background: #97ebef45;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  [data-travel="jump"] .star-route-line::after { display: none; animation: none; }
 }
 
 @media (max-width: 760px) {
