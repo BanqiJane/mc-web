@@ -224,7 +224,7 @@ function appendCrown(positions, colors, indices, x, z, { height, trunk }, leaf) 
 
 export function sampleAxis(anchor, half, coarse) {
   const start = anchor - half, end = anchor + half;
-  const farStep = Math.max(128, Math.ceil(half / 2048) * 128);
+  const farStep = Math.max(128, Math.ceil(half / 1024) * 128);
   const axis = [start];
   for (let value = start + 8; value < end; value += 8) {
     const distance = Math.abs(value - anchor);
@@ -233,8 +233,10 @@ export function sampleAxis(anchor, half, coarse) {
     else if (!coarse && distance <= 384) step = CHUNK;
     else if (!coarse && distance <= 704) step = 2 * CHUNK;
     else if (distance <= 1088) step = 4 * CHUNK;
-    else if (distance <= 2304) step = 128;
-    else if (distance <= 4864) step = Math.min(farStep, 256);
+    else if (distance <= 2304) step = coarse ? 256 : 128;
+    else if (distance <= 4864) step = Math.min(farStep, coarse ? 512 : 256);
+    else if (distance <= 10240) step = Math.min(farStep, coarse ? 1024 : 512);
+    else if (distance <= 24576) step = Math.min(farStep, coarse ? 4096 : 2048);
     if (value % step === 0) axis.push(value);
   }
   axis.push(end);
@@ -556,6 +558,10 @@ export function createAtmosphereMesh(body, radius, outerRadius, sunlight) {
   const color = profile?.airColor ?? fallback.color;
   const scaleHeight = profile?.scaleHeight ?? fallback.scaleHeight;
   const density = hasAtmosphere ? (profile?.density ?? fallback.density) : 0;
+  // 巨型星球的地表与轨道半径比缩小后，为三维大气壳保留可见的光晕厚度下限，同时入层交接仍按真实海拔判定。
+  const minVisualShell = radius * 0.032 * Math.max(0.55, profile?.thickness ?? 1);
+  const shellOuterRadius = Math.max(outerRadius, radius + minVisualShell);
+  const shellScale = (shellOuterRadius - radius) / Math.max(1e-5, outerRadius - radius);
   const material = new THREE.ShaderMaterial({
     vertexShader: ATMOSPHERE_VERTEX,
     fragmentShader: ATMOSPHERE_FRAGMENT,
@@ -564,8 +570,8 @@ export function createAtmosphereMesh(body, radius, outerRadius, sunlight) {
       uSunlight: { value: new THREE.Vector3().copy(sunlight).normalize() },
       uSunVisibility: { value: 1 },
       uSolidRadius: { value: radius },
-      uOuterRadius: { value: outerRadius },
-      uScaleHeight: { value: Math.max(1e-4, surfaceScale(body) * (scaleHeight || 1)) },
+      uOuterRadius: { value: shellOuterRadius },
+      uScaleHeight: { value: Math.max(1e-4, surfaceScale(body) * (scaleHeight || 1) * shellScale) },
       uDensity: { value: density },
       uInsideAtmosphere: { value: false },
     },
@@ -574,7 +580,7 @@ export function createAtmosphereMesh(body, radius, outerRadius, sunlight) {
     transparent: true,
     depthWrite: false,
   });
-  const mesh = new THREE.Mesh(new THREE.SphereGeometry(outerRadius, 44, 28), material);
+  const mesh = new THREE.Mesh(new THREE.SphereGeometry(shellOuterRadius, 44, 28), material);
   mesh.renderOrder = 4;
   mesh.visible = hasAtmosphere;
   return mesh;

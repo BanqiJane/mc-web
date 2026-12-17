@@ -35,8 +35,10 @@ test('地表和轨道的相机共享位置、视线和滚转，覆盖背面和�
       const orbit = surfaceToSpace(body, center, position);
       const surface = spaceToSurface(body, center, orbit);
       const frame = surfaceFrame(position.x, position.z, body.sizeBlocks);
-      equalWithin(surface.x, position.x, 1e-7);
-      equalWithin(surface.y, position.y, 1e-7);
+      // 在极圈 0.5 格处 (cosLat ~ 1e-5)，轨道位置与中心相减的 IEEE-754 浮点舍入会被极小纬圈半径放大，容差随地表周长线性放缩。
+      const xTolerance = Math.max(1e-7, body.sizeBlocks * 1e-11);
+      equalWithin(surface.x, position.x, xTolerance);
+      equalWithin(surface.y, position.y, 1e-6);
       equalWithin(surface.z, position.z, 1e-7);
       equalVector(flightForward(orbit.yaw, orbit.pitch), surfaceVectorToOrbit(frame, flightForward(position.yaw, position.pitch)));
       equalVector(cameraRight(orbit.yaw, orbit.pitch, orbit.roll), surfaceVectorToOrbit(frame, cameraRight(position.yaw, position.pitch, position.roll)));

@@ -155,10 +155,10 @@ test('连续横移与返回时回收远处预热缓存，执行中的网格保�
 });
 
 test('大星球高空预览轴采样保持有界顶点数，且活跃世界远飞后自动回收区块缓存并保留改动与探索摘要', () => {
-  // 对 40,960 格周长星球（half = 20,480）计算高空预览轴点数：不能线性爆炸超过 Uint16 界限
-  const half = 20480;
+  // 对 204,800 格周长星球（half = 102,400）计算高空预览轴点数：不能线性爆炸超过 Uint16 界限
+  const half = 102400;
   const start = -half, end = half;
-  const farStep = Math.max(128, Math.ceil(half / 2048) * 128);
+  const farStep = Math.max(128, Math.ceil(half / 1024) * 128);
   const countAxis = (coarse) => {
     let n = 2;
     for (let value = start + 8; value < end; value += 8) {
@@ -168,8 +168,10 @@ test('大星球高空预览轴采样保持有界顶点数，且活跃世界远�
       else if (!coarse && distance <= 384) step = CHUNK;
       else if (!coarse && distance <= 704) step = 2 * CHUNK;
       else if (distance <= 1088) step = 4 * CHUNK;
-      else if (distance <= 2304) step = 128;
-      else if (distance <= 4864) step = Math.min(farStep, 256);
+      else if (distance <= 2304) step = coarse ? 256 : 128;
+      else if (distance <= 4864) step = Math.min(farStep, coarse ? 512 : 256);
+      else if (distance <= 10240) step = Math.min(farStep, coarse ? 1024 : 512);
+      else if (distance <= 24576) step = Math.min(farStep, coarse ? 4096 : 2048);
       if (value % step === 0) n++;
     }
     return n;

@@ -501,21 +501,21 @@ test('旧家园只复制边界内存档，历史档可按相同种子继续或�
   const storage = memoryStorage(t);
   const ordinary = createPlanet();
   const previous = {
-    ...checkpoint(15359.8, BLOCK.GLASS),
+    ...checkpoint(76799.8, BLOCK.GLASS),
     seed: 2718,
     edits: {
-      '-960|-960': { '0,12,0': BLOCK.GLASS, '16,12,0': BLOCK.STONE, [`0,${HEIGHT},0`]: BLOCK.LEAVES },
-      '959|959': { '15,12,15': BLOCK.STONE },
-      '960|959': { '0,12,0': BLOCK.GLASS },
+      '-4800|-4800': { '0,12,0': BLOCK.GLASS, '16,12,0': BLOCK.STONE, [`0,${HEIGHT},0`]: BLOCK.LEAVES },
+      '4799|4799': { '15,12,15': BLOCK.STONE },
+      '4800|4799': { '0,12,0': BLOCK.GLASS },
     },
-    meta: { '-960|0': { '0,13,0': 2 }, '-961|0': { '15,13,0': 2 } },
-    containers: { '-15360,13,0': [], '-15361,13,0': [] },
-    signs: { '15359,63,0': '家园', '15360,63,0': '外部', [`0,${HEIGHT},0`]: '上方' },
-    boats: [{ x: 15359, y: 30, z: 0 }, { x: 15360, y: 30, z: 0 }],
-    persistentLeaves: ['0,30,15359', '0,30,15360'],
+    meta: { '-4800|0': { '0,13,0': 2 }, '-4801|0': { '15,13,0': 2 } },
+    containers: { '-76800,13,0': [], '-76801,13,0': [] },
+    signs: { '76799,63,0': '家园', '76800,63,0': '外部', [`0,${HEIGHT},0`]: '上方' },
+    boats: [{ x: 76799, y: 30, z: 0 }, { x: 76800, y: 30, z: 0 }],
+    persistentLeaves: ['0,30,76799', '0,30,76800'],
   };
   assert.equal(writeSave(ordinary, previous), true);
-  assert.equal(writeSave(null, { ...checkpoint(35000, BLOCK.LOG), seed: 7 }), true);
+  assert.equal(writeSave(null, { ...checkpoint(180000, BLOCK.LOG), seed: 7 }), true);
   const oldRecord = loadSave(ordinary);
   const migrated = enter();
   assert.equal(storage.writes, 2);
@@ -525,17 +525,17 @@ test('旧家园只复制边界内存档，历史档可按相同种子继续或�
   assert.equal(migrated.save.player.yaw, previous.player.yaw);
   assert.deepEqual(migrated.save.inventory, previous.inventory);
   assert.deepEqual(migrated.save.edits, {
-    '-960|-960': { '0,12,0': BLOCK.GLASS },
-    '959|959': { '15,12,15': BLOCK.STONE },
+    '-4800|-4800': { '0,12,0': BLOCK.GLASS },
+    '4799|4799': { '15,12,15': BLOCK.STONE },
   });
-  assert.deepEqual(migrated.save.meta, { '-960|0': { '0,13,0': 2 } });
-  assert.deepEqual(migrated.save.signs, { '15359,63,0': '家园' });
-  assert.deepEqual(migrated.save.containers, { '-15360,13,0': [] });
+  assert.deepEqual(migrated.save.meta, { '-4800|0': { '0,13,0': 2 } });
+  assert.deepEqual(migrated.save.signs, { '76799,63,0': '家园' });
+  assert.deepEqual(migrated.save.containers, { '-76800,13,0': [] });
   assert.deepEqual(migrated.save.boats, previous.boats.slice(0, 1));
-  assert.deepEqual(migrated.save.persistentLeaves, ['0,30,15359']);
+  assert.deepEqual(migrated.save.persistentLeaves, ['0,30,76799']);
   const legacy = enter('planet=legacy');
   assert.equal(legacy.archive.typeKey, 'legacy');
-  assert.equal(legacy.save.player.x, 35000);
+  assert.equal(legacy.save.player.x, 180000);
   assert.equal(legacy.system, null);
   assert.equal(legacy.archiveOrbit.system.id, 'home');
   assert.equal(legacy.archiveOrbit.body.id, migrated.body.id);
@@ -543,7 +543,7 @@ test('旧家园只复制边界内存档，历史档可按相同种子继续或�
   assert.deepEqual(migrated.archives.map(({ typeKey }) => typeKey), ['legacy', 'life:normal']);
   const past = enter('archive=life');
   assert.equal(past.restored, true);
-  assert.equal(past.save.player.x, 15359.8);
+  assert.equal(past.save.player.x, 76799.8);
   const rebuild = enter('archive=life&new=1');
   assert.equal(rebuild.seed, previous.seed);
   assert.equal(rebuild.restored, false);

@@ -336,7 +336,9 @@ export class PlanetTerrain {
     let result = height;
     for (const site of this.waterfalls) {
       const rx = x - site.x;
+      if (rx < -20 || rx > 20) continue;
       const rz = z - site.z;
+      if (rz < -20 || rz > 20) continue;
       const u = rx * site.dx + rz * site.dz;
       const v = rx * -site.dz + rz * site.dx;
       const half = Math.floor(site.width / 2);
@@ -405,7 +407,7 @@ export class PlanetTerrain {
     const sites = [];
     const maxSites = this.surfaceSize === null
       ? 4
-      : Math.min(20, Math.max(4, Math.round(this.surfaceSize / 768)));
+      : Math.min(48, Math.max(4, Math.round(this.surfaceSize / 3200)));
     const trySite = (candidate) => {
       if (!candidate || sites.length >= maxSites) return false;
       if (sites.some(site => Math.hypot(site.x - candidate.x, site.z - candidate.z) < 150)) return false;

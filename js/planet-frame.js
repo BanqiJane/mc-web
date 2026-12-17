@@ -20,8 +20,8 @@ export function smoothBand(value, from, to) {
 }
 
 export function spacePlanetRadius(body) {
-  // 行星与卫星在轨道视图中整体再放大 3 倍，地表周长按 10 倍展开后保持原有天体轨道视觉比例。
-  return ((body.isMoon ? 5 : 12) + body.sizeBlocks / 1280) * 3;
+  // 行星与卫星在轨道视图中整体再放大 3 倍，地表周长按 50 倍展开后保持原有天体轨道视觉比例。
+  return ((body.isMoon ? 5 : 12) + body.sizeBlocks / 6400) * 3;
 }
 
 export function surfaceScale(body) {
