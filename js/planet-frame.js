@@ -20,8 +20,8 @@ export function smoothBand(value, from, to) {
 }
 
 export function spacePlanetRadius(body) {
-  // 行星与卫星在轨道视图中整体再放大 3 倍，保持彼此的大小差。
-  return ((body.isMoon ? 5 : 12) + body.sizeBlocks / 128) * 3;
+  // 行星与卫星在轨道视图中整体再放大 3 倍，地表周长按 10 倍展开后保持原有天体轨道视觉比例。
+  return ((body.isMoon ? 5 : 12) + body.sizeBlocks / 1280) * 3;
 }
 
 export function surfaceScale(body) {
@@ -62,9 +62,10 @@ export function surfaceFrame(x, z, size, orientation = null) {
 
 export function surfaceCoordinates(direction, size, reference = null) {
   const horizontal = Math.hypot(direction.x, direction.y);
-  const latitude = Math.atan2(direction.z, horizontal);
-  const z = latitude * size / Math.PI;
-  let x = wrapSurfaceX(Math.atan2(direction.x, direction.y) * size / TAU, size);
+  const latitude = Math.atan2(direction.z, horizontal) / Math.PI;
+  const z = latitude * size;
+  const longitude = Math.atan2(direction.x, direction.y) / TAU;
+  let x = wrapSurfaceX(longitude * size, size);
   if (!reference) return { x, z };
   // 极点的经度由临近图幅延续，避免浮点误差让视角选择任意经线。
   if (horizontal <= Math.abs(direction.z) * 1e-12) x = surfacePoint(reference.x, reference.z, size).x;

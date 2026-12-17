@@ -23,19 +23,20 @@ const SYSTEM_NAMES = [
 const ORBIT_NAMES = ['Ⅰ', 'Ⅱ', 'Ⅲ', 'Ⅳ', 'Ⅴ', 'Ⅵ', 'Ⅶ'];
 const MOON_NAMES = ['卫一', '卫二', '卫三', '卫四'];
 const HOME_NAMES = ['赤砂', '青屿', '远潮', '灰脊', '寒镜'];
-const MIN_MOON_SIZE = 512;
-const MAX_MOON_SIZE = 1536;
+export const PLANET_SIZE_SCALE = 10;
+const MIN_MOON_SIZE = 512 * PLANET_SIZE_SCALE;
+const MAX_MOON_SIZE = 1536 * PLANET_SIZE_SCALE;
 const HOME_TYPES = ['desert', 'life', 'ocean', 'mineral'];
 const SIZE_RANGES = {
-  life: [2560, 4096],
-  mineral: [1024, 2944],
-  ocean: [2816, 4096],
-  desert: [1536, 3328],
-  ice: [2048, 3584],
-  scorched: [1280, 3072],
+  life: [2560 * PLANET_SIZE_SCALE, 4096 * PLANET_SIZE_SCALE],
+  mineral: [1024 * PLANET_SIZE_SCALE, 2944 * PLANET_SIZE_SCALE],
+  ocean: [2816 * PLANET_SIZE_SCALE, 4096 * PLANET_SIZE_SCALE],
+  desert: [1536 * PLANET_SIZE_SCALE, 3328 * PLANET_SIZE_SCALE],
+  ice: [2048 * PLANET_SIZE_SCALE, 3584 * PLANET_SIZE_SCALE],
+  scorched: [1280 * PLANET_SIZE_SCALE, 3072 * PLANET_SIZE_SCALE],
 };
 const TAU = Math.PI * 2;
-const SIZE_STEP = CHUNK * 2;
+const SIZE_STEP = CHUNK * 2 * PLANET_SIZE_SCALE;
 const UINT32_RANGE = 2 ** 32;
 const STARTER_CLEARANCE = 30;
 const MAX_CACHED_SYSTEMS = 8192;
@@ -82,10 +83,12 @@ function chooseMoonTerrain(inHabitableZone, roll) {
 
 function createMoons(seed, systemIndex, planet, orbitIndex, isHomePlanet, zone) {
   const roll = (channel) => hash3(systemIndex, orbitIndex, channel, seed ^ 0x6a09e667);
-  const sizeNorm = Math.max(0, Math.min(1, (planet.sizeBlocks - 1024) / (4096 - 1024)));
+  const sizeNorm = Math.max(0, Math.min(1, (planet.sizeBlocks - 1024 * PLANET_SIZE_SCALE) / ((4096 - 1024) * PLANET_SIZE_SCALE)));
   const hasMoonChance = 0.25 + 0.60 * sizeNorm;
   if (!isHomePlanet && roll(1) >= hasMoonChance) return [];
-  const maxMoons = planet.sizeBlocks < 1792 ? 1 : planet.sizeBlocks < 2816 ? 2 : planet.sizeBlocks < 3584 ? 3 : 4;
+  const maxMoons = planet.sizeBlocks < 1792 * PLANET_SIZE_SCALE ? 1
+    : planet.sizeBlocks < 2816 * PLANET_SIZE_SCALE ? 2
+    : planet.sizeBlocks < 3584 * PLANET_SIZE_SCALE ? 3 : 4;
   let count = 1;
   for (let m = 1; m < maxMoons; m++) {
     if (roll(10 + m) < 0.22 + 0.44 * sizeNorm) count++;
@@ -214,7 +217,7 @@ function createSystem(seed, index, x, y, z, identity) {
     }
     const isHomePlanet = home && type === 'life';
     const [minSize, maxSize] = SIZE_RANGES[type];
-    const sizeBlocks = isHomePlanet ? 3072
+    const sizeBlocks = isHomePlanet ? 3072 * PLANET_SIZE_SCALE
       : minSize + Math.floor(roll(3) * (1 + (maxSize - minSize) / SIZE_STEP)) * SIZE_STEP;
     return Object.freeze({
       id: `p${orbitIndex + 1}`,

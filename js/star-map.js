@@ -924,7 +924,7 @@ export class StarMap {
       const color = PLANET_COLORS[planet.config.type];
       const point = marker('star-point star-orbit-planet', planet.name, color);
       point.tabIndex = -1;
-      point.style.setProperty('--marker-size', `${5 + planet.sizeBlocks / 600}px`);
+      point.style.setProperty('--marker-size', `${5 + planet.sizeBlocks / 6000}px`);
       const chip = marker('star-chip', planet.name, color);
       const orbit = document.createElement('small');
       orbit.textContent = `${number(planet.orbitAU)} AU`;
@@ -946,7 +946,7 @@ export class StarMap {
         const moonColor = PLANET_COLORS[moon.config.type];
         const moonPoint = marker('star-point star-orbit-planet', moon.name, moonColor);
         moonPoint.tabIndex = -1;
-        moonPoint.style.setProperty('--marker-size', `${3.5 + moon.sizeBlocks / 700}px`);
+        moonPoint.style.setProperty('--marker-size', `${3.5 + moon.sizeBlocks / 7000}px`);
         const moonChip = marker('star-chip', `↳ ${moon.name}`, moonColor);
         const tag = document.createElement('small');
         tag.textContent = '卫星';

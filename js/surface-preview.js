@@ -222,16 +222,19 @@ function appendCrown(positions, colors, indices, x, z, { height, trunk }, leaf) 
   indices.push(first + 4, first + 7, first + 5, first + 5, first + 7, first + 6);
 }
 
-function sampleAxis(anchor, half, coarse) {
+export function sampleAxis(anchor, half, coarse) {
   const start = anchor - half, end = anchor + half;
+  const farStep = Math.max(128, Math.ceil(half / 2048) * 128);
   const axis = [start];
   for (let value = start + 8; value < end; value += 8) {
     const distance = Math.abs(value - anchor);
-    let step = 128;
+    let step = farStep;
     if (distance <= 192) step = coarse ? 2 * CHUNK : 8;
     else if (!coarse && distance <= 384) step = CHUNK;
     else if (!coarse && distance <= 704) step = 2 * CHUNK;
     else if (distance <= 1088) step = 4 * CHUNK;
+    else if (distance <= 2304) step = 128;
+    else if (distance <= 4864) step = Math.min(farStep, 256);
     if (value % step === 0) axis.push(value);
   }
   axis.push(end);
@@ -393,7 +396,9 @@ export class SurfacePreview {
       }
       yield;
     }
-    const index = new THREE.BufferAttribute(new Uint16Array(cells.length * 6), 1).setUsage(THREE.DynamicDrawUsage);
+    const vertexCount = positions.length / 3;
+    const IndexArray = vertexCount > 65535 ? Uint32Array : Uint16Array;
+    const index = new THREE.BufferAttribute(new IndexArray(cells.length * 6), 1).setUsage(THREE.DynamicDrawUsage);
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));

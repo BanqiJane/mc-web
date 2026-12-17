@@ -730,6 +730,10 @@ test('生命星球生成 3~4 处山间瀑布，其他星球没有瀑布', () => 
     }
     const again = new PlanetTerrain(s, createPlanet('life'), 3072);
     assert.deepEqual(terrain.waterfalls, again.waterfalls, '同一种子应生成相同的瀑布');
+
+    const large = new PlanetTerrain(s, createPlanet('life'), 30720);
+    assert.ok(large.waterfalls.length > sites.length && large.waterfalls.length <= 20,
+      `放大 10 倍的生命星球应按尺度生成更多瀑布 (count=${large.waterfalls.length}, seed=${s})`);
   }
 
   for (const type of ['mineral', 'ocean', 'desert', 'ice', 'scorched']) {

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { createGalaxy, findBody, GALAXY_CELL_SIZE, planetMoons } from '../js/galaxy.js';
+import { createGalaxy, findBody, GALAXY_CELL_SIZE, PLANET_SIZE_SCALE, planetMoons } from '../js/galaxy.js';
 import { CHUNK } from '../js/terrain-common.js';
 
 test('恒星系、星图位置和行星地址由同一个种子稳定生成', () => {
@@ -9,13 +9,14 @@ test('恒星系、星图位置和行星地址由同一个种子稳定生成', ()
   assert.deepEqual(createGalaxy(12345), galaxy);
   assert.notDeepEqual(createGalaxy(12346).systems, galaxy.systems);
   assert.equal(galaxy.systems.length, 25);
-  // 未变为新增星球类型的行星，其地址、尺寸、轨道和地形种子继续沿用旧版数据。
+  // 未变为新增星球类型的行星，其地址、相对尺寸比例、轨道和地形种子继续沿用旧版数据。
   const existingSystems = galaxy.systems.map(({ moons: _moons, ...system }) => ({
     ...system,
     planets: system.planets
       .filter(planet => planet.config.type !== 'ice' && planet.config.type !== 'scorched')
       .map(({ config: { type, richness, label, faunaDensity, allowLife }, ...planet }) => ({
         ...planet,
+        sizeBlocks: planet.sizeBlocks / PLANET_SIZE_SCALE,
         config: { type, richness, label, seaLevel: type === 'life' ? 16 : type === 'ocean' ? 31 : -1, faunaDensity, allowLife },
       })),
   }));
@@ -45,7 +46,7 @@ test('家园围绕 G2V 恒星运行，兼容原普通生命星球的地形种子
   assert.equal(planet.inHabitableZone, true);
   assert.equal(planet.config.type, 'life');
   assert.equal(planet.config.richness, 'normal');
-  assert.equal(planet.sizeBlocks, 3072);
+  assert.equal(planet.sizeBlocks, 3072 * PLANET_SIZE_SCALE);
   assert.equal(planet.seed, galaxy.seed);
   assert.deepEqual(home.planets.map(planet => planet.config.type), ['desert', 'life', 'ocean', 'mineral', 'ice']);
   assert.equal(home.planets.at(-1).name, '寒镜');
@@ -130,7 +131,7 @@ test('所有生命星球位于各自恒星的宜居带，轨道有序且地表�
           assert.equal(planet, planets.at(-1));
         }
         if (planet.config.type === 'scorched') assert.ok(planet.orbitAU < zone.inner);
-        assert.ok(planet.sizeBlocks >= 1024 && planet.sizeBlocks <= 4096);
+        assert.ok(planet.sizeBlocks >= 1024 * PLANET_SIZE_SCALE && planet.sizeBlocks <= 4096 * PLANET_SIZE_SCALE);
         assert.equal(planet.sizeBlocks % (CHUNK * 2), 0);
         assert.ok(planet.angle >= 0 && planet.angle < Math.PI * 2);
       }
@@ -215,12 +216,12 @@ test('卫星系统按主星大小概率生成，大概率为矿藏和沙漠星�
         checkAtmosphere(planet.config);
 
         const moons = planetMoons(system, planet.id);
-        if (planet.sizeBlocks <= 1792) {
+        if (planet.sizeBlocks <= 1792 * PLANET_SIZE_SCALE) {
           smallPlanets++;
           if (moons.length) smallWithMoons++;
           smallMoonTotal += moons.length;
           for (const m of moons) smallMoonSizeSum += m.sizeBlocks;
-        } else if (planet.sizeBlocks >= 3328) {
+        } else if (planet.sizeBlocks >= 3328 * PLANET_SIZE_SCALE) {
           largePlanets++;
           if (moons.length) largeWithMoons++;
           largeMoonTotal += moons.length;
@@ -231,7 +232,7 @@ test('卫星系统按主星大小概率生成，大概率为矿藏和沙漠星�
           assert.equal(moon.isMoon, true);
           assert.equal(moon.parentId, planet.id);
           assert.equal(findBody(system, moon.id), moon);
-          assert.ok(moon.sizeBlocks >= 512 && moon.sizeBlocks < planet.sizeBlocks);
+          assert.ok(moon.sizeBlocks >= 512 * PLANET_SIZE_SCALE && moon.sizeBlocks < planet.sizeBlocks);
           assert.equal(moon.sizeBlocks % (CHUNK * 2), 0);
           checkAtmosphere(moon.config);
           if (moon.config.type === 'mineral' || moon.config.type === 'desert' || moon.config.type === 'scorched') {

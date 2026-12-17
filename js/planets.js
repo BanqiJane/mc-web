@@ -403,8 +403,11 @@ export class PlanetTerrain {
   /** 生命星球的山间瀑布：天然陡坎上的源头山涧、落水帘与瀑底深潭。 */
   buildWaterfalls() {
     const sites = [];
+    const maxSites = this.surfaceSize === null
+      ? 4
+      : Math.min(20, Math.max(4, Math.round(this.surfaceSize / 768)));
     const trySite = (candidate) => {
-      if (!candidate || sites.length >= 4) return false;
+      if (!candidate || sites.length >= maxSites) return false;
       if (sites.some(site => Math.hypot(site.x - candidate.x, site.z - candidate.z) < 150)) return false;
       const site = this.makeWaterfallSite(candidate);
       if (!site) return false;
@@ -414,8 +417,8 @@ export class PlanetTerrain {
 
     // 先保证出生地附近有一条容易找到的瀑布，再在星球各处补充。
     trySite(this.findSpawnWaterfall());
-    for (const candidate of this.waterfallCandidateSites()) {
-      if (sites.length >= 4) break;
+    for (const candidate of this.waterfallCandidateSites(maxSites)) {
+      if (sites.length >= maxSites) break;
       if (trySite(this.findWaterfallNear(candidate.x, candidate.z, 30, 8))) continue;
       trySite(this.findWaterfallNear(candidate.x, candidate.z, 36, 10, true));
     }
@@ -423,12 +426,13 @@ export class PlanetTerrain {
     for (const site of sites) this.addWaterfallSite(site);
   }
 
-  waterfallCandidateSites() {
+  waterfallCandidateSites(maxSites = 4) {
     const finite = this.surfaceSize !== null;
     const margin = 72;
     const start = finite ? -this.halfSize + margin : -768;
     const span = finite ? this.surfaceSize - margin * 2 : 1536;
-    return Array.from({ length: 20 }, (_, index) => ({
+    const count = Math.max(20, maxSites * 5);
+    return Array.from({ length: count }, (_, index) => ({
       x: Math.round(start + hash2(index, 41, this.seed) * span),
       z: Math.round(start + hash2(index, 53, this.seed) * span),
     }));

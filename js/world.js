@@ -158,6 +158,7 @@ export class World {
     this.chunkViewX = this.chunkViewZ = 0;
     this.renderDist = renderDist;
     this.chunks = new Map();
+    this.mapColumns = new Map(); // 已探索区块的小地图顶面摘要："cx|cz" -> Uint16Array(256)
     this.edits = new Map(); // 玩家改动（存档用）："cx,cz" -> Map("lx,ly,lz" -> id)
     this.meta = new Map();  // 方块朝向/开关状态："x,y,z" -> 0..15
     this.containers = new Map(); // 箱子/木桶内容："x,y,z" -> 27 格物品数组
@@ -234,10 +235,30 @@ export class World {
     c.meshed = false;
   }
 
+  /** 将区块每列的顶面方块与高度压入 256×2 字节摘要，使远距区块释放后小地图仍保留已探索区域。 */
+  snapshotMapColumns(key, chunk) {
+    const summary = this.mapColumns.get(key) ?? new Uint16Array(CHUNK * CHUNK);
+    const { data } = chunk;
+    const startY = Math.min(HEIGHT - 1, chunk.maxY >= 0 ? chunk.maxY : HEIGHT - 1);
+    for (let col = 0; col < CHUNK * CHUNK; col++) {
+      let packed = 0;
+      for (let y = startY; y >= 0; y--) {
+        const id = data[y * CHUNK * CHUNK + col];
+        if (id !== 0) {
+          packed = (id & 0xff) | (y << 8);
+          break;
+        }
+      }
+      summary[col] = packed;
+    }
+    this.mapColumns.set(key, summary);
+  }
+
   /** 释放区块的数据、光照和网格缓存，改动与元数据仍保留在世界存档中。 */
   releaseGeneratedChunk(key) {
     const chunk = this.chunks.get(key);
     if (!chunk) return;
+    this.snapshotMapColumns(key, chunk);
     this.removeChunkMeshes(chunk);
     this.chunks.delete(key);
     this.lightDirty.delete(key);
@@ -255,6 +276,7 @@ export class World {
       this.chunks.delete(key);
       yield;
     }
+    this.mapColumns.clear();
     this.meshDirty.clear();
     this.lightDirty.clear();
     this._lastLightChunk = null;
@@ -1155,14 +1177,20 @@ export class World {
     const pcx = Math.floor(px / CHUNK), pcz = Math.floor(pz / CHUNK);
     const R = this.renderDist;
 
-    // 卸载远处网格（数据保留，回来时可恢复改动）
-    for (const c of this.chunks.values()) {
-      const mesh = c.mesh ?? c.meshT;
-      if (!mesh) continue;
-      const cx = Math.floor(mesh.position.x / CHUNK);
-      const cz = Math.floor((mesh.position.z + CHUNK / 2 * mesh.scale.z) / CHUNK);
-      if (Math.max(Math.abs(cx - pcx), Math.abs(cz - pcz)) > R + 1) {
+    // 卸载远处网格；更远的区块分帧回收体素与光照缓存（改动仍在 edits 中保留），防止大星球环球飞行内存累积
+    const keepDataRadius = Math.max(R + 12, 20);
+    let evicted = 0;
+    for (const [key, c] of this.chunks) {
+      const image = this.surfaceSize !== null ? this.chunkImage(c, px, pz) : null;
+      const cx = image ? Math.floor(image.x / CHUNK) : c.cx;
+      const cz = image ? Math.floor(image.z / CHUNK) : c.cz;
+      const dist = Math.max(Math.abs(cx - pcx), Math.abs(cz - pcz));
+      if (dist > R + 1 && (c.mesh || c.meshT)) {
         this.removeChunkMeshes(c);
+      }
+      if (evicted < 4 && dist > keepDataRadius && !preloader?.mesh?.halo.some(item => item.chunk === c)) {
+        this.releaseGeneratedChunk(key);
+        evicted++;
       }
     }
 

@@ -203,7 +203,10 @@ export class PlanetView {
     scene.background = null;
     // 相机位于真实块坐标。扩大高空地形绘制距离，逐步露出弯曲地平线。
     const distance = smoothBand(y, LOWER_SKY, LOWER_SKY + 76);
-    const far = Math.max(oldClip, body.sizeBlocks);
+    const radius = body.sizeBlocks / Math.PI;
+    const altitude = Math.max(256, y - SURFACE_DATUM + 128);
+    const horizonFar = Math.min(body.sizeBlocks, Math.max(4096, Math.ceil(Math.sqrt(2 * radius * altitude) * 2.2)));
+    const far = Math.max(oldClip, horizonFar);
     camera.far = far;
     camera.updateProjectionMatrix();
     fog.near = oldNear * (far * 0.30 / oldNear) ** distance;

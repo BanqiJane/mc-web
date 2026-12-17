@@ -1921,11 +1921,17 @@ function renderMiniMap() {
       const ck = world.key(Math.floor(wx / CHUNK), Math.floor(wz / CHUNK));
       if (ck !== lastKey) { lastKey = ck; lastC = world.chunks.get(ck); }
       let col = null, sy = 0;
+      const column = world.blockIndex(wx, 0, wz);
       if (lastC) {
-        const column = world.blockIndex(wx, 0, wz);
         for (let y = HEIGHT - 1; y >= 0; y--) {
           const id = lastC.data[y * CHUNK * CHUNK + column];
           if (id !== 0) { col = MAP_COLORS[id]; sy = y; break; }
+        }
+      } else {
+        const summary = world.mapColumns.get(ck);
+        if (summary) {
+          const packed = summary[column];
+          if (packed) { col = MAP_COLORS[packed & 0xff]; sy = packed >>> 8; }
         }
       }
       const k = (j * MAP_PX + i) * 4;
