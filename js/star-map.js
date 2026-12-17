@@ -1039,6 +1039,8 @@ export class StarMap {
       planet.isMoon ? '天然卫星' : (planet.inHabitableZone ? '宜居带内' : '宜居带外'),
       ...(planet.isMoon ? [] : [`${number(planet.orbitAU)} AU`]),
       ...(!planet.isMoon && planetMoons(system, planet.id).length ? [`${planetMoons(system, planet.id).length} 颗卫星`] : []),
+      ...(Number.isFinite(planet.axialTilt) ? [`自转轴倾角 ${number(planet.axialTilt / DEG)}°`] : []),
+      ...(Number.isFinite(planet.inclination) ? [`轨道倾角 ${number(planet.inclination / DEG)}°`] : []),
       `赤道一圈 ${number(planet.sizeBlocks)} 格`,
     ] : [system.star.label, `${system.planets.length} 颗行星`];
     if (interstellar && this.position) {

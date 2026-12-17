@@ -20,7 +20,8 @@ export function smoothBand(value, from, to) {
 }
 
 export function spacePlanetRadius(body) {
-  return (body.isMoon ? 3 : 8) + body.sizeBlocks / 192;
+  // 行星与卫星在轨道视图中整体再放大 3 倍，保持彼此的大小差。
+  return ((body.isMoon ? 5 : 12) + body.sizeBlocks / 128) * 3;
 }
 
 export function surfaceScale(body) {

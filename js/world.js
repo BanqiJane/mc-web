@@ -1099,6 +1099,7 @@ export class World {
     geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
     geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
     geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute(this._makeNormals(pos, ind), 3));
     geo.setAttribute('aLightSky', new THREE.Float32BufferAttribute(sky, 1));
     geo.setAttribute('aLightBlock', new THREE.Float32BufferAttribute(blk, 1));
     geo.setIndex(ind);
@@ -1106,6 +1107,29 @@ export class World {
     mesh.position.set(bx, 0, bz);
     this.scene.add(mesh);
     return mesh;
+  }
+
+  /** 区块顶点按面分组存放，用面绕序直接求平直法线（太阳方向光照与阴影偏移用）。 */
+  _makeNormals(pos, ind) {
+    const normals = new Float32Array(pos.length);
+    for (let i = 0; i < ind.length; i += 3) {
+      const a = ind[i] * 3, b = ind[i + 1] * 3, c = ind[i + 2] * 3;
+      const ux = pos[b] - pos[a], uy = pos[b + 1] - pos[a + 1], uz = pos[b + 2] - pos[a + 2];
+      const vx = pos[c] - pos[a], vy = pos[c + 1] - pos[a + 1], vz = pos[c + 2] - pos[a + 2];
+      const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+      normals[a] += nx; normals[a + 1] += ny; normals[a + 2] += nz;
+      normals[b] += nx; normals[b + 1] += ny; normals[b + 2] += nz;
+      normals[c] += nx; normals[c + 1] += ny; normals[c + 2] += nz;
+    }
+    for (let i = 0; i < normals.length; i += 3) {
+      const length = Math.hypot(normals[i], normals[i + 1], normals[i + 2]);
+      if (length > 1e-12) {
+        normals[i] /= length; normals[i + 1] /= length; normals[i + 2] /= length;
+      } else {
+        normals[i] = 0; normals[i + 1] = 1; normals[i + 2] = 0;
+      }
+    }
+    return normals;
   }
 
   /** 开局同步构建出生点附近区块，防止掉落虚空 */

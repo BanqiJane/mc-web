@@ -2,9 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createGalaxy, planetMoons } from '../js/galaxy.js';
 import {
-  bodyOrientation, isTidallyLocked, orbitAngle, orbitAngularSpeed, orbitPeriod, rotateBodyVector,
+  bodyOrientation, bodySpinAxis, isTidallyLocked, moonOrbitBasis, moonSpinAxis, orbitAngle,
+  orbitAngularSpeed, orbitPeriod, planetOrbitBasis, planetSpinAxis, rotateBodyVector,
   rotationAngle, rotationAngularSpeed, rotationPeriod, secondsForSolarTime, solarDayPeriod,
-  solarTimeOfDay, surfaceSunDirection, unrotateBodyVector,
+  solarTimeOfDay, starDirection, surfaceSunDirection, unrotateBodyVector,
 } from '../js/orbits.js';
 import { orbitVectorToSurface, surfaceFrame } from '../js/planet-frame.js';
 
@@ -55,7 +56,9 @@ test('自转和公转以共同时间推进，青屿维持五分钟的太阳日',
   const orientation = bodyOrientation(home, aoshima, seconds);
   const { x, y, z, w } = orientation;
   equalWithin(Math.hypot(x, y, z, w), 1);
-  equalVector(rotateBodyVector(orientation, { x: 0, y: 0, z: 1 }), { x: 0, y: 1, z: 0 });
+  const axis = planetSpinAxis(aoshima);
+  equalVector(rotateBodyVector(orientation, { x: 0, y: 0, z: 1 }), axis);
+  equalWithin(Math.acos(axis.y), 0.4084);
   equalVector(unrotateBodyVector(orientation, rotateBodyVector(orientation, vector)), vector);
   const dt = 1e-3;
   equalWithin(angularDifference(rotationAngle(home, aoshima, seconds + dt), rotationAngle(home, aoshima, seconds)) / dt,
@@ -87,9 +90,8 @@ test('地表阳光方向和太空里的受光面一致，跨经线和过极也�
   for (const system of [home, galaxy.getSystem('s1')]) {
     for (const body of [system.planets[0], system.planets[1]]) {
       const time = 52889.51;
-      const orbit = orbitAngle(system, body, time);
       const orientation = bodyOrientation(system, body, time);
-      const source = unrotateBodyVector(orientation, { x: -Math.cos(orbit), y: 0, z: -Math.sin(orbit) });
+      const source = unrotateBodyVector(orientation, starDirection(system, body, time));
       for (const [x, z] of [[0, 0], [307.5, -808], [-body.sizeBlocks / 2, 60], [886.5, body.sizeBlocks / 2 + 100]]) {
         const frame = surfaceFrame(x, z, body.sizeBlocks);
         const direction = surfaceSunDirection(system, body, time, x, z);
@@ -109,6 +111,42 @@ test('时间跳转使用当前位置的太阳时，长时间后重新生成星�
   const noon = secondsForSolarTime(home, aoshima, 76283.47, longitude, 0.25);
   assert.ok(noon >= 76283.47);
   equalWithin(solarTimeOfDay(home, aoshima, noon, longitude), 0.25);
-  equalVector(surfaceSunDirection(home, aoshima, noon, longitude, 0), { x: 0, y: 1, z: 0 });
+  // 青屿有 23.4° 轴倾角，正午太阳高度随季节变化，但仍应高高挂在天空中。
+  assert.ok(surfaceSunDirection(home, aoshima, noon, longitude, 0).y > 0.8);
   equalWithin(secondsForSolarTime(home, aoshima, noon, longitude, 0.25), noon);
+
+  // 零倾角对照仍保持旧版行为：赤道正午太阳位于天顶。
+  const flatBody = { ...aoshima, axialTilt: 0, inclination: 0, node: 0 };
+  const flatSystem = { ...home, planets: home.planets.map(planet => planet.id === flatBody.id ? flatBody : planet) };
+  const flatNoon = secondsForSolarTime(flatSystem, flatBody, 76283.47, longitude, 0.25);
+  equalVector(surfaceSunDirection(flatSystem, flatBody, flatNoon, longitude, 0), { x: 0, y: 1, z: 0 });
+});
+
+test('行星和卫星具有真实轴倾角、轨道倾角与各自不同的自转周期', () => {
+  const dot = (a, b) => a.x * b.x + a.y * b.y + a.z * b.z;
+  const angle = (a, b) => Math.acos(Math.max(-1, Math.min(1, dot(a, b))));
+  const periods = new Set();
+  for (const system of [home, galaxy.getSystem('s1')]) {
+    for (const body of system.planets) {
+      const basis = planetOrbitBasis(body);
+      const spin = planetSpinAxis(body);
+      assert.ok(body.axialTilt > 0, `${body.name} 应有自转轴倾角`);
+      equalWithin(angle(basis.n, spin), body.axialTilt);
+      equalWithin(angle({ x: 0, y: 1, z: 0 }, basis.n), Math.abs(body.inclination));
+      equalWithin(Math.hypot(basis.u.x, basis.u.y, basis.u.z), 1);
+      equalWithin(Math.hypot(basis.v.x, basis.v.y, basis.v.z), 1);
+      equalWithin(dot(basis.u, basis.v), 0);
+    }
+    for (const moon of system.moons) {
+      const host = system.planets.find(planet => planet.id === moon.parentId);
+      const basis = moonOrbitBasis(system, moon);
+      const hostSpin = planetSpinAxis(host);
+      const spin = moonSpinAxis(system, moon);
+      assert.ok(moon.axialTilt > 0, `${moon.name} 应有自转轴倾角`);
+      equalWithin(angle(basis.n, hostSpin), Math.abs(moon.inclination));
+      equalWithin(angle(basis.n, spin), moon.axialTilt);
+    }
+    for (const body of [...system.planets, ...system.moons]) periods.add(rotationPeriod(system, body).toFixed(6));
+  }
+  assert.ok(periods.size >= 8, '不同天体的自转周期应彼此不同');
 });

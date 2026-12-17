@@ -1,5 +1,7 @@
 import { findBody, planetMoons } from './galaxy.js';
-import { bodyOrientation, orbitAngle, orbitAngularSpeed } from './orbits.js';
+import {
+  bodyOrientation, moonOrbitBasis, orbitAngle, orbitAngularSpeed, planetOrbitBasis,
+} from './orbits.js';
 import {
   APPROACH_ALTITUDE, FLIGHT_PITCH_LIMIT, HANDOFF_ALTITUDE, SURFACE_EYE, orbitRadiusAtHeight,
   orbitVectorToSurface, spaceToSurface, surfaceCoordinates, surfaceFrame, surfaceToSpace, vectorHeading,
@@ -18,8 +20,8 @@ export function spaceSystemPosition(system) {
 
 export function spaceSystemRadius(system) {
   const { luminosity, temperature } = system.star;
-  // 恒星要明显大于行星，同时给内圈行星留出可飞行的日冕空间。
-  return 24 + 30 * Math.sqrt(luminosity) * (5772 / temperature) ** 2;
+  // 恒星与行星按同一比例整体再放大 3 倍，始终明显大于行星，同时给内圈行星留出可飞行的日冕空间。
+  return (36 + 45 * Math.sqrt(luminosity) * (5772 / temperature) ** 2) * 3;
 }
 
 export function spaceMoonOrbit(system, moon) {
@@ -27,14 +29,14 @@ export function spaceMoonOrbit(system, moon) {
   if (!parent) return 0;
   const siblings = planetMoons(system, parent.id);
   // 以主星大气入口为基准，让卫星轨道离开行星表面，并逐层拉开兄弟卫星。
-  let outer = spacePlanetEntryRadius(parent) * 1.9;
+  let outer = spacePlanetEntryRadius(parent) * 1.95;
   for (const sibling of siblings) {
     const r = spacePlanetEntryRadius(sibling);
-    const orbit = outer + r + 22;
+    const orbit = outer + r + 84;
     if (sibling.id === moon.id) return orbit;
-    outer = orbit + r + 12;
+    outer = orbit + r + 42;
   }
-  return outer + spacePlanetEntryRadius(moon) + 22;
+  return outer + spacePlanetEntryRadius(moon) + 84;
 }
 
 function planetSystemOuterRadius(system, planet) {
@@ -54,8 +56,8 @@ export function spacePlanetOrbit(system, body) {
     const planet = system.planets[i];
     const outer = planetSystemOuterRadius(system, planet);
     // 宜居带随光度改变。将同样受光的轨道放在相近可飞距离，并为卫星系统留出安全间隔。
-    const base = 150 + 260 * planet.orbitAU / lumSqrt + 110 * i;
-    orbit = Math.max(base, prevOuter + outer + 26);
+    const base = 630 + 1080 * planet.orbitAU / lumSqrt + 450 * i;
+    orbit = Math.max(base, prevOuter + outer + 162);
     prevOuter = orbit + outer;
   }
   return orbit;
@@ -67,17 +69,24 @@ export function spacePlanetPosition(system, body, time = 0) {
     const hostPos = spacePlanetPosition(system, parent, time);
     const orbit = spaceMoonOrbit(system, body);
     const angle = orbitAngle(system, body, time);
-    const inc = body.inclination ?? 0;
+    const { u, v } = moonOrbitBasis(system, body);
+    const cosine = Math.cos(angle), sine = Math.sin(angle);
     return {
-      x: hostPos.x + orbit * Math.cos(angle),
-      y: hostPos.y + orbit * Math.sin(angle) * Math.sin(inc),
-      z: hostPos.z + orbit * Math.sin(angle) * Math.cos(inc),
+      x: hostPos.x + orbit * (u.x * cosine + v.x * sine),
+      y: hostPos.y + orbit * (u.y * cosine + v.y * sine),
+      z: hostPos.z + orbit * (u.z * cosine + v.z * sine),
     };
   }
   const center = spaceSystemPosition(system);
   const orbit = spacePlanetOrbit(system, body);
   const angle = orbitAngle(system, body, time);
-  return { x: center.x + orbit * Math.cos(angle), y: center.y, z: center.z + orbit * Math.sin(angle) };
+  const { u, v } = planetOrbitBasis(body);
+  const cosine = Math.cos(angle), sine = Math.sin(angle);
+  return {
+    x: center.x + orbit * (u.x * cosine + v.x * sine),
+    y: center.y + orbit * (u.y * cosine + v.y * sine),
+    z: center.z + orbit * (u.z * cosine + v.z * sine),
+  };
 }
 
 export function spacePlanetVelocity(system, body, time = 0) {
@@ -87,16 +96,23 @@ export function spacePlanetVelocity(system, body, time = 0) {
     const orbit = spaceMoonOrbit(system, body);
     const angle = orbitAngle(system, body, time);
     const speed = orbit * orbitAngularSpeed(system, body);
-    const inc = body.inclination ?? 0;
+    const { u, v } = moonOrbitBasis(system, body);
+    const cosine = Math.cos(angle), sine = Math.sin(angle);
     return {
-      x: hostVel.x - speed * Math.sin(angle),
-      y: hostVel.y + speed * Math.cos(angle) * Math.sin(inc),
-      z: hostVel.z + speed * Math.cos(angle) * Math.cos(inc),
+      x: hostVel.x + speed * (-u.x * sine + v.x * cosine),
+      y: hostVel.y + speed * (-u.y * sine + v.y * cosine),
+      z: hostVel.z + speed * (-u.z * sine + v.z * cosine),
     };
   }
   const angle = orbitAngle(system, body, time);
   const speed = spacePlanetOrbit(system, body) * orbitAngularSpeed(system, body);
-  return { x: -speed * Math.sin(angle), y: 0, z: speed * Math.cos(angle) };
+  const { u, v } = planetOrbitBasis(body);
+  const cosine = Math.cos(angle), sine = Math.sin(angle);
+  return {
+    x: speed * (-u.x * sine + v.x * cosine),
+    y: speed * (-u.y * sine + v.y * cosine),
+    z: speed * (-u.z * sine + v.z * cosine),
+  };
 }
 
 export function spacePlanetEntryRadius(body) {

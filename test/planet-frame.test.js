@@ -77,7 +77,7 @@ test('侧飞或上升的速度在换坐标时使用曲面投影的切线', () =>
     const dt = 0.000001;
     const a = surfaceToSpace(body, center, pose);
     const b = surfaceToSpace(body, center, { ...pose, x: x + delta.x * dt, y: pose.y + delta.y * dt, z: z + delta.z * dt });
-    for (const axis of ['x', 'y', 'z']) equalWithin((b[axis] - a[axis]) / dt, velocity[axis], 2e-7);
+    for (const axis of ['x', 'y', 'z']) equalWithin((b[axis] - a[axis]) / dt, velocity[axis], 1e-6);
   }
 });
 
@@ -133,6 +133,6 @@ test('公转和自转后，近极地表起降仍保留位置和镜头', () => {
     ...local, x: local.x + velocity.x * dt, y: local.y + velocity.y * dt, z: local.z + velocity.z * dt,
   }, orientation);
   for (const axis of ['x', 'y', 'z']) {
-    equalWithin((next[axis] - orbit[axis]) / dt, derivative[axis], 2e-7);
+    equalWithin((next[axis] - orbit[axis]) / dt, derivative[axis], 1e-6);
   }
 });

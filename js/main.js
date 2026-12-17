@@ -9,7 +9,9 @@ import { SpaceFlight } from './space-flight.js';
 import { planetMoons } from './galaxy.js';
 import { HANDOFF_ALTITUDE, APPROACH_ALTITUDE, SURFACE_EYE, orbitVectorToSurface, smoothBand, spacePlanetRadius, surfaceFrame, surfaceVelocityToOrbit } from './planet-frame.js';
 import { bodyOrientation, secondsForSolarTime, solarTimeOfDay, surfaceSunDirection, unrotateBodyVector } from './orbits.js';
-import { spacePlanetPosition } from './space-navigation.js';
+import { spacePlanetPosition, spaceSystemPosition, spaceSystemRadius } from './space-navigation.js';
+import { eclipseCoverage, eclipseLabel } from './eclipse.js';
+import { SunShadows } from './sun-shadows.js';
 import { PlanetView, LOWER_SKY, PREPARE_HEIGHT } from './planet-view.js';
 import { wrapSurfaceX } from './surface-topology.js';
 import { SurfacePreloader } from './terrain-streaming.js';
@@ -54,6 +56,7 @@ const settings = {
   sensitivity: 1,           // 鼠标灵敏度倍率
   smoothLighting: true,     // 平滑光照（逐顶点光照 + AO）
   brightness: 0.5,          // 亮度 0..1（洞穴/夜晚最低亮度）
+  sunShadows: true,         // 太阳方向实时投影（地形与实体）
 };
 const defaultSettings = { ...settings };
 
@@ -71,6 +74,10 @@ renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.domElement.classList.add('game');
 document.body.appendChild(renderer.domElement);
 const canvas = renderer.domElement;
+const sunShadows = new SunShadows(renderer);
+lightUniforms.uSunShadowMap.value = sunShadows.texture;
+lightUniforms.uSunShadowMatrix.value = sunShadows.matrix;
+lightUniforms.uSunShadowTexel.value.set(1 / sunShadows.size, 1 / sunShadows.size);
 
 // ---------- 场景 ----------
 const scene = new THREE.Scene();
@@ -211,7 +218,7 @@ scene.background = skyColor;
 const SUN_DIST = 340;
 function makeBody(size, color) {
   const m = new THREE.Mesh(
-    new THREE.PlaneGeometry(size, size),
+    new THREE.CircleGeometry(size / 2, 48),
     new THREE.MeshBasicMaterial({ color, fog: false, depthWrite: false, transparent: true })
   );
   m.frustumCulled = false;
@@ -219,6 +226,15 @@ function makeBody(size, color) {
   return m;
 }
 const sun = makeBody(26, 0xfff3b0);
+// 日食时盖在太阳圆盘前的遮挡天体。位置和大小由实际视半径与视角距决定。
+const eclipseDisc = new THREE.Mesh(
+  new THREE.CircleGeometry(1, 48),
+  new THREE.MeshBasicMaterial({ color: 0x05060a, fog: false, depthWrite: false, transparent: true }),
+);
+eclipseDisc.frustumCulled = false;
+eclipseDisc.renderOrder = 1;
+eclipseDisc.visible = false;
+scene.add(eclipseDisc);
 
 // 真实卫星 / 主星天体（根据轨道实时位置和受光相位绘制）
 const SKY_BODY_COLORS = {
@@ -280,24 +296,46 @@ const skyBodies = {
   },
   update(sys, curBody, seconds, x, z, sunDir, camPos) {
     this.group.position.copy(camPos);
-    if (!sys || !curBody || !this.entries.length) return;
+    this.eclipse = null;
+    this.eclipseLabel = null;
+    this.dominantEntry = null;
+    if (!sys || !curBody || !this.entries.length) return null;
     const selfPos = spacePlanetPosition(sys, curBody, seconds);
     const frame = surfaceFrame(x, z, curBody.sizeBlocks);
     const orient = bodyOrientation(sys, curBody, seconds);
-    for (const { body: other, mesh } of this.entries) {
+    // 观测点在球面上而不是行星中心；卫星离主星很近，这个偏移会明显改变天空位置和食相。
+    const worldFrame = surfaceFrame(x, z, curBody.sizeBlocks, orient);
+    const bodyRadius = spacePlanetRadius(curBody);
+    const observer = {
+      x: selfPos.x + worldFrame.normal.x * bodyRadius,
+      y: selfPos.y + worldFrame.normal.y * bodyRadius,
+      z: selfPos.z + worldFrame.normal.z * bodyRadius,
+    };
+    const occluders = [];
+    for (const entry of this.entries) {
+      const { body: other, mesh } = entry;
       const otherPos = spacePlanetPosition(sys, other, seconds);
-      const dx = otherPos.x - selfPos.x;
-      const dy = otherPos.y - selfPos.y;
-      const dz = otherPos.z - selfPos.z;
+      const dx = otherPos.x - observer.x;
+      const dy = otherPos.y - observer.y;
+      const dz = otherPos.z - observer.z;
       const dist = Math.hypot(dx, dy, dz);
       if (dist <= 1e-6) { mesh.visible = false; continue; }
       mesh.visible = true;
+      mesh.userData.position = otherPos;
       const dirBody = unrotateBodyVector(orient, { x: dx / dist, y: dy / dist, z: dz / dist });
       const dirLocal = orbitVectorToSurface(frame, dirBody);
       mesh.position.set(dirLocal.x * SKY_BODY_DIST, dirLocal.y * SKY_BODY_DIST, dirLocal.z * SKY_BODY_DIST);
       mesh.scale.setScalar(SKY_BODY_DIST * (spacePlanetRadius(other) / dist));
       mesh.material.uniforms.uSunDir.value.copy(sunDir);
+      occluders.push({ position: otherPos, radius: spacePlanetRadius(other), body: other });
     }
+    // 用玩家所在球面点的真实轨道位置判断日月食，卫星表面也能得到正确的视差。
+    this.eclipse = eclipseCoverage(observer, spaceSystemPosition(sys), spaceSystemRadius(sys), occluders);
+    this.eclipseLabel = eclipseLabel(this.eclipse);
+    if (this.eclipse.dominant?.body) {
+      this.dominantEntry = this.entries.find(entry => entry.body.id === this.eclipse.dominant.body.id) ?? null;
+    }
+    return this.eclipse;
   },
   setOpacity(opacity) {
     for (const { mesh } of this.entries) mesh.material.uniforms.uOpacity.value = opacity;
@@ -338,10 +376,6 @@ function configureSurfaceSky() {
       // 稀薄大气散射更弱，天空明显暗于厚实大气；无大气仍走下方纯黑分支。
       C_DAY.multiplyScalar(0.45 + 0.55 * strength);
     }
-    const radius = Math.sqrt(system.star.luminosity) * (5772 / system.star.temperature) ** 2;
-    sun.scale.setScalar(THREE.MathUtils.clamp(radius / body.orbitAU, 0.4, 2.6));
-  } else {
-    sun.scale.setScalar(1);
   }
   sun.material.color.set(system?.star.color ?? 0xfff3b0);
   const pts = [];
@@ -362,6 +396,7 @@ configureSurfaceSky();
 const sstep = (x) => { x = Math.min(1, Math.max(0, x)); return x * x * (3 - 2 * x); };
 
 let worldLight = 1; // 当前世界亮度（生物着色用）
+let lastEclipseLabel = null;
 
 const localSun = new THREE.Vector3();
 const skyBasis = new THREE.Matrix4(), spin = new THREE.Quaternion();
@@ -386,7 +421,11 @@ function updateDayNight() {
   if (body) {
     const { x, z } = player.pos;
     timeOfDay = solarTimeOfDay(system, body, simulationSeconds, world.surfacePoint(x, z).x);
-    localSun.copy(surfaceSunDirection(system, body, simulationSeconds, x, z));
+    // 卫星离主星很近，地表晨昏线要把卫星相对主星的视差算进去，才能和轨道视图一致。
+    const positions = body.isMoon
+      ? { body: spacePlanetPosition(system, body, simulationSeconds), star: spaceSystemPosition(system) }
+      : null;
+    localSun.copy(surfaceSunDirection(system, body, simulationSeconds, x, z, positions));
     // 天空中的远星固定在惯性系，观测者的本地坐标随自转和所处经纬度改变。
     const frame = surfaceFrame(x, z, body.sizeBlocks);
     skyBasis.makeBasis(frame.east, frame.normal, frame.south);
@@ -400,30 +439,81 @@ function updateDayNight() {
   }
   const elev = localSun.y;
   const dayF = sstep((elev + 0.14) / 0.28);      // 白天渐变系数
-  const light = 0.22 + 0.78 * dayF;             // 世界亮度
-  worldLight = light;
+  const baseLight = 0.22 + 0.78 * dayF;         // 未被遮挡时的世界亮度
   const air = hasSurfaceAtmosphere();
+
+  const cp = camera.position;
+  sun.position.copy(cp).addScaledVector(localSun, SUN_DIST);
+  sun.lookAt(cp);
+  if (system && body) {
+    // 恒星与行星的视觉半径使用同一套航行单位，天空中的视直径才与轨道视图一致。
+    const selfPos = spacePlanetPosition(system, body, simulationSeconds);
+    const starPos = spaceSystemPosition(system);
+    const distance = Math.hypot(starPos.x - selfPos.x, starPos.y - selfPos.y, starPos.z - selfPos.z);
+    const angular = Math.asin(Math.min(1, spaceSystemRadius(system) / Math.max(1e-6, distance)));
+    sun.scale.setScalar(Math.max(0.18, Math.tan(angular) * SUN_DIST / 13));
+  } else {
+    sun.scale.setScalar(1);
+  }
+  const eclipse = skyBodies.update(system, body, simulationSeconds, player.pos.x, player.pos.z, localSun, cp);
+  const coverage = eclipse?.coverage ?? 0;
+  // 只有太阳升在地平线以上时才压暗世界；夜面即使几何上被遮挡也保持原有夜色。
+  const skyCoverage = coverage * sstep((elev + 0.02) / 0.12);
+  const sunVisibility = 1 - 0.985 * skyCoverage;
+  const light = baseLight * (1 - 0.82 * skyCoverage);
+  worldLight = light;
+  lightUniforms.uDayLight.value = baseLight;
+  lightUniforms.uSunVisibility.value = sunVisibility;
+  lightUniforms.uSunDirection.value.copy(localSun).normalize();
   if (air) {
-    skyColor.lerpColors(C_NIGHT, C_DAY, dayF);
+    const skyDay = dayF * (1 - 0.92 * skyCoverage);
+    skyColor.lerpColors(C_NIGHT, C_DAY, skyDay);
     // 晨昏时的橙色调（日出日落各出现一次）
-    skyColor.lerp(C_SUNSET, Math.min(1, dayF * (1 - dayF) * 4) * 0.5);
+    skyColor.lerp(C_SUNSET, Math.min(1, dayF * (1 - dayF) * 4) * 0.5 * (1 - skyCoverage));
   } else {
     // 无大气星球：直接可见深空背景，无大气散射
     skyColor.setHex(0x02050d);
   }
   matOpaque.color.setScalar(light);
   matTrans.color.setScalar(light);
-  lightUniforms.uDayLight.value = light;
   clouds.setLight(light);
   distantTerrain.setLight(light);
   if (!underwaterFlag()) scene.fog.color.copy(skyColor);
 
-  const cp = camera.position;
-  sun.position.copy(cp).addScaledVector(localSun, SUN_DIST);
-  sun.lookAt(cp);
-  skyBodies.update(system, body, simulationSeconds, player.pos.x, player.pos.z, localSun, cp);
+  // 日食时在天空太阳圆盘前叠加遮挡天体的剪影，并逐步露出日冕状的亮边。
+  const dominant = skyBodies.dominantEntry;
+  const eyeHeight = player.pos.y + SURFACE_EYE;
+  const showEclipse = !!dominant && coverage > 0.002 && eyeHeight < LOWER_SKY && elev > -0.08;
+  if (showEclipse) {
+    const sunDir = localSun;
+    const occluderDir = dominant.mesh.position.clone().normalize();
+    const facing = THREE.MathUtils.clamp(occluderDir.dot(sunDir), -1, 1);
+    const perpendicular = occluderDir.addScaledVector(sunDir, -facing);
+    if (perpendicular.lengthSq() < 1e-10) perpendicular.set(0, 1, 0);
+    perpendicular.normalize();
+    const separation = Math.acos(facing);
+    const offset = Math.tan(separation) * SUN_DIST;
+    const radius = Math.tan(eclipse.dominant.angularRadius) * SUN_DIST;
+    eclipseDisc.position.copy(cp).addScaledVector(sunDir, SUN_DIST - 2)
+      .addScaledVector(perpendicular, offset);
+    eclipseDisc.scale.setScalar(Math.max(0.001, radius));
+    eclipseDisc.lookAt(cp);
+    eclipseDisc.visible = true;
+  } else {
+    eclipseDisc.visible = false;
+  }
+
+  if (gameState === 'playing' && elev > 0.02 && skyBodies.eclipseLabel && coverage > 0.12) {
+    if (skyBodies.eclipseLabel !== lastEclipseLabel) {
+      showModeToast(`${skyBodies.eclipseLabel} · 太阳被遮挡 ${Math.round(coverage * 100)}%`);
+      lastEclipseLabel = skyBodies.eclipseLabel;
+    }
+  } else if (coverage < 0.01) {
+    lastEclipseLabel = null;
+  }
   starGroup.position.copy(cp);
-  starMat.opacity = air ? sstep((-elev + 0.02) / 0.2) * 0.9 : 0.95;
+  const starBase = air ? sstep((-elev + 0.02) / 0.2) * 0.9 : 0.95;
+  starMat.opacity = Math.min(1, starBase + skyCoverage * 0.72);
 }
 
 // ---------- 挖掘裂纹覆盖层 ----------
@@ -1529,6 +1619,7 @@ const fovRange = $id('fovRange'), fovVal = $id('fovVal');
 const rdRange = $id('rdRange'), rdVal = $id('rdVal');
 const senRange = $id('senRange'), senVal = $id('senVal');
 const btnSmoothLight = $id('btnSmoothLight');
+const btnSunShadows = $id('btnSunShadows');
 const brightRange = $id('brightRange'), brightVal = $id('brightVal');
 const btnPassiveSpawn = $id('btnPassiveSpawn');
 const btnHostileSpawn = $id('btnHostileSpawn');
@@ -1638,6 +1729,7 @@ function refreshMenuUI() {
   senRange.value = Math.round(settings.sensitivity * 100);
   senVal.textContent = Math.round(settings.sensitivity * 100) + '%';
   btnSmoothLight.textContent = settings.smoothLighting ? '开' : '关';
+  btnSunShadows.textContent = settings.sunShadows ? '开' : '关';
   brightRange.value = Math.round(settings.brightness * 100);
   brightVal.textContent = Math.round(settings.brightness * 100);
   btnPassiveSpawn.textContent = settings.passiveSpawn ? '开' : '关';
@@ -1716,6 +1808,11 @@ btnSmoothLight.addEventListener('click', () => {
   applySettings();
   refreshMenuUI();
 });
+btnSunShadows.addEventListener('click', () => {
+  settings.sunShadows = !settings.sunShadows;
+  applySettings();
+  refreshMenuUI();
+});
 brightRange.addEventListener('input', () => {
   settings.brightness = +brightRange.value / 100;
   applySettings();
@@ -1759,6 +1856,7 @@ function applySettings() {
     incoming.world.setSmoothLighting(settings.smoothLighting);
   }
   lightUniforms.uBrightness.value = settings.brightness;
+  if (!settings.sunShadows) lightUniforms.uSunShadowStrength.value = 0;
   recomputeFog();
   document.getElementById('mapWrap').classList.toggle('hidden', !settings.minimap);
 }
@@ -2247,16 +2345,37 @@ function enterAtmosphere(destination) {
   if (!staged) showModeToast('本次进度未保存');
 }
 
+// 只在普通地表渲染路径采样阴影：高空合成会平移整个场景，阴影矩阵不再适用。
+function updateSurfaceShadows(enabled) {
+  if (!enabled || !settings.sunShadows) {
+    lightUniforms.uSunShadowStrength.value = 0;
+    return;
+  }
+  const captured = sunShadows.capture({
+    worldScene: world.scene,
+    entityScene: surfaceEntities,
+    world,
+    center: player.pos,
+    sunDirection: localSun,
+  });
+  if (captured) lightUniforms.uSunShadowRange.value = sunShadows.range;
+  lightUniforms.uSunShadowStrength.value = captured ? 1 : 0;
+}
+
 function renderSurface() {
   updateFlightHint();
   const eyeY = player.pos.y + SURFACE_EYE;
-  if (!orbitalAddress() || (!player.fly && eyeY < LOWER_SKY && fallbackTerrain === 0)) {
+  const lowGround = eyeY < LOWER_SKY && fallbackTerrain === 0;
+  // 低空（包括飞行/旁观）都是普通场景渲染，可使用与场景坐标一致的阴影贴图。
+  if (!orbitalAddress() || lowGround) {
     spaceHud.hide();
     distantTerrain.update(world, player.pos.x, player.pos.z, settings.renderDist, settings.viewDist);
+    updateSurfaceShadows(true);
     renderer.render(scene, camera);
     hand.render();
     return;
   }
+  updateSurfaceShadows(false);
   if (eyeY >= PREPARE_HEIGHT || fallbackTerrain > 0 || !surfaceOrbit || planetView.warmPhase <= 5) alignOrbitView();
   const mix = smoothBand(eyeY, HANDOFF_ALTITUDE - 46, HANDOFF_ALTITUDE - 18);
   spaceHud.blend(mix);
@@ -2268,16 +2387,11 @@ function renderSurface() {
     status.location = `${orbitalAddress().body.name} · ${hasSurfaceAtmosphere() ? '高层大气' : '近地轨道'}`;
     spaceHud.update(status);
   }
-  if (eyeY < LOWER_SKY && fallbackTerrain === 0) {
-    distantTerrain.update(world, player.pos.x, player.pos.z, settings.renderDist, settings.viewDist);
-    renderer.render(scene, camera);
-  } else {
-    if (distantTerrain.mesh) distantTerrain.mesh.visible = false;
-    planetView.render(renderer, scene, camera, surfaceOrbit, world, {
-      sun, skyBodies, stars: starMat, entities: surfaceEntities, skyColor, light: worldLight, chartOffset,
-      system: orbitalAddress().system, fallbackTerrain,
-    });
-  }
+  if (distantTerrain.mesh) distantTerrain.mesh.visible = false;
+  planetView.render(renderer, scene, camera, surfaceOrbit, world, {
+    sun, skyBodies, stars: starMat, entities: surfaceEntities, skyColor, light: worldLight, chartOffset,
+    system: orbitalAddress().system, fallbackTerrain,
+  });
   hand.render();
 }
 
@@ -2425,9 +2539,11 @@ function loop(now) {
     const held = inventory.slots[player.slotIndex];
     const region = world.regionAt(Math.floor(p.x), Math.floor(p.z));
     const location = world.surfacePoint(p.x, p.z);
+    const eclipseText = skyBodies.eclipseLabel && skyBodies.eclipse?.coverage > 0.03 && localSun.y > 0.02
+      ? `   ${skyBodies.eclipseLabel} ${Math.round(skyBodies.eclipse.coverage * 100)}%` : '';
     info.textContent =
       `地方时 ${hh}:${mm}   FPS ${fps}   地形种子 ${seed}\n` +
-      (body ? `${locationName()}   ${system.star.spectralType}   ${body.orbitAU.toFixed(2)} AU\n` : '历史地表\n') +
+      (body ? `${locationName()}   ${system.star.spectralType}   ${body.orbitAU.toFixed(2)} AU${eclipseText}\n` : '历史地表\n') +
       `${world.planet.label}   地貌 ${region}\n` +
       `坐标 ${location.x.toFixed(1)} / ${p.y.toFixed(1)} / ${location.z.toFixed(1)}\n` +
       `区块 ${world.chunks.size} 已加载   掉落物 ${drops.count}\n` +
@@ -2467,7 +2583,7 @@ requestAnimationFrame(loop);
 // 调试钩子：?debug=1 时暴露内部对象，便于在控制台/自动化中检查游戏状态
 if (qs.get('debug')) {
   window.MC = {
-    player, renderer, BLOCKS, matOpaque, matTrans, lightUniforms, clouds,
+    player, renderer, BLOCKS, matOpaque, matTrans, lightUniforms, clouds, sunShadows,
     galaxy, starMap, openStarMap,
     get world() { return world; }, get scene() { return flight?.scene ?? scene; },
     get camera() { return flight?.camera ?? camera; }, get flight() { return flight; },

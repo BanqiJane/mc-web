@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { BLOCK } from '../js/block-ids.js';
 import { createGalaxy, planetMoons, systemElevationLy } from '../js/galaxy.js';
 import { PlanetTerrain } from '../js/planets.js';
-import { orbitPeriod } from '../js/orbits.js';
+import { orbitAngle, orbitPeriod, planetOrbitBasis } from '../js/orbits.js';
 import {
   SPACE_UNITS_PER_LY, flightForward, movingSphereEntryFraction, readFlightCheckpoint, spaceMoonOrbit, spacePlanetEntryRadius,
   spacePlanetOrbit, spacePlanetPosition, spacePlanetVelocity, spaceSystemPosition, spaceSystemRadius, sphereEntryFraction,
@@ -93,8 +93,13 @@ test('宇宙高度改变飞行方向及命中位置，行星随所属恒星系�
   assert.ok(system, '起始星区应有不同高度的恒星系');
   const body = system.planets[0];
   const center = spacePlanetPosition(system, body);
-  assert.equal(center.y, systemElevationLy(system) * SPACE_UNITS_PER_LY);
-  assert.equal(center.y, spaceSystemPosition(system).y);
+  // 行星沿倾斜轨道升降：高度等于恒星系银道高度加上轨道面的纵向分量。
+  const basis = planetOrbitBasis(body);
+  const angle = orbitAngle(system, body);
+  const orbitalHeight = spacePlanetOrbit(system, body)
+    * (basis.u.y * Math.cos(angle) + basis.v.y * Math.sin(angle));
+  assert.ok(Math.abs(center.y - (systemElevationLy(system) * SPACE_UNITS_PER_LY + orbitalHeight)) < 1e-9);
+  assert.ok(Math.abs(basis.v.y) > 1e-6, '外侧恒星系的行星轨道应有可测的倾角');
 
   const start = spacePlanetPosition(home, home.planets[1]);
   const route = { x: center.x - start.x, y: center.y - start.y, z: center.z - start.z };

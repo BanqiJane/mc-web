@@ -123,6 +123,9 @@ function createMoons(seed, systemIndex, planet, orbitIndex, isHomePlanet, zone) 
       orbitAU: planet.orbitAU,
       angle: roll(base + 4) * TAU,
       inclination: (roll(base + 5) - 0.5) * 0.26,
+      node: roll(base + 9) * TAU,
+      // 卫星自转轴相对轨道北极略有倾斜；潮汐锁定仍由公转相位决定。
+      axialTilt: 0.008 + roll(base + 10) * 0.055,
       inHabitableZone: planet.inHabitableZone,
       sizeBlocks,
       seed: ((roll(base + 6) * UINT32_RANGE) | 0),
@@ -218,6 +221,11 @@ function createSystem(seed, index, x, y, z, identity) {
       name: home ? HOME_NAMES[orbitIndex] : `${name.slice(0, -1)} ${ORBIT_NAMES[orbitIndex]}`,
       orbitAU,
       angle: roll(4) * TAU,
+      // 青屿保持参考轨道面与零升交点；其余行星带 0–2.9° 的小倾角与随机升交点。
+      inclination: home && orbitIndex === 1 ? 0 : (roll(8) - 0.5) * 0.10,
+      node: home && orbitIndex === 1 ? 0 : roll(9) * TAU,
+      // 自转轴相对轨道北极的倾角，家园生命行星采用接近地球的 23.4°。
+      axialTilt: isHomePlanet ? 0.4084 : 0.035 + roll(10) * 0.52,
       inHabitableZone,
       sizeBlocks,
       seed: isHomePlanet ? seed : ((roll(5) * 2 ** 32) | 0),

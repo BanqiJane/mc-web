@@ -1,7 +1,10 @@
 import * as THREE from 'three';
 import { findBody, systemBodies } from './galaxy.js';
 import { hash2 } from './noise.js';
-import { bodyOrientation, rotationAngularSpeed, unrotateBodyVector } from './orbits.js';
+import {
+  bodyOrientation, bodySpinAxis, moonOrbitBasis, planetOrbitBasis, rotationAngularSpeed, unrotateBodyVector,
+} from './orbits.js';
+import { eclipseCoverage } from './eclipse.js';
 import { buildOrbitalSurfaceMap, createOrbitalSurfaceMapJob } from './space-terrain.js';
 import { atmosphereOuterAltitude, atmosphereStrength } from './planets.js';
 import { createAtmosphereMesh, updateAtmosphereView } from './surface-preview.js';
@@ -18,7 +21,7 @@ import {
 
 const QUERY_RADIUS = 32;
 const QUERY_INTERVAL = SPACE_UNITS_PER_LY * 0.45;
-const SYSTEM_DETAIL_RANGE = 5200;
+const SYSTEM_DETAIL_RANGE = 15600;
 const TEXTURE_BUDGET = 1.5;
 const BACKDROP_STARS = 1800;
 const SPACE_UP = new THREE.Vector3(0, 1, 0);
@@ -43,11 +46,14 @@ const SPHERE_VERTEX = /* glsl */ `
 `;
 
 const PLANET_FRAGMENT = /* glsl */ `
+  #define MAX_OCCLUDERS 5
   varying vec3 spherePoint;
   varying vec2 surfaceUV;
   uniform sampler2D surfaceMap;
-  uniform vec3 airColor, sunlight, eyeDirection, sunColor;
-  uniform float cloudCover, airStrength, mapSeed;
+  uniform vec3 airColor, sunlight, eyeDirection, sunColor, eclipseTint;
+  uniform float cloudCover, airStrength, mapSeed, bodyRadius, sunAngularRadius;
+  uniform vec4 occluders[MAX_OCCLUDERS];
+  uniform int occluderCount;
 
   float hash(vec3 value) {
     vec3 p = fract(value * 0.1031 + mapSeed);
@@ -64,15 +70,49 @@ const PLANET_FRAGMENT = /* glsl */ `
       f.z
     );
   }
+  // 太阳圆盘与遮挡天体圆盘的重叠面积比（均为视半径，弧度）。
+  float discCoverage(float separation, float sunRadius, float occluderRadius) {
+    if (occluderRadius <= 0.0 || sunRadius <= 0.0) return 0.0;
+    if (separation >= sunRadius + occluderRadius) return 0.0;
+    if (occluderRadius >= sunRadius && separation <= occluderRadius - sunRadius) return 1.0;
+    if (sunRadius > occluderRadius && separation <= sunRadius - occluderRadius) {
+      return occluderRadius * occluderRadius / (sunRadius * sunRadius);
+    }
+    float d = max(separation, 1e-5);
+    float r1 = sunRadius, r2 = occluderRadius;
+    float a1 = acos(clamp((d * d + r1 * r1 - r2 * r2) / (2.0 * d * r1), -1.0, 1.0));
+    float a2 = acos(clamp((d * d + r2 * r2 - r1 * r1) / (2.0 * d * r2), -1.0, 1.0));
+    float overlap = r1 * r1 * (a1 - sin(a1) * cos(a1)) + r2 * r2 * (a2 - sin(a2) * cos(a2));
+    return clamp(overlap / (3.14159265359 * r1 * r1), 0.0, 1.0);
+  }
   void main() {
     vec3 n = normalize(spherePoint);
+    // 逐像素计算卫星/行星影锥：从该表面点射向恒星的光线是否穿过其他天体。
+    float coverage = 0.0;
+    vec3 surfacePoint = n * bodyRadius;
+    for (int i = 0; i < MAX_OCCLUDERS; i++) {
+      if (i >= occluderCount) break;
+      vec4 occluder = occluders[i];
+      vec3 toOccluder = occluder.xyz - surfacePoint;
+      float distance = length(toOccluder);
+      if (occluder.w <= 0.0 || distance <= occluder.w) continue;
+      vec3 direction = toOccluder / distance;
+      float facing = dot(direction, sunlight);
+      if (facing <= 0.0) continue;
+      float occluderAngularRadius = asin(clamp(occluder.w / distance, 0.0, 1.0));
+      float separation = acos(clamp(facing, -1.0, 1.0));
+      float blocked = discCoverage(separation, max(sunAngularRadius, 0.0001), occluderAngularRadius);
+      coverage = 1.0 - (1.0 - coverage) * (1.0 - blocked);
+    }
+    float direct = 1.0 - 0.985 * coverage;
+    vec3 directColor = mix(sunColor, eclipseTint, coverage);
     float textureDetail = noise3(n * 37.0 + vec3(2.0, 0.0, 5.0));
     vec3 ground = texture2D(surfaceMap, surfaceUV).rgb * (0.84 + 0.32 * textureDetail);
     float clouds = smoothstep(0.58, 0.89, noise3(n * vec3(9.0, 17.0, 9.0) + 21.0) * 0.77 + textureDetail * 0.23);
     ground = mix(ground, vec3(0.81, 0.89, 0.96), cloudCover * clouds);
-    float day = smoothstep(-0.12, 0.82, dot(n, sunlight));
+    float day = smoothstep(-0.12, 0.82, dot(n, sunlight)) * direct;
     float rim = pow(1.0 - max(0.0, dot(n, eyeDirection)), 3.8);
-    vec3 color = ground * (0.19 + 0.89 * day) * mix(vec3(1.0), sunColor, 0.24 * day);
+    vec3 color = ground * (0.19 + 0.89 * day) * mix(vec3(1.0), directColor, 0.24 * day);
     color += airColor * rim * (0.2 + 0.47 * day) * airStrength;
     gl_FragColor = vec4(color, 1.0);
     #include <tonemapping_fragment>
@@ -129,6 +169,13 @@ function makePlanetMaterial(planet, star) {
       cloudCover: { value: cloudCover },
       airStrength: { value: hasAtmosphere ? (0.28 + 0.72 * cloudCover) * (0.35 + 0.65 * strength) : 0 },
       mapSeed: { value: (body.seed >>> 0) / 4294967296 },
+      bodyRadius: { value: spacePlanetRadius(body) },
+      sunAngularRadius: { value: 0 },
+      eclipseTint: { value: new THREE.Color(body.isMoon ? '#c44b2c' : '#160b12') },
+      occluders: {
+        value: Array.from({ length: 5 }, () => new THREE.Vector4()),
+      },
+      occluderCount: { value: 0 },
     },
   });
 }
@@ -172,7 +219,7 @@ function fillBackdrop(stars, seed) {
     const uniformY = 2 * hash2(i, 1, seed) - 1;
     const y = i > BACKDROP_STARS * 0.55 ? uniformY ** 3 * 0.28 + Math.sin(a) * 0.24 : uniformY;
     const horizontal = Math.sqrt(1 - y * y);
-    position.setXYZ(i, 13400 * horizontal * Math.cos(a), y * 13400, 13400 * horizontal * Math.sin(a));
+    position.setXYZ(i, 40200 * horizontal * Math.cos(a), y * 40200, 40200 * horizontal * Math.sin(a));
     const light = 0.08 + 0.56 * hash2(i, 2, seed) ** 2;
     color.setXYZ(i, light * 0.72, light * 0.81, light);
   }
@@ -425,14 +472,17 @@ export class SpaceFlight {
     atmosphere.position.copy(mesh.position);
     group.add(mesh, atmosphere);
     const ring = [];
-    const inc = planet.body.inclination ?? 0;
+    const basis = planet.body.isMoon
+      ? moonOrbitBasis(planet.system, planet.body)
+      : planetOrbitBasis(planet.body);
     const segments = planet.body.isMoon ? 72 : 128;
     for (let i = 0; i < segments; i++) {
       const angle = i / segments * Math.PI * 2;
+      const cosine = Math.cos(angle), sine = Math.sin(angle);
       ring.push(new THREE.Vector3(
-        Math.cos(angle) * planet.orbit,
-        Math.sin(angle) * planet.orbit * Math.sin(inc),
-        Math.sin(angle) * planet.orbit * Math.cos(inc),
+        (basis.u.x * cosine + basis.v.x * sine) * planet.orbit,
+        (basis.u.y * cosine + basis.v.y * sine) * planet.orbit,
+        (basis.u.z * cosine + basis.v.z * sine) * planet.orbit,
       ));
     }
     const orbitLine = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(ring),
@@ -506,7 +556,7 @@ export class SpaceFlight {
     this.clearance = Infinity;
     this.closeSurface = null;
     for (const layout of this.layouts) {
-      if (layout.center.distanceToSquared(this.position) > (layout.radius + 140) ** 2) continue;
+      if (layout.center.distanceToSquared(this.position) > (layout.radius + 420) ** 2) continue;
       this.clearance = Math.min(this.clearance, this.position.distanceTo(layout.star.center) - layout.star.radius);
       for (const planet of layout.planets) {
         const radial = this.position.distanceTo(planet.center);
@@ -544,6 +594,7 @@ export class SpaceFlight {
         const eyeDirection = mesh.material.uniforms.eyeDirection.value.copy(this.position).sub(center).normalize();
         eyeDirection.copy(unrotateBodyVector(orientation, eyeDirection));
         mesh.material.uniforms.sunlight.value.copy(unrotateBodyVector(orientation, sunlight));
+        this.updateCelestialOccluders({ mesh, atmosphere, planet }, layout);
         updateAtmosphereView(atmosphere, this.position.distanceTo(planet.center));
       }
       this.refinePlanetMap(deadline);
@@ -556,6 +607,47 @@ export class SpaceFlight {
       else stars.setXYZ(i, layout.center.x - this.position.x, layout.center.y - this.position.y, layout.center.z - this.position.z);
     });
     stars.needsUpdate = true;
+  }
+
+  /**
+   * 把会挡住恒星的天体送入行星着色器：行星收集自己的卫星，
+   * 卫星收集主星与兄弟卫星。这样日食、月食和卫星凌日都来自真实轨道位置。
+   */
+  updateCelestialOccluders(view, layout) {
+    const { planet, mesh, atmosphere } = view;
+    const { body, center, orientation } = planet;
+    const uniforms = mesh.material.uniforms;
+    const bodyRadius = spacePlanetRadius(body);
+    uniforms.bodyRadius.value = bodyRadius;
+    const sunDistance = Math.max(1e-6, layout.star.center.distanceTo(center));
+    uniforms.sunAngularRadius.value = Math.asin(Math.min(1, layout.star.radius / sunDistance));
+    let candidates;
+    if (body.isMoon) {
+      const parent = layout.planets.find(other => other.body.id === body.parentId);
+      const siblings = layout.planets.filter(other => other.body.isMoon
+        && other.body.parentId === body.parentId && other.body.id !== body.id);
+      candidates = parent ? [parent, ...siblings] : siblings;
+    } else {
+      candidates = layout.planets.filter(other => other.body.isMoon && other.body.parentId === body.id);
+    }
+    const slots = uniforms.occluders.value;
+    const worldOccluders = [];
+    let count = 0;
+    for (const other of candidates) {
+      if (!other || count >= slots.length) continue;
+      const relative = other.center.clone().sub(center);
+      const local = unrotateBodyVector(orientation, relative);
+      const radius = spacePlanetRadius(other.body);
+      slots[count].set(local.x, local.y, local.z, radius);
+      worldOccluders.push({ position: other.center, radius, body: other.body });
+      count++;
+    }
+    uniforms.occluderCount.value = count;
+    // 大气壳取星下点处的太阳可见度，月全食时整圈大气会随之变暗。
+    const toSun = layout.star.center.clone().sub(center).normalize();
+    const subsolar = center.clone().addScaledVector(toSun, bodyRadius);
+    const eclipse = eclipseCoverage(subsolar, layout.star.center, layout.star.radius, worldOccluders);
+    atmosphere.material.uniforms.uSunVisibility.value = 1 - 0.94 * eclipse.coverage;
   }
 
   refreshOrbitalPositions() {
@@ -593,9 +685,9 @@ export class SpaceFlight {
       thrust * forward.y + strafe * right.y + vertical * up.y,
       thrust * forward.z + strafe * right.z + vertical * up.z,
     );
-    const emptySpace = THREE.MathUtils.smoothstep(this.nearestDistance, 1750, 8000);
-    const departure = THREE.MathUtils.smoothstep(this.clearance, 5, 92);
-    const speed = keys.KeyR ? 90 + departure * 170 + emptySpace * 7300 : 30 + departure * 56 + emptySpace * 1600;
+    const emptySpace = THREE.MathUtils.smoothstep(this.nearestDistance, 5250, 24000);
+    const departure = THREE.MathUtils.smoothstep(this.clearance, 15, 276);
+    const speed = keys.KeyR ? 270 + departure * 510 + emptySpace * 21900 : 90 + departure * 168 + emptySpace * 4800;
     this.delta.normalize().multiplyScalar(speed);
     if (close && blend < 1) {
       const { system, body, center, orientation } = close.planet;
@@ -616,18 +708,19 @@ export class SpaceFlight {
   }
 
   carryWithSurface(time, planet) {
-    if (!planet) return 0;
+    if (!planet) return { spin: 0, axis: SPACE_UP };
     const { system, body, center } = planet;
     const follow = 1 - smoothBand(this.closeSurface.altitude, HANDOFF_ALTITUDE, APPROACH_ALTITUDE);
     const spin = -rotationAngularSpeed(system, body) * (time - this.time) * follow;
+    const axis = vector(bodySpinAxis(system, body)).normalize();
     const nextCenter = vector(spacePlanetPosition(system, body, time));
     const offset = this.position.clone().sub(center).add(this.delta);
-    this.delta.add(offset.clone().applyAxisAngle(SPACE_UP, spin).sub(offset))
+    this.delta.add(offset.clone().applyAxisAngle(axis, spin).sub(offset))
       .addScaledVector(nextCenter.sub(center), follow);
-    return spin;
+    return { spin, axis };
   }
 
-  firstContact(time, carrier, spin) {
+  firstContact(time, carrier, spin, spinAxis = SPACE_UP) {
     const length = this.delta.length();
     let hit = null;
     let fraction = Infinity;
@@ -640,7 +733,7 @@ export class SpaceFlight {
           // 自转只改变方位，不会把圆弧上悬停的飞行者送进大气层。
           startOffset = this.position.clone().sub(contact.center);
           relativeDelta = this.position.clone().add(this.delta).sub(nextCenter)
-            .applyAxisAngle(SPACE_UP, -spin).sub(startOffset);
+            .applyAxisAngle(spinAxis, -spin).sub(startOffset);
           entry = sphereEntryFraction(startOffset, relativeDelta, new THREE.Vector3(), contact.radius);
         } else {
           entry = movingSphereEntryFraction(this.position, this.delta, contact.center, nextCenter, contact.radius);
@@ -672,14 +765,15 @@ export class SpaceFlight {
       this.orbitRoll *= Math.exp(-seconds * 1.8 * smoothBand(altitude, HANDOFF_ALTITUDE, HANDOFF_ALTITUDE + 250));
       const delta = active ? this.movement().multiplyScalar(seconds) : this.delta.set(0, 0, 0);
       const propulsionSpeed = delta.length() / seconds;
-      const spin = this.carryWithSurface(time, this.closeSurface?.planet);
-      const hit = this.firstContact(time, this.closeSurface?.planet, spin);
+      const carry = this.carryWithSurface(time, this.closeSurface?.planet);
+      const { spin, axis } = carry;
+      const hit = this.firstContact(time, this.closeSurface?.planet, spin, axis);
       let stop = hit?.fraction ?? 1;
       if (hit && !hit.contact.body) stop = Math.max(0, stop - 0.035 / delta.length());
       const start = this.position.clone();
       this.position.addScaledVector(delta, stop);
       this.player.yaw += spin * stop;
-      this.launchAscent?.normal.applyAxisAngle(SPACE_UP, spin * stop);
+      this.launchAscent?.normal.applyAxisAngle(axis, spin * stop);
       if (hit) {
         const { contact, fraction, startOffset, relativeDelta } = hit;
         if (!contact.body) {
@@ -689,7 +783,7 @@ export class SpaceFlight {
           const contactCenter = spacePlanetPosition(contact.system, contact.body, contactTime);
           if (startOffset) {
             this.position.copy(startOffset).addScaledVector(relativeDelta, fraction)
-              .applyAxisAngle(SPACE_UP, spin * fraction).add(contactCenter);
+              .applyAxisAngle(axis, spin * fraction).add(contactCenter);
           }
           const entry = spaceToSurface(contact.body, contactCenter, {
             x: this.position.x, y: this.position.y, z: this.position.z,

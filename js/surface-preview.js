@@ -495,6 +495,7 @@ varying vec3 vShellPoint;
 varying vec3 vPlanetCenter;
 uniform vec3 uAirColor;
 uniform vec3 uSunlight;
+uniform float uSunVisibility;
 uniform float uSolidRadius;
 uniform float uOuterRadius;
 uniform float uScaleHeight;
@@ -527,14 +528,14 @@ void main() {
     vec3 point = eye + ray * (entry + (float(i) + 0.5) * stepLength);
     float altitude = max(0.0, length(point) - uSolidRadius);
     float density = exp(-altitude / uScaleHeight);
-    float day = smoothstep(-0.30, 0.25, dot(normalize(point), uSunlight));
+    float day = smoothstep(-0.30, 0.25, dot(normalize(point), uSunlight)) * uSunVisibility;
     opticalDepth += density;
     sunWeightedDepth += density * day;
   }
   float day = sunWeightedDepth / max(0.001, opticalDepth);
   float lens = uInsideAtmosphere ? 1.0 : mix(0.42, 1.0, smoothstep(0.42, 0.98, closestSquared / (uSolidRadius * uSolidRadius)));
   float alpha = (1.0 - exp(-lens * uDensity * opticalDepth * stepLength / uScaleHeight)) * mix(0.12, 1.0, day);
-  float sunGlow = pow(max(0.0, dot(ray, uSunlight)), 5.0);
+  float sunGlow = pow(max(0.0, dot(ray, uSunlight)), 5.0) * uSunVisibility;
   vec3 air = mix(uAirColor * 0.24, uAirColor, day);
   air = mix(air, vec3(1.0, 0.82, 0.63), sunGlow * day * 0.22);
   gl_FragColor = vec4(air, alpha);
@@ -556,6 +557,7 @@ export function createAtmosphereMesh(body, radius, outerRadius, sunlight) {
     uniforms: {
       uAirColor: { value: new THREE.Color(color) },
       uSunlight: { value: new THREE.Vector3().copy(sunlight).normalize() },
+      uSunVisibility: { value: 1 },
       uSolidRadius: { value: radius },
       uOuterRadius: { value: outerRadius },
       uScaleHeight: { value: Math.max(1e-4, surfaceScale(body) * (scaleHeight || 1)) },

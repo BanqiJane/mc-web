@@ -1051,10 +1051,28 @@ export const matTrans = new THREE.MeshBasicMaterial({
 });
 
 // ---------- 动态光照材质（天空光 + 方块光） ----------
-/** 全局光照 uniform：昼夜天空亮度 / 玩家亮度设置 */
+function blankShadowTexture() {
+  const texture = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1, THREE.RGBAFormat);
+  texture.minFilter = texture.magFilter = THREE.NearestFilter;
+  texture.generateMipmaps = false;
+  texture.needsUpdate = true;
+  return texture;
+}
+
+/**
+ * 全局光照 uniform：昼夜天空亮度 / 玩家亮度设置 / 太阳方向阴影。
+ * uSunShadowStrength 为 0 时完全不采样阴影贴图，便于在菜单里关闭阴影。
+ */
 export const lightUniforms = {
   uDayLight: { value: 1 },
   uBrightness: { value: 0.5 },
+  uSunDirection: { value: new THREE.Vector3(0, 1, 0) },
+  uSunVisibility: { value: 1 },
+  uSunShadowMap: { value: blankShadowTexture() },
+  uSunShadowMatrix: { value: new THREE.Matrix4() },
+  uSunShadowTexel: { value: new THREE.Vector2(1 / 1024, 1 / 1024) },
+  uSunShadowRange: { value: 456 },
+  uSunShadowStrength: { value: 0 },
 };
 
 /**
@@ -1069,28 +1087,73 @@ function makeChunkMaterial(transparent) {
   m.onBeforeCompile = (shader) => {
     shader.uniforms.uDayLight = lightUniforms.uDayLight;
     shader.uniforms.uBrightness = lightUniforms.uBrightness;
+    shader.uniforms.uSunDirection = lightUniforms.uSunDirection;
+    shader.uniforms.uSunVisibility = lightUniforms.uSunVisibility;
+    shader.uniforms.uSunShadowMap = lightUniforms.uSunShadowMap;
+    shader.uniforms.uSunShadowMatrix = lightUniforms.uSunShadowMatrix;
+    shader.uniforms.uSunShadowTexel = lightUniforms.uSunShadowTexel;
+    shader.uniforms.uSunShadowRange = lightUniforms.uSunShadowRange;
+    shader.uniforms.uSunShadowStrength = lightUniforms.uSunShadowStrength;
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', `#include <common>
 attribute float aLightSky;
 attribute float aLightBlock;
 varying float vLightSky;
-varying float vLightBlock;`)
+varying float vLightBlock;
+varying vec3 vSunWorldPosition;
+varying vec3 vSunWorldNormal;`)
       .replace('#include <begin_vertex>', `#include <begin_vertex>
+vSunWorldPosition = (modelMatrix * vec4(transformed, 1.0)).xyz;
+vSunWorldNormal = normalize(mat3(modelMatrix) * normal);
 vLightSky = aLightSky;
 vLightBlock = aLightBlock;`);
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>
+#include <packing>
 varying float vLightSky;
 varying float vLightBlock;
+varying vec3 vSunWorldPosition;
+varying vec3 vSunWorldNormal;
 uniform float uDayLight;
-uniform float uBrightness;`)
+uniform float uBrightness;
+uniform vec3 uSunDirection;
+uniform float uSunVisibility;
+uniform sampler2D uSunShadowMap;
+uniform mat4 uSunShadowMatrix;
+uniform vec2 uSunShadowTexel;
+uniform float uSunShadowRange;
+uniform float uSunShadowStrength;
+
+float sunShadowFactor(vec3 worldPosition, vec3 normal) {
+  if (uSunShadowStrength <= 0.001) return 1.0;
+  vec4 shadowCoord = uSunShadowMatrix * vec4(worldPosition + normal * 0.06, 1.0);
+  vec3 projected = shadowCoord.xyz / shadowCoord.w;
+  if (projected.x < 0.0 || projected.x > 1.0 || projected.y < 0.0 || projected.y > 1.0
+    || projected.z < 0.0 || projected.z > 1.0) return 1.0;
+  // 2x2 PCF：既软化方块边缘，也避开深度贴图的锯齿。
+  vec2 base = projected.xy - uSunShadowTexel * 0.5;
+  // 阴影相机在低太阳时覆盖更远，深度偏差按视锥长度换算，避免低角度下影子脱离物体。
+  float facing = clamp(dot(normalize(normal), uSunDirection), 0.0, 1.0);
+  float bias = (0.18 + 0.45 * (1.0 - facing)) / max(1.0, uSunShadowRange);
+  float lit = 0.0;
+  lit += step(projected.z - bias, unpackRGBAToDepth(texture2D(uSunShadowMap, base)));
+  lit += step(projected.z - bias, unpackRGBAToDepth(texture2D(uSunShadowMap, base + vec2(uSunShadowTexel.x, 0.0))));
+  lit += step(projected.z - bias, unpackRGBAToDepth(texture2D(uSunShadowMap, base + vec2(0.0, uSunShadowTexel.y))));
+  lit += step(projected.z - bias, unpackRGBAToDepth(texture2D(uSunShadowMap, base + uSunShadowTexel)));
+  return mix(1.0, lit * 0.25, uSunShadowStrength);
+}`)
       .replace('#include <color_fragment>', `#include <color_fragment>
 // 原版风格：天空光受昼夜影响，方块光（火把）恒定；取两者较亮值
 float lightFloor = mix(0.02, 0.20, uBrightness);
 float lightCurve = mix(1.9, 1.15, uBrightness);
 float skyLevel = lightFloor + (1.0 - lightFloor) * pow(vLightSky, lightCurve);
 float blockLevel = lightFloor + (1.0 - lightFloor) * pow(vLightBlock, lightCurve);
-float lightLevel = max(skyLevel * uDayLight, blockLevel);
+vec3 sunNormal = normalize(vSunWorldNormal);
+if (!gl_FrontFacing) sunNormal = -sunNormal;
+float sunFacing = clamp(dot(sunNormal, uSunDirection), 0.0, 1.0);
+float sunShadow = sunShadowFactor(vSunWorldPosition, sunNormal);
+float sunSky = skyLevel * uDayLight * uSunVisibility * sunShadow * mix(0.72, 1.0, sunFacing);
+float lightLevel = max(sunSky, blockLevel);
 diffuseColor.rgb *= lightLevel;`);
   };
   m.customProgramCacheKey = () => transparent ? 'mineweb-light-trans' : 'mineweb-light-opaque';

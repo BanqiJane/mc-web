@@ -20,7 +20,7 @@ test('恒星系、星图位置和行星地址由同一个种子稳定生成', ()
       })),
   }));
   const fingerprint = createHash('sha256').update(JSON.stringify(existingSystems)).digest('hex');
-  assert.equal(fingerprint, '67d0c9a6ea5b813f08629e93a303957b0c9aaa7e72063531f68f871020baf325');
+  assert.equal(fingerprint, 'fab1e233677e38522a1b59b7f1c2bdf23e732f2a1d5099ba7d15d0bd9190ae53');
   const systemIds = new Set(galaxy.systems.map(system => system.id));
   const systemNames = new Set(galaxy.systems.map(system => system.name));
   assert.equal(systemIds.size, galaxy.systems.length);
