@@ -36,7 +36,7 @@ import { Hand } from './hand.js';
 import { WaterSim, waterHeightAt, lavaHeightAt } from './water.js';
 import { writeSave } from './save.js';
 
-const RENDER_DIST = 4; // 初始视距（区块数，可在 Esc 菜单调整）
+const RENDER_DIST = 6; // 初始视距（区块数，可在 Esc 菜单调整）
 
 // ---------- 游戏模式（原版：生存 / 创造 / 旁观） ----------
 const GAME_MODES = ['survival', 'creative', 'spectator'];
@@ -52,7 +52,7 @@ const settings = {
   hostileSpawn: true,        // 敌对生物生成（关闭后不再生成并清除现有敌对生物）
   fov: 75,                  // 视野角
   renderDist: RENDER_DIST,  // 渲染距离（区块）
-  viewDist: 16,             // 视野距离（远景 LOD，区块）
+  viewDist: 32,             // 视野距离（远景 LOD，区块）
   sensitivity: 1,           // 鼠标灵敏度倍率
   smoothLighting: true,     // 平滑光照（逐顶点光照 + AO）
   brightness: 0.5,          // 亮度 0..1（洞穴/夜晚最低亮度）
@@ -90,10 +90,10 @@ scene.fog = new THREE.Fog(0x87ceeb, fogNearNow, fogFarNow);
 function recomputeFog() {
   const effectiveChunks = Math.max(settings.renderDist, settings.viewDist);
   const d = effectiveChunks * 16;
-  fogNearNow = d * 0.58;
-  fogFarNow = d + 16;
+  fogNearNow = d * 0.65;
+  fogFarNow = d + 32;
   if (!underwater) { scene.fog.near = fogNearNow; scene.fog.far = fogFarNow; }
-  const desiredFar = Math.max(450, d + 180);
+  const desiredFar = Math.max(600, d + 240);
   if (camera.far !== desiredFar) {
     camera.far = desiredFar;
     camera.updateProjectionMatrix();

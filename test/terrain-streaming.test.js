@@ -181,3 +181,19 @@ test('大星球高空预览轴采样保持有界顶点数，且活跃世界远�
   assert.ok(fineCount * fineCount < 45000, `细化预览网格顶点数应有界 (${fineCount}² = ${fineCount * fineCount})`);
   assert.ok(coarseCount * coarseCount < 16000, `粗略兜底网格顶点数应轻量 (${coarseCount}² = ${coarseCount * coarseCount})`);
 });
+
+test('远景 LOD 分级采样轴在大视野下保持近处精细、远处轻量', async () => {
+  const { buildDistantAxis } = await import('../js/terrain-common.js');
+  const axis32 = buildDistantAxis(0, 32);
+  const axis64 = buildDistantAxis(0, 64);
+  assert.equal(axis32[0], -32);
+  assert.equal(axis32[axis32.length - 1], 32);
+  assert.equal(axis64[0], -64);
+  assert.equal(axis64[axis64.length - 1], 64);
+  // 近处 ±12 区块内每 1 区块采样一次，保证与真实区块精确对齐
+  for (let c = -12; c <= 12; c++) {
+    assert.ok(axis64.includes(c), `近景应包含区块 ${c}`);
+  }
+  // 64 区块视野下顶点数依然保持轻量（< 6400 顶点，远低于均匀 129² = 16641）
+  assert.ok(axis64.length * axis64.length < 6400, `64 区块远景顶点数应轻量 (${axis64.length}² = ${axis64.length ** 2})`);
+});

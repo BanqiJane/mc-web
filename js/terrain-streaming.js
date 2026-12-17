@@ -1,8 +1,8 @@
 import { CHUNK } from './terrain-common.js';
 
-const DEFAULT_BUDGET_MS = 8;
-const MAX_DATA_CHUNKS = 2;
-const MAX_MESH_SLICES = 32;
+const DEFAULT_BUDGET_MS = 10;
+const MAX_DATA_CHUNKS = 6;
+const MAX_MESH_SLICES = 48;
 const READY_RADIUS = 1;
 const PRELOAD_RADIUS = 2;
 const RELEASE_LIMIT = 4;

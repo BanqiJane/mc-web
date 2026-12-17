@@ -425,14 +425,18 @@ export class World {
   /** 初始/重算单个区块的光照（区块内传播；跨区块由 seedCrossChunkLight 接续） */
   initChunkLight(c) {
     const sky = c.skyLight, block = c.blockLight, data = c.data;
-    sky.fill(0);
+    const maxY = Math.min(HEIGHT - 1, c.maxY >= 0 ? c.maxY : HEIGHT - 1);
+    const split = (maxY + 1) * CHUNK * CHUNK;
+    // 最高非空气层之上全是直射天空光 15，无需逐格填 0 再回扫入队。
+    sky.fill(0, 0, split);
+    if (split < sky.length) sky.fill(15, split);
     block.fill(0);
 
-    // 1) 直射天空光：从最高处向下，树叶/水每格额外衰减 1 级
+    // 1) 直射天空光：从 maxY 向下，树叶/水每格额外衰减 1 级
     for (let z = 0; z < CHUNK; z++) {
       for (let x = 0; x < CHUNK; x++) {
         let level = 15;
-        for (let y = HEIGHT - 1; y >= 0; y--) {
+        for (let y = maxY; y >= 0; y--) {
           const i = (y * CHUNK + z) * CHUNK + x;
           const op = LIGHT_OPACITY[data[i]];
           if (op >= 15) break;
@@ -442,23 +446,28 @@ export class World {
         }
       }
     }
-    // 2) 水平扩散：照亮洞穴口、树冠下与屋檐内侧
+    // 2) 水平扩散：只把真正存在较暗透明邻居的亮格入队，跳过大片开阔天空。
     const skyQ = [];
-    for (let i = 0; i < sky.length; i++) if (sky[i] > 0) skyQ.push(i, sky[i]);
+    for (let i = 0; i < split; i++) {
+      const lv = sky[i];
+      if (lv <= 1) continue;
+      const x = i & 15, z = (i >> 4) & 15;
+      if ((x > 0 && sky[i - 1] < lv - 1 && LIGHT_OPACITY[data[i - 1]] < 15) ||
+        (x < 15 && sky[i + 1] < lv - 1 && LIGHT_OPACITY[data[i + 1]] < 15) ||
+        (z > 0 && sky[i - 16] < lv - 1 && LIGHT_OPACITY[data[i - 16]] < 15) ||
+        (z < 15 && sky[i + 16] < lv - 1 && LIGHT_OPACITY[data[i + 16]] < 15)) {
+        skyQ.push(i, lv);
+      }
+    }
     this._bfsLocal(c, skyQ, sky);
 
-    // 3) 方块光源（火把 / 亮着的红石灯）
+    // 3) 方块光源（火把 / 亮着的红石灯 / 岩浆），仅扫到 maxY
     const blockQ = [];
-    for (let y = 0; y < HEIGHT; y++) {
-      for (let z = 0; z < CHUNK; z++) {
-        for (let x = 0; x < CHUNK; x++) {
-          const i = (y * CHUNK + z) * CHUNK + x;
-          const emit = LIGHT_EMIT[data[i]];
-          if (emit) {
-            block[i] = emit;
-            blockQ.push(i, emit);
-          }
-        }
+    for (let i = 0; i < split; i++) {
+      const emit = LIGHT_EMIT[data[i]];
+      if (emit) {
+        block[i] = emit;
+        blockQ.push(i, emit);
       }
     }
     this._bfsLocal(c, blockQ, block);
@@ -499,7 +508,9 @@ export class World {
     for (const [dx, dz] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) {
       const nc = this.chunks.get(this.key(c.cx + dx, c.cz + dz));
       if (!nc || !nc.lightReady) continue;
-      for (let y = 0; y < HEIGHT; y++) {
+      // 两个区块各自最高非空气层之上全是天空光 15、方块光 0，无需逐层比对。
+      const topY = Math.min(HEIGHT - 1, Math.max(c.maxY, nc.maxY) + 1);
+      for (let y = 0; y <= topY; y++) {
         for (let t = 0; t < CHUNK; t++) {
           const x = dx === -1 ? 0 : dx === 1 ? CHUNK - 1 : t;
           const z = dz === -1 ? 0 : dz === 1 ? CHUNK - 1 : t;
@@ -910,12 +921,24 @@ export class World {
     };
 
     const maxY = Math.min(HEIGHT - 1, c.maxY);
+    const nonTransparent = (id) => !BLOCKS[id].transparent;
+    const isInteriorBlock = (id, y, z, x) => {
+      if (y <= 0 || y >= maxY || x <= 0 || x >= 15 || z <= 0 || z >= 15) return false;
+      const idx = (y * CHUNK + z) * CHUNK + x;
+      return nonTransparent(data[idx - 1]) && nonTransparent(data[idx + 1])
+        && nonTransparent(data[idx - 16]) && nonTransparent(data[idx + 16])
+        && nonTransparent(data[idx - 256]) && nonTransparent(data[idx + 256]);
+    };
+    const aoArr = [3, 3, 3, 3];
+    const lSkyArr = [0.5, 0.5, 0.5, 0.5];
+    const lBlkArr = [0, 0, 0, 0];
     for (let y = 0; y <= maxY; y++) {
       for (let z = 0; z < CHUNK; z++) {
         for (let x = 0; x < CHUNK; x++) {
           const id = data[(y * CHUNK + z) * CHUNK + x];
           if (!id) continue;
           const def = BLOCKS[id];
+          if (!def.transparent && !def.shape && !def.cross && isInteriorBlock(id, y, z, x)) continue;
           const wx = bx + x, wz = bz + z;
 
           // 交叉面渲染（作物 / 花草 / 火把）
@@ -1039,9 +1062,12 @@ export class World {
             const front = meshLight(wx + f.dir[0], y + f.dir[1], wz + f.dir[2]);
             const frontSky = front >> 8, frontBlk = front & 255;
 
-            const ao = [3, 3, 3, 3];
-            const lSky = [0.5, 0.5, 0.5, 0.5];
-            const lBlk = [0, 0, 0, 0];
+            const ao = aoArr;
+            const lSky = lSkyArr;
+            const lBlk = lBlkArr;
+            ao[0] = ao[1] = ao[2] = ao[3] = 3;
+            lSky[0] = lSky[1] = lSky[2] = lSky[3] = 0.5;
+            lBlk[0] = lBlk[1] = lBlk[2] = lBlk[3] = 0;
             if (smooth) {
               // 平滑光照：每个顶点由相邻 3 个遮挡方块决定 AO；光照取 4 格平均
               for (let ci = 0; ci < 4; ci++) {
@@ -1196,7 +1222,8 @@ export class World {
 
     if (preloader) return preloader.step(px, pz, budgetMs, R);
 
-    // 收集待构建区块
+    // 收集待构建区块：基于时间预算（最多 8ms，至少构建 1 个，上限 6 个）动态吞吐，
+    // 兼顾近距快速铺开与高视距下不卡顿。
     const need = new Map();
     for (let dz = -R; dz <= R; dz++)
       for (let dx = -R; dx <= R; dx++) {
@@ -1207,10 +1234,16 @@ export class World {
         const d = dx * dx + dz * dz;
         if ((!c || !c.meshed) && (!need.has(key) || d < need.get(key).d)) need.set(key, { cx, cz, d });
       }
+    if (!need.size) return;
     const targets = [...need.values()].sort((a, b) => a.d - b.d);
-    for (const { cx, cz } of targets.slice(0, 2)) {
+    const budget = budgetMs ?? 8;
+    const deadline = performance.now() + budget;
+    let built = 0;
+    for (const { cx, cz } of targets) {
+      if (built >= 6 || (built > 0 && performance.now() >= deadline)) break;
       const c = this.ensureChunk(cx, cz);
       this.buildMesh(c);
+      built++;
     }
   }
 }

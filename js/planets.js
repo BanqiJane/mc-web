@@ -1,5 +1,5 @@
 import { BLOCK } from './block-ids.js';
-import { fbm2D, hash2, hash3, valueNoise3D } from './noise.js';
+import { fbm2D, hash2, hash3, makeColumnNoise3D, valueNoise3D } from './noise.js';
 import { surfaceBlock } from './surface-topology.js';
 import { CHUNK, HEIGHT, writeTree } from './terrain-common.js';
 
@@ -1379,15 +1379,30 @@ export class PlanetTerrain {
         const caveSeam = this.longitudeBlend(wx);
         const wrapWx = wx - this.surfaceSize;
         const wrapCaveX = wrapWx * 0.057;
+        const caveCol = caveTop >= 3 ? makeColumnNoise3D(caveX, caveZ, 0.085, 0, caveSeed) : null;
+        const wrapCaveCol = caveSeam && caveTop >= 3 ? makeColumnNoise3D(wrapCaveX, caveZ, 0.085, 0, caveSeed) : null;
+        const basaltCol = stoneTop > 2 ? makeColumnNoise3D(wx * 0.052 + 17, wz * 0.052 + 43, 0.043, -29, this.seed ^ 0x6b3f) : null;
+        const gravelCol = stoneTop > 2 ? makeColumnNoise3D(wx * 0.08 + 13, wz * 0.08 + 29, 0.12, -7, this.seed ^ 0x5f2b) : null;
+        const tunnelA = mine && caveTop >= 4 ? makeColumnNoise3D(wx * 0.045 + 11, wz * 0.045 + 23, 0.075, -7, this.seed ^ 0x2c4a) : null;
+        const tunnelB = mine && caveTop >= 4 ? makeColumnNoise3D(wx * 0.045 - 31, wz * 0.045 - 13, 0.075, 17, this.seed ^ 0x9f13) : null;
+        const wrapTunnelA = caveSeam && tunnelA ? makeColumnNoise3D(wrapWx * 0.045 + 11, wz * 0.045 + 23, 0.075, -7, this.seed ^ 0x2c4a) : null;
+        const wrapTunnelB = caveSeam && tunnelB ? makeColumnNoise3D(wrapWx * 0.045 - 31, wz * 0.045 - 13, 0.075, 17, this.seed ^ 0x9f13) : null;
         data[column] = BLOCK.BEDROCK;
 
         for (let y = 1; y <= stoneTop; y++) {
           const deepslate = this.isDeepslateAt(wx, y, wz);
           if (y >= 3 && y <= caveTop) {
-            const density = valueNoise3D(caveX, y * 0.085, caveZ, caveSeed);
-            const joined = caveSeam ? mix(density, valueNoise3D(wrapCaveX, y * 0.085, caveZ, caveSeed), caveSeam) : density;
+            const density = caveCol(y);
+            const joined = wrapCaveCol ? mix(density, wrapCaveCol(y), caveSeam) : density;
             const threshold = deepslate ? caveThreshold - 0.03 : caveThreshold;
-            const tunneled = mine && y >= 4 && this.mineTunnelAt(wx, y, wz, caveSeam, wrapWx);
+            let tunneled = false;
+            if (tunnelA && y >= 4) {
+              const a = wrapTunnelA ? mix(tunnelA(y), wrapTunnelA(y), caveSeam) : tunnelA(y);
+              if (Math.abs(a - 0.5) < MINE_TUNNEL_BAND) {
+                const b = wrapTunnelB ? mix(tunnelB(y), wrapTunnelB(y), caveSeam) : tunnelB(y);
+                tunneled = Math.abs(b - 0.5) < MINE_TUNNEL_BAND;
+              }
+            }
             if (joined > threshold || tunneled) {
               if (y <= LAVA_LEVEL) data[column + y * LAYER] = BLOCK.LAVA;
               continue;
@@ -1398,9 +1413,20 @@ export class PlanetTerrain {
               continue;
             }
           }
-          const baseRock = deepslate ? BLOCK.DEEPSLATE : BLOCK.STONE;
-          data[column + y * LAYER] = (mine ? 0 : this.oreAt(wx, y, wz, type, deepslate))
-            || (this.basaltAt(wx, y, wz) ? BLOCK.BASALT : this.gravelAt(wx, y, wz) ? BLOCK.GRAVEL : baseRock);
+          const ore = mine ? 0 : this.oreAt(wx, y, wz, type, deepslate);
+          if (ore) {
+            data[column + y * LAYER] = ore;
+            continue;
+          }
+          let rock = deepslate ? BLOCK.DEEPSLATE : BLOCK.STONE;
+          if (y > 2) {
+            if (Math.abs(basaltCol(y) - 0.5) <= 0.028 && hash3(wx >> 2, y >> 2, wz >> 2, this.seed ^ 0x9a27) < 0.42) {
+              rock = BLOCK.BASALT;
+            } else if (gravelCol(y) > 0.76) {
+              rock = BLOCK.GRAVEL;
+            }
+          }
+          data[column + y * LAYER] = rock;
         }
         for (let y = stoneTop + 1; y <= coverBase; y++) data[column + y * LAYER] = BLOCK.WATER;
         if (surface === SNOW_FIELD) {

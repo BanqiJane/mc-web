@@ -4,6 +4,25 @@ import { hash2 } from './noise.js';
 export const CHUNK = 16;
 export const HEIGHT = 192;
 
+/**
+ * 构建非均匀远景 LOD 采样轴（以区块坐标为单位）：
+ * - 近中景（距离 <= 12 区块）：步长 1 区块（16 格），与真区块边缘紧密贴合
+ * - 中远景（12..28 区块）：步长 2 区块（32 格）
+ * - 超远景（> 28 区块）：步长 4 区块（64 格）
+ */
+export function buildDistantAxis(centerChunk, viewDist) {
+  const start = centerChunk - viewDist;
+  const end = centerChunk + viewDist;
+  const axis = [start];
+  for (let c = start + 1; c < end; c++) {
+    const dist = Math.abs(c - centerChunk);
+    const step = dist <= 12 ? 1 : dist <= 28 ? 2 : 4;
+    if (step === 1 || ((c % step) + step) % step === 0) axis.push(c);
+  }
+  if (axis[axis.length - 1] !== end) axis.push(end);
+  return axis;
+}
+
 /** 将一株树落在本区块内的部分写入缓冲区。树冠的形状只依赖树根坐标和种子。 */
 export function writeTree(data, bx, bz, wx, groundY, wz, trunkHeight, seed, root = null) {
   const rootX = root?.x ?? wx;
