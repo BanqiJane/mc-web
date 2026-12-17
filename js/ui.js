@@ -1,8 +1,10 @@
 // ============================================================
 // ui.js — 原版风格物品栏：2×2 合成 / 工作台 3×3 / 配方书
 // ============================================================
+import { isSaplingBlock } from './block-ids.js';
 import {
   BLOCK, BLOCKS, ITEM, ITEMS, atlasCanvas, TILE, COLS, getItemIcon,
+  LEAF_CELL, LEAF_COLS, LEAF_INNER, LEAF_PAD, LEAF_TILE_INDEX, leafAtlasCanvas,
   itemStack, maxStackSize, toolDurability,
 } from './blocks.js';
 import {
@@ -39,7 +41,15 @@ const LIB_ALIASES = {
   [BLOCK.SNOW]: '雪块 积雪',
   [BLOCK.SNOW_LAYER]: '顶层雪 雪片 雪层 薄雪 积雪',
   [BLOCK.CACTUS]: '仙人掌',
-  [BLOCK.SAPLING]: '树苗 橡树苗 种树 木头',
+  [BLOCK.SAPLING]: '树苗 橡树苗 树种 种树 巨树 木头',
+  [BLOCK.JUNGLE_SAPLING]: '丛林树苗 丛林树 树苗 树种 种树 巨树 热带',
+  [BLOCK.ACACIA_SAPLING]: '金合欢树苗 合金欢树苗 树苗 树种 种树 巨树 热带',
+  [BLOCK.MANGROVE_SAPLING]: '红树树苗 红树胎生苗 红树林 树苗 树种 种树 沼泽',
+  [BLOCK.DARK_OAK_SAPLING]: '深色橡木树苗 黑橡木树苗 树苗 树种 种树 巨树 温带',
+  [BLOCK.POPLAR_SAPLING]: '杨树树苗 杨树 树苗 树种 种树 巨树 温带',
+  [BLOCK.BIRCH_SAPLING]: '白桦树苗 白桦树 树苗 树种 种树 巨树 温带',
+  [BLOCK.SPRUCE_SAPLING]: '云杉树苗 云杉树 树苗 树种 种树 巨树 寒带',
+  [BLOCK.PINE_SAPLING]: '松树树苗 松树 树苗 树种 种树 巨树 寒带',
   [BLOCK.TALL_GRASS]: '杂草 草丛 野草 草',
   [BLOCK.FLOWER_YELLOW]: '花朵 蒲公英 黄花 花',
   [BLOCK.FLOWER_RED]: '花朵 虞美人 红花 花',
@@ -57,6 +67,24 @@ const LIB_ALIASES = {
   [ITEM.IRON_BUCKET_LAVA]: '铁桶 岩浆桶 熔岩桶 装岩浆 岩浆 燃料 桶',
   [BLOCK.OBSIDIAN]: '黑曜石 曜石 火山玻璃 水浇岩浆',
   [BLOCK.GRAVEL]: '沙砾 砾石 碎石 石子 燧石',
+  [BLOCK.JUNGLE_LOG]: '丛林木 丛林原木 热带 树木 木头',
+  [BLOCK.ACACIA_LOG]: '金合欢 合金欢 金合欢原木 热带 树木 木头',
+  [BLOCK.MANGROVE_LOG]: '红树林 红树原木 热带 沼泽 木头',
+  [BLOCK.DARK_OAK_LOG]: '深色橡木 黑橡木 原木 温带 木头',
+  [BLOCK.POPLAR_LOG]: '杨树 杨木 原木 温带 木头',
+  [BLOCK.BIRCH_LOG]: '白桦 白桦树 白桦原木 温带 木头',
+  [BLOCK.SPRUCE_LOG]: '云杉 云杉树 云杉原木 寒带 木头',
+  [BLOCK.PINE_LOG]: '松树 松木 原木 寒带 木头',
+  [BLOCK.MANGROVE_ROOTS]: '红树根 红树林 树根 沼泽',
+  [BLOCK.MUD]: '泥巴 淤泥 沼泽 泥土',
+  [BLOCK.RED_SAND]: '红沙 热带红漠 沙漠 沙子',
+  [BLOCK.SAVANNA_GRASS]: '热带草原 草方块 草原',
+  [BLOCK.PODZOL]: '灰化土 针叶林 泥土',
+  [BLOCK.PERMAFROST]: '冻土 冻土层 寒带',
+  [BLOCK.TUNDRA_MOSS]: '苔原 苔藓土 寒带',
+  [BLOCK.FERN]: '蕨 蕨类 植物 热带雨林',
+  [BLOCK.DEAD_BUSH]: '枯萎灌木 灌木 沙漠 植物',
+  [BLOCK.REED]: '芦苇 水草 沼泽 植物',
   [ITEM.FLINT]: '燧石 火石 打火石',
   [ITEM.IRON_NUGGET]: '铁粒 铁碎片 铁屑',
   [ITEM.IRON_HELMET]: '铁头盔 头盔 盔甲 防具',
@@ -81,6 +109,14 @@ const WOOD_LIB_IDS = new Set([
   BLOCK.OAK_STAIRS, BLOCK.OAK_FENCE, BLOCK.OAK_FENCE_GATE, BLOCK.OAK_DOOR,
   BLOCK.OAK_TRAPDOOR, BLOCK.CHEST, BLOCK.BARREL, BLOCK.SIGN, BLOCK.BOOKSHELF,
   BLOCK.SAPLING,
+  BLOCK.JUNGLE_SAPLING, BLOCK.ACACIA_SAPLING, BLOCK.MANGROVE_SAPLING, BLOCK.DARK_OAK_SAPLING,
+  BLOCK.POPLAR_SAPLING, BLOCK.BIRCH_SAPLING, BLOCK.SPRUCE_SAPLING, BLOCK.PINE_SAPLING,
+  BLOCK.JUNGLE_LOG, BLOCK.ACACIA_LOG, BLOCK.MANGROVE_LOG, BLOCK.DARK_OAK_LOG,
+  BLOCK.POPLAR_LOG, BLOCK.BIRCH_LOG, BLOCK.SPRUCE_LOG, BLOCK.PINE_LOG,
+  BLOCK.JUNGLE_LEAVES, BLOCK.ACACIA_LEAVES, BLOCK.MANGROVE_LEAVES, BLOCK.DARK_OAK_LEAVES,
+  BLOCK.POPLAR_LEAVES, BLOCK.POPLAR_LEAVES_GOLD, BLOCK.POPLAR_LEAVES_AMBER,
+  BLOCK.BIRCH_LEAVES, BLOCK.SPRUCE_LEAVES, BLOCK.PINE_LEAVES,
+  BLOCK.MANGROVE_ROOTS,
   ITEM.STICK, ITEM.WOOD_PICKAXE, ITEM.WOOD_AXE, ITEM.WOOD_SHOVEL,
   ITEM.WOOD_SWORD, ITEM.WOOD_HOE, ITEM.BOAT, ITEM.BOWL,
   ITEM.WOOD_BUCKET, ITEM.WOOD_BUCKET_WATER,
@@ -140,12 +176,26 @@ function fuzzyScore(text, q) {
 /** 方块缩略图 dataURL（缓存） */
 export function blockThumbURL(id) {
   if (_thumbs.has(id)) return _thumbs.get(id);
+  const def = BLOCKS[id];
   const c = document.createElement('canvas');
-  c.width = c.height = TILE;
-  const ctx = c.getContext('2d');
-  ctx.imageSmoothingEnabled = false;
-  const ti = BLOCKS[id].tiles.side;
-  ctx.drawImage(atlasCanvas, (ti % COLS) * TILE, ((ti / COLS) | 0) * TILE, TILE, TILE, 0, 0, TILE, TILE);
+  if (def && def.foliage) {
+    const slot = LEAF_TILE_INDEX[id] ?? 0;
+    const col = slot % LEAF_COLS, row = (slot / LEAF_COLS) | 0;
+    c.width = c.height = 48;
+    const ctx = c.getContext('2d');
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(
+      leafAtlasCanvas,
+      col * LEAF_CELL + LEAF_PAD, row * LEAF_CELL + LEAF_PAD, LEAF_INNER, LEAF_INNER,
+      0, 0, 48, 48,
+    );
+  } else {
+    c.width = c.height = TILE;
+    const ctx = c.getContext('2d');
+    ctx.imageSmoothingEnabled = false;
+    const ti = def.tiles.side;
+    ctx.drawImage(atlasCanvas, (ti % COLS) * TILE, ((ti / COLS) | 0) * TILE, TILE, TILE, 0, 0, TILE, TILE);
+  }
   const url = c.toDataURL();
   _thumbs.set(id, url);
   return url;
@@ -1403,7 +1453,13 @@ export class InventoryUI {
     }
     if (item && item.food) lines.push(`食物 +${item.food} 生命`);
     if (s.id === ITEM.SEEDS) lines.push('种在耕地上');
-    if (s.id === BLOCK.SAPLING) lines.push('种在草方块/泥土上，随机刻推进生长（约 2–3 分钟，骨粉可催熟）');
+    if (isSaplingBlock(s.id)) {
+      if (s.id === BLOCK.MANGROVE_SAPLING) {
+        lines.push('种在草方块/泥土/泥巴上，随机刻推进生长（骨粉可催熟）');
+      } else {
+        lines.push('种在草方块/泥土上；2×2 种植 4 株可长成高大巨树（骨粉可催熟）');
+      }
+    }
     if (s.id === ITEM.BONE) lines.push('合成骨粉：1 骨头 → 3 骨粉');
     if (s.id === ITEM.BONE_MEAL) lines.push('右键树苗/作物催熟，右键草地长出花草');
     if (s.id === ITEM.FLINT) lines.push('挖掘沙砾有 10% 概率获得');

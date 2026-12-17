@@ -2,7 +2,7 @@
 // drops.js — 方块掉落物：小方块实体，重力 / 落地 / 旋转 / 磁吸拾取
 // ============================================================
 import * as THREE from 'three';
-import { BLOCKS, TILE_UV, matOpaque, matTrans, ITEMS, getItemIcon } from './blocks.js';
+import { BLOCKS, TILE_UV, LEAF_TILE_INDEX, LEAF_TILE_UV, matOpaque, matTrans, matLeaves, ITEMS, getItemIcon } from './blocks.js';
 import { getToolGeometry } from './tool-model.js';
 import { FACES } from './world.js';
 import { getCollisionBoxes } from './shapes.js';
@@ -20,7 +20,7 @@ function blockGeometry(id) {
   const def = BLOCKS[id];
   const pos = [], uv = [], col = [], ind = [];
   for (const f of FACES) {
-    const tile = TILE_UV[def.tiles[f.key]];
+    const tile = def.foliage ? LEAF_TILE_UV[LEAF_TILE_INDEX[id] ?? 0] : TILE_UV[def.tiles[f.key]];
     const n = pos.length / 3;
     for (const cn of f.corners) {
       pos.push((cn.pos[0] - 0.5) * SIZE, (cn.pos[1] - 0.5) * SIZE, (cn.pos[2] - 0.5) * SIZE);
@@ -81,7 +81,7 @@ export class Drops {
     } else {
       const def = BLOCKS[id];
       if (!def || !def.tiles) return;
-      mesh = new THREE.Mesh(blockGeometry(id), def.transparent ? matTrans : matOpaque);
+      mesh = new THREE.Mesh(blockGeometry(id), def.foliage ? matLeaves : (def.transparent ? matTrans : matOpaque));
     }
     mesh.position.set(x, y, z);
     mesh.rotation.y = Math.random() * Math.PI;
@@ -112,7 +112,7 @@ export class Drops {
   spawnFalling(id, x, y, z) {
     const def = BLOCKS[id];
     if (!def || !def.tiles) return;
-    const mesh = new THREE.Mesh(blockGeometry(id), def.transparent ? matTrans : matOpaque);
+    const mesh = new THREE.Mesh(blockGeometry(id), def.foliage ? matLeaves : (def.transparent ? matTrans : matOpaque));
     mesh.scale.setScalar(4); // blockGeometry 为 0.25 尺寸，放大到 1
     mesh.position.set(x + 0.5, y + 0.5, z + 0.5);
     this.scene.add(mesh);

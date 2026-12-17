@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { BLOCK, ITEM } from '../js/block-ids.js';
+import { BLOCK, ITEM, LEAVES_BLOCKS, LOG_BLOCKS, isGrassLikeBlock } from '../js/block-ids.js';
 import { createGalaxy } from '../js/galaxy.js';
 import {
   EGG_CHECK_INTERVAL,
@@ -27,6 +27,9 @@ const SOLID_BLOCKS = new Set([
   BLOCK.WOOL, BLOCK.SNOW, BLOCK.CACTUS, BLOCK.ICE, BLOCK.DEEPSLATE,
   BLOCK.MAGMA_BLOCK, BLOCK.DEEPSLATE_COAL_ORE, BLOCK.DEEPSLATE_IRON_ORE,
   BLOCK.DEEPSLATE_GOLD_ORE, BLOCK.DEEPSLATE_DIAMOND_ORE, BLOCK.SNOW_LAYER,
+  BLOCK.GRAVEL, BLOCK.MANGROVE_ROOTS, BLOCK.MUD, BLOCK.RED_SAND,
+  BLOCK.SAVANNA_GRASS, BLOCK.PODZOL, BLOCK.PERMAFROST, BLOCK.TUNDRA_MOSS,
+  ...LOG_BLOCKS, ...LEAVES_BLOCKS,
 ]);
 const isSolid = (id) => SOLID_BLOCKS.has(id);
 
@@ -135,7 +138,7 @@ test('真实旺盛生命星球上牛羊与鸡鸭鹅能稳定找到草地生成�
     spawned++;
     if (pos.y > 64) aboveOldLimit++;
     const footBlock = getBlock(Math.floor(pos.x), pos.y, Math.floor(pos.z));
-    assert.equal(getBlock(Math.floor(pos.x), pos.y - 1, Math.floor(pos.z)), BLOCK.GRASS);
+    assert.ok(isGrassLikeBlock(getBlock(Math.floor(pos.x), pos.y - 1, Math.floor(pos.z))));
     assert.equal(footBlock !== BLOCK.SNOW_LAYER && isSolid(footBlock), false);
     assert.equal(isSolid(getBlock(Math.floor(pos.x), pos.y + 1, Math.floor(pos.z))), false);
   }

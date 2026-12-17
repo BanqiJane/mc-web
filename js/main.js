@@ -21,7 +21,9 @@ import { hash2, hash3 } from './noise.js';
 import { Player } from './player.js';
 import { PlayerModel } from './player-model.js';
 import { PERSPECTIVE_NAMES } from './perspective.js';
-import { BLOCK, BLOCKS, ITEM, ITEMS, matOpaque, matTrans, lightUniforms, makeCrackTextures, itemStack, maxStackSize, toolDurability } from './blocks.js';
+import { LEAVES_TO_SAPLING, isLeavesBlock, isLogBlock, isSaplingBlock } from './block-ids.js';
+import { growSaplingAt } from './terrain-common.js';
+import { BLOCK, BLOCKS, ITEM, ITEMS, matOpaque, matTrans, matLeaves, lightUniforms, makeCrackTextures, itemStack, maxStackSize, toolDurability } from './blocks.js';
 import { Clouds } from './clouds.js';
 import { DistantTerrain } from './distant-terrain.js';
 import { Inventory } from './inventory.js';
@@ -476,6 +478,7 @@ function updateDayNight() {
   }
   matOpaque.color.setScalar(light);
   matTrans.color.setScalar(light);
+  matLeaves.color.setScalar(light);
   clouds.setLight(light);
   distantTerrain.setLight(light);
   if (!underwaterFlag()) scene.fog.color.copy(skyColor);
@@ -575,7 +578,7 @@ function applyBoneMeal(t) {
   const held = inventory.slots[player.slotIndex];
   if (!t || t.face[1] !== 1 || !held || held.id !== ITEM.BONE_MEAL) return false;
   const { x, y, z, id } = t;
-  if (id === BLOCK.SAPLING) {
+  if (isSaplingBlock(id)) {
     // 原版：每次 45% 概率成长；空间不足时同样消耗骨粉
     if (Math.random() < 0.45) growTree(x, y, z);
   } else if (id === BLOCK.CROP1 || id === BLOCK.CROP2) {
@@ -729,9 +732,11 @@ player.onBreak = (x, y, z, id, harvest, meta = 0) => {
     if (creative) return;
   }
   if (creative) return; // 创造模式破坏方块不掉落物品
-  // 树叶：几率掉树苗
-  if (id === BLOCK.LEAVES) {
-    if (Math.random() < SAPLING_DROP_CHANCE) drops.spawn(BLOCK.SAPLING, x + 0.5, y + 0.3, z + 0.5, 1);
+  // 树叶：几率掉对应树种树苗
+  if (isLeavesBlock(id)) {
+    if (Math.random() < SAPLING_DROP_CHANCE) {
+      drops.spawn(LEAVES_TO_SAPLING[id] ?? BLOCK.SAPLING, x + 0.5, y + 0.3, z + 0.5, 1);
+    }
     return;
   }
   // 杂草：几率掉麦种
@@ -884,8 +889,8 @@ function leafConnectedToLog(x, y, z) {
       if (seen.has(k)) continue;
       seen.add(k);
       const nid = world.getBlock(nx, ny, nz);
-      if (nid === BLOCK.LOG) return true;
-      if (nid === BLOCK.LEAVES) queue.push([nx, ny, nz, d + 1]);
+      if (isLogBlock(nid)) return true;
+      if (isLeavesBlock(nid)) queue.push([nx, ny, nz, d + 1]);
     }
   }
   return false;
@@ -894,14 +899,14 @@ function leafConnectedToLog(x, y, z) {
 function randomTick(x, y, z, id, force = false) {
   if (id === BLOCK.CROP1) world.setBlock(x, y, z, BLOCK.CROP2);
   else if (id === BLOCK.CROP2) world.setBlock(x, y, z, BLOCK.CROP3);
-  else if (id === BLOCK.SAPLING && (force || Math.random() < 0.5)) growTree(x, y, z);
-  else if (id === BLOCK.LEAVES) {
+  else if (isSaplingBlock(id) && (force || Math.random() < 0.5)) growTree(x, y, z);
+  else if (isLeavesBlock(id)) {
     // 原版：树叶随机刻时若 6 格内没有原木（可穿过树叶）就凋零
     if (world.persistentLeaves.has(world.blockKey(x, y, z))) return;
     if (leafConnectedToLog(x, y, z)) return;
     world.setBlock(x, y, z, BLOCK.AIR);
     if (Math.random() < SAPLING_DROP_CHANCE) {
-      drops.spawn(BLOCK.SAPLING, x + 0.5, y + 0.3, z + 0.5, 1);
+      drops.spawn(LEAVES_TO_SAPLING[id] ?? BLOCK.SAPLING, x + 0.5, y + 0.3, z + 0.5, 1);
     }
   }
   // 树苗被障碍挡住时 growTree 返回 false，下一次随机刻会再试
@@ -944,7 +949,7 @@ function pumpGrowthEverywhere() {
       for (let z = 0; z < 16; z++) {
         for (let x = 0; x < 16; x++) {
           const id = c.data[(y * 16 + z) * 16 + x];
-          if (id !== BLOCK.LEAVES && isRandomTickable(id)) {
+          if (!isLeavesBlock(id) && isRandomTickable(id)) {
             randomTick(c.cx * 16 + x, y, c.cz * 16 + z, id, true);
           }
         }
@@ -953,39 +958,9 @@ function pumpGrowthEverywhere() {
   }
 }
 
-/** 树苗长成橡树：先校验整棵树的空间，有障碍/邻树树冠则生长失败 */
+/** 树苗长成对应树木：2×2 四株同种树苗（红树除外）长成高大巨树，单株长成普通树 */
 function growTree(x, y, z) {
-  if (world.getBlock(x, y, z) !== BLOCK.SAPLING) return false;
-  const ground = world.getBlock(x, y - 1, z);
-  if (ground !== BLOCK.GRASS && ground !== BLOCK.DIRT) return false;
-  const t = 4 + ((Math.random() * 3) | 0);
-  if (y + t + 1 >= HEIGHT) return false;
-
-  // 收集整棵树要占据的格子
-  const cells = [];
-  for (let dy = 0; dy < t; dy++) cells.push([x, y + dy, z, BLOCK.LOG]);
-  for (let ly = y + t - 2; ly <= y + t - 1; ly++) {
-    for (let dx = -2; dx <= 2; dx++) {
-      for (let dz = -2; dz <= 2; dz++) {
-        if (Math.abs(dx) === 2 && Math.abs(dz) === 2 && Math.random() < 0.5) continue;
-        cells.push([x + dx, ly, z + dz, BLOCK.LEAVES]);
-      }
-    }
-  }
-  for (let dx = -1; dx <= 1; dx++)
-    for (let dz = -1; dz <= 1; dz++) cells.push([x + dx, y + t, z + dz, BLOCK.LEAVES]);
-  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]])
-    cells.push([x + dx, y + t + 1, z + dz, BLOCK.LEAVES]);
-
-  // 空间校验：除树苗自身外必须全是空气；已有树叶也算障碍，避免两棵树互相嵌套
-  for (const [wx, wy, wz] of cells) {
-    if (wy < 0 || wy >= HEIGHT || !world.contains(wx, wz)) return false;
-    const cur = world.getBlock(wx, wy, wz);
-    const self = wx === x && wy === y && wz === z;
-    if (cur !== BLOCK.AIR && !(self && cur === BLOCK.SAPLING)) return false;
-  }
-  for (const [wx, wy, wz, id] of cells) world.setBlock(wx, wy, wz, id);
-  return true;
+  return Boolean(growSaplingAt(world, x, y, z));
 }
 
 // ---------- 熔炉附近判定（熔炼配方条件） ----------
@@ -1028,7 +1003,11 @@ function updateUnderwaterFrame() {
     }
   }
   if (inLavaView) scene.fog.color.set(0xc8380c);
-  else if (underwater) scene.fog.color.set(0x1a4d9e); // 覆盖昼夜天色
+  else if (underwater) {
+    const wt = world.waterColorAt(bx, bz);
+    scene.fog.color.setRGB(wt[0] * 0.42, wt[1] * 0.62, wt[2] * 0.70);
+    waterOverlay.style.background = `rgba(${Math.round(wt[0] * 110)}, ${Math.round(wt[1] * 165)}, ${Math.round(wt[2] * 185)}, 0.34)`;
+  }
 }
 
 // ---------- 自动存档 ----------
@@ -1633,6 +1612,8 @@ const btnModeSurvival = $id('btnModeSurvival');
 const btnModeCreative = $id('btnModeCreative');
 const btnModeSpectator = $id('btnModeSpectator');
 const btnPerspective = $id('btnPerspective');
+const biomeTeleportSelect = $id('biomeTeleportSelect');
+const btnBiomeTeleport = $id('btnBiomeTeleport');
 const modeVal = $id('modeVal');
 
 let starMapReturn = 'menu';
@@ -1714,6 +1695,53 @@ if (archives.length) {
   });
 }
 
+let teleportOptionsTerrain = null;
+function refreshBiomeTeleportOptions() {
+  if (!biomeTeleportSelect || teleportOptionsTerrain === world.terrain) return;
+  teleportOptionsTerrain = world.terrain;
+  const previous = biomeTeleportSelect.value;
+  biomeTeleportSelect.textContent = '';
+  const groups = world.availableRegions();
+  for (const { group, labels } of groups) {
+    if (groups.length > 1) {
+      const optgroup = document.createElement('optgroup');
+      optgroup.label = group;
+      for (const label of labels) optgroup.appendChild(new Option(label, label));
+      biomeTeleportSelect.appendChild(optgroup);
+    } else {
+      for (const label of labels) biomeTeleportSelect.add(new Option(label, label));
+    }
+  }
+  if (previous && [...biomeTeleportSelect.options].some(o => o.value === previous)) {
+    biomeTeleportSelect.value = previous;
+  }
+}
+
+function teleportToSelectedBiome() {
+  if (flight || !biomeTeleportSelect) return;
+  const targetRegion = biomeTeleportSelect.value;
+  if (!targetRegion) return;
+  const dest = world.findNearestRegion(player.pos.x, player.pos.z, targetRegion);
+  if (!dest) {
+    showModeToast(`当前星球未找到其他「${targetRegion}」地貌`);
+    return;
+  }
+  if (player.vehicle) boats.dismount(player);
+  const landing = world.findTeleportLanding(dest.x, dest.z);
+  player.pos.copy(landing);
+  player.vel.set(0, 0, 0);
+  player.air = player.airMax;
+  player.eyeInWater = false;
+  player.eyeInLava = false;
+  mapLastX = 1e9;
+  mapLastZ = 1e9;
+  world.update(player.pos.x, player.pos.z);
+  distantTerrain.update(world, player.pos.x, player.pos.z, settings.renderDist, settings.viewDist);
+  closeMenu();
+  saveGame();
+  showModeToast(`已传送至 ${dest.region}（距离 ${dest.distance} 格）`);
+}
+
 function refreshMenuUI() {
   btnMapToggle.textContent = settings.minimap ? '开' : '关';
   btnMapZoom.textContent = settings.mapZoom + '×';
@@ -1741,6 +1769,9 @@ function refreshMenuUI() {
   btnModeCreative.classList.toggle('active', player.gamemode === 'creative');
   btnModeSpectator.classList.toggle('active', player.gamemode === 'spectator');
   if (btnPerspective) btnPerspective.textContent = PERSPECTIVE_NAMES[player.perspective];
+  refreshBiomeTeleportOptions();
+  if (biomeTeleportSelect) biomeTeleportSelect.disabled = !!flight || !biomeTeleportSelect.options.length;
+  if (btnBiomeTeleport) btnBiomeTeleport.disabled = !!flight || !biomeTeleportSelect?.options.length;
   const p = player.pos;
   const region = flight ? flightLabel() : world.regionAt(Math.floor(p.x), Math.floor(p.z));
   menuInfo.textContent = `${locationName()} · ${region} · ${body ? '星区种子 ' + galaxy.seed : '地形种子 ' + seed}`;
@@ -1751,6 +1782,7 @@ btnModeSurvival.addEventListener('click', () => setGameMode('survival'));
 btnModeCreative.addEventListener('click', () => setGameMode('creative'));
 btnModeSpectator.addEventListener('click', () => setGameMode('spectator'));
 if (btnPerspective) btnPerspective.addEventListener('click', cyclePerspective);
+if (btnBiomeTeleport) btnBiomeTeleport.addEventListener('click', teleportToSelectedBiome);
 btnMapToggle.addEventListener('click', () => {
   settings.minimap = !settings.minimap;
   applySettings();
@@ -1889,10 +1921,27 @@ const MAP_COLORS = [];
   C(BLOCK.CACTUS, 70, 130, 50);
   C(BLOCK.CRAFTING_TABLE, 166, 130, 76); C(BLOCK.FARMLAND, 110, 72, 44);
   C(BLOCK.SAPLING, 58, 132, 40); C(BLOCK.TALL_GRASS, 88, 158, 54);
+  C(BLOCK.JUNGLE_SAPLING, 48, 138, 38); C(BLOCK.ACACIA_SAPLING, 126, 142, 48);
+  C(BLOCK.MANGROVE_SAPLING, 52, 118, 48); C(BLOCK.DARK_OAK_SAPLING, 38, 86, 32);
+  C(BLOCK.POPLAR_SAPLING, 138, 166, 50); C(BLOCK.BIRCH_SAPLING, 102, 158, 74);
+  C(BLOCK.SPRUCE_SAPLING, 44, 90, 60); C(BLOCK.PINE_SAPLING, 52, 108, 76);
   C(BLOCK.FLOWER_YELLOW, 232, 200, 70); C(BLOCK.FLOWER_RED, 206, 70, 70);
   C(BLOCK.TORCH, 250, 172, 66); C(BLOCK.STONE_BRICKS, 138, 138, 138);
   C(BLOCK.DEEPSLATE, 78, 80, 86); C(BLOCK.LAVA, 238, 102, 28); C(BLOCK.MAGMA_BLOCK, 148, 62, 30);
   C(BLOCK.OBSIDIAN, 26, 20, 38); C(BLOCK.GRAVEL, 127, 122, 114);
+  C(BLOCK.BLACKSTONE, 48, 42, 56); C(BLOCK.BASALT, 68, 72, 82); C(BLOCK.GRANITE, 152, 110, 98);
+  C(BLOCK.JUNGLE_LOG, 92, 74, 46); C(BLOCK.ACACIA_LOG, 106, 100, 92); C(BLOCK.MANGROVE_LOG, 84, 56, 44);
+  C(BLOCK.DARK_OAK_LOG, 62, 45, 28); C(BLOCK.POPLAR_LOG, 158, 162, 148); C(BLOCK.BIRCH_LOG, 224, 222, 214);
+  C(BLOCK.SPRUCE_LOG, 68, 48, 32); C(BLOCK.PINE_LOG, 104, 66, 44);
+  C(BLOCK.JUNGLE_LEAVES, 46, 118, 34); C(BLOCK.ACACIA_LEAVES, 118, 128, 46); C(BLOCK.MANGROVE_LEAVES, 42, 96, 48);
+  C(BLOCK.DARK_OAK_LEAVES, 32, 74, 28); C(BLOCK.POPLAR_LEAVES, 118, 156, 46);
+  C(BLOCK.POPLAR_LEAVES_GOLD, 214, 178, 52); C(BLOCK.POPLAR_LEAVES_AMBER, 202, 116, 44);
+  C(BLOCK.BIRCH_LEAVES, 84, 136, 62);
+  C(BLOCK.SPRUCE_LEAVES, 34, 72, 58); C(BLOCK.PINE_LEAVES, 42, 82, 50);
+  C(BLOCK.MANGROVE_ROOTS, 78, 54, 38);
+  C(BLOCK.MUD, 68, 62, 64); C(BLOCK.RED_SAND, 196, 110, 56); C(BLOCK.SAVANNA_GRASS, 154, 152, 66);
+  C(BLOCK.PODZOL, 118, 84, 48); C(BLOCK.PERMAFROST, 96, 98, 108); C(BLOCK.TUNDRA_MOSS, 106, 124, 92);
+  C(BLOCK.FERN, 48, 122, 46); C(BLOCK.DEAD_BUSH, 122, 84, 48); C(BLOCK.REED, 78, 124, 56);
 }
 
 let mapTimer = 0, mapLastX = 1e9, mapLastZ = 1e9;
@@ -1920,19 +1969,23 @@ function renderMiniMap() {
       const wz = pz + (j - half) * scale * mapLatitudeSign;
       const ck = world.key(Math.floor(wx / CHUNK), Math.floor(wz / CHUNK));
       if (ck !== lastKey) { lastKey = ck; lastC = world.chunks.get(ck); }
-      let col = null, sy = 0;
+      let col = null, sy = 0, topId = 0;
       const column = world.blockIndex(wx, 0, wz);
       if (lastC) {
         for (let y = HEIGHT - 1; y >= 0; y--) {
           const id = lastC.data[y * CHUNK * CHUNK + column];
-          if (id !== 0) { col = MAP_COLORS[id]; sy = y; break; }
+          if (id !== 0) { topId = id; col = MAP_COLORS[id]; sy = y; break; }
         }
       } else {
         const summary = world.mapColumns.get(ck);
         if (summary) {
           const packed = summary[column];
-          if (packed) { col = MAP_COLORS[packed & 0xff]; sy = packed >>> 8; }
+          if (packed) { topId = packed & 0xff; col = MAP_COLORS[topId]; sy = packed >>> 8; }
         }
+      }
+      if (topId === BLOCK.WATER) {
+        const wt = world.waterColorAt(wx, wz);
+        col = [Math.round(wt[0] * 214), Math.round(wt[1] * 232), Math.round(wt[2] * 240)];
       }
       const k = (j * MAP_PX + i) * 4;
       if (col) {

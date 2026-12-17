@@ -4,7 +4,7 @@
 //   - 岩浆：0-3 级流浆 / 8 级落浆、3 格扩散、2 格寻洞、粘稠慢速(1500ms)、
 //          非无限源、烧毁途经植物、与水相遇生成黑曜石 / 圆石 / 石头
 // ============================================================
-import { BLOCK } from './block-ids.js';
+import { BLOCK, isSaplingBlock } from './block-ids.js';
 
 export const WATER_MAX_LEVEL = 7;   // 水横向最多扩散 7 格（源头 0，流水 1-7）
 export const LAVA_MAX_LEVEL = 3;    // 主世界岩浆横向最多扩散 3 格（源头 0，流浆 1-3）
@@ -26,10 +26,13 @@ export function isWaterReplaceable(id) {
     || id === BLOCK.CROP1
     || id === BLOCK.CROP2
     || id === BLOCK.CROP3
-    || id === BLOCK.SAPLING
+    || isSaplingBlock(id)
     || id === BLOCK.TALL_GRASS
     || id === BLOCK.FLOWER_YELLOW
     || id === BLOCK.FLOWER_RED
+    || id === BLOCK.FERN
+    || id === BLOCK.DEAD_BUSH
+    || id === BLOCK.REED
     || id === BLOCK.TORCH;
 }
 

@@ -22,6 +22,12 @@ const TOP_COLORS = {
   [BLOCK.GRANITE]: [0.62, 0.45, 0.40],
   [BLOCK.MAGMA_BLOCK]: [0.46, 0.13, 0.07],
   [BLOCK.LAVA]: [1.0, 0.38, 0.06],
+  [BLOCK.MUD]: [0.27, 0.24, 0.25],
+  [BLOCK.RED_SAND]: [0.77, 0.43, 0.22],
+  [BLOCK.SAVANNA_GRASS]: [0.60, 0.60, 0.26],
+  [BLOCK.PODZOL]: [0.46, 0.33, 0.19],
+  [BLOCK.PERMAFROST]: [0.39, 0.41, 0.45],
+  [BLOCK.TUNDRA_MOSS]: [0.42, 0.49, 0.36],
 };
 const LEAF_COLOR = [0.20, 0.39, 0.13];
 
@@ -144,7 +150,11 @@ export class DistantTerrain {
         const top = waterfallTop !== null ? BLOCK.WATER
           : liquid ? (lavaSea ? BLOCK.LAVA : BLOCK.WATER)
             : surface.top;
-        const base = TOP_COLORS[top] ?? TOP_COLORS[BLOCK.STONE];
+        let base = TOP_COLORS[top] ?? TOP_COLORS[BLOCK.STONE];
+        if (top === BLOCK.WATER && terrain.waterColorAt) {
+          const wt = terrain.waterColorAt(wx, wz, h);
+          base = [wt[0] * 0.84, wt[1] * 0.90, wt[2] * 0.94];
+        }
         // 林地/草地按树木密度混入树冠深绿，使远景色调与近景森林自然衔接
         const treeChance = surface ? (terrain.treeChanceForSurface?.(surface, wx, wz) ?? 0) : 0;
         const canopy = treeChance > 0 ? 0.52 * (1 - (1 - treeChance) ** 25) : 0;
@@ -230,7 +240,7 @@ export class DistantTerrain {
       const cell = this._cells[i];
       if (!cell.single) continue;
       const chunk = world.chunks.get(world.key(cell.cx, cell.cz));
-      const hasMesh = !!(chunk && chunk.meshed && (chunk.mesh || chunk.meshT));
+      const hasMesh = !!(chunk && chunk.meshed && (chunk.mesh || chunk.meshT || chunk.meshL));
       if (hasMesh !== cell.hidden) {
         cell.hidden = hasMesh;
         changed = true;

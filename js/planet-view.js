@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { matChunkOpaque, matChunkTrans } from './blocks.js';
+import { matChunkOpaque, matChunkTrans, matChunkLeaves } from './blocks.js';
 import { HANDOFF_ALTITUDE, SURFACE_DATUM, smoothBand, surfaceFrame, orbitVectorToSurface } from './planet-frame.js';
 import { unrotateBodyVector } from './orbits.js';
 import { CHUNK, HEIGHT } from './terrain-common.js';
@@ -84,7 +84,7 @@ function makeDetailLayer() {
 /** 把同一眼点的轨道背景、中距地貌与可交互区块按深度从远到近绘制。 */
 export class PlanetView {
   constructor(clouds) {
-    this.chunkProjection = prepareAtmosphereMaterials([matChunkOpaque, matChunkTrans]);
+    this.chunkProjection = prepareAtmosphereMaterials([matChunkOpaque, matChunkTrans, matChunkLeaves]);
     this.cloudProjection = prepareAtmosphereMaterials([clouds.mat]);
     this.air = makeLocalAir();
     this.detail = makeDetailLayer();
@@ -106,7 +106,7 @@ export class PlanetView {
   // 网格在未挂载的目标世界完成时就上传共享的顶点/索引缓冲，首次可见只需绘制。
   warmChunk(renderer, chunk, fog) {
     if (!chunk?.meshed) return;
-    for (const mesh of [chunk.mesh, chunk.meshT]) {
+    for (const mesh of [chunk.mesh, chunk.meshT, chunk.meshL]) {
       if (!mesh) continue;
       const copy = mesh.clone(false);
       copy.frustumCulled = false;
@@ -198,6 +198,7 @@ export class PlanetView {
     const oldNear = fog.near, oldFar = fog.far, oldClip = camera.far;
     const background = scene.background, autoClear = renderer.autoClear;
     const oldChunkSide = matChunkOpaque.side;
+    const oldLeavesSide = matChunkLeaves.side;
     const starOpacity = stars.opacity;
     renderer.autoClear = false;
     scene.background = null;
@@ -264,6 +265,7 @@ export class PlanetView {
       // 展开图跨极时，贴近极点的曲面三角形会换面。
       if (curve > 0 && Math.cos(z * Math.PI / body.sizeBlocks) < Math.sin(detailRadius * Math.PI / body.sizeBlocks)) {
         matChunkOpaque.side = THREE.DoubleSide;
+        matChunkLeaves.side = THREE.DoubleSide;
       }
       if (curve > 0) for (const mesh of world.scene.children) mesh.frustumCulled = false;
       entities.visible = detail > 0;
@@ -293,6 +295,7 @@ export class PlanetView {
       this.chunkProjection.reset();
       this.cloudProjection.reset();
       matChunkOpaque.side = oldChunkSide;
+      matChunkLeaves.side = oldLeavesSide;
       world.scene.visible = entities.visible = true;
       for (const mesh of world.scene.children) mesh.frustumCulled = true;
       entities.scale.setScalar(1);

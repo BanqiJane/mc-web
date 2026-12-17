@@ -25,6 +25,14 @@ const TOOL_MATS = [
 export const RECIPES = [
   // ---------- 材料 ----------
   { name: '橡木木板', cats: ['材料'], shapeless: [[BLOCK.LOG, 1]], out: [BLOCK.PLANKS, 4] },
+  { name: '木板（丛林原木）', cats: ['材料'], shapeless: [[BLOCK.JUNGLE_LOG, 1]], out: [BLOCK.PLANKS, 4] },
+  { name: '木板（金合欢原木）', cats: ['材料'], shapeless: [[BLOCK.ACACIA_LOG, 1]], out: [BLOCK.PLANKS, 4] },
+  { name: '木板（红树原木）', cats: ['材料'], shapeless: [[BLOCK.MANGROVE_LOG, 1]], out: [BLOCK.PLANKS, 4] },
+  { name: '木板（深色橡木）', cats: ['材料'], shapeless: [[BLOCK.DARK_OAK_LOG, 1]], out: [BLOCK.PLANKS, 4] },
+  { name: '木板（杨木原木）', cats: ['材料'], shapeless: [[BLOCK.POPLAR_LOG, 1]], out: [BLOCK.PLANKS, 4] },
+  { name: '木板（白桦原木）', cats: ['材料'], shapeless: [[BLOCK.BIRCH_LOG, 1]], out: [BLOCK.PLANKS, 4] },
+  { name: '木板（云杉原木）', cats: ['材料'], shapeless: [[BLOCK.SPRUCE_LOG, 1]], out: [BLOCK.PLANKS, 4] },
+  { name: '木板（松木原木）', cats: ['材料'], shapeless: [[BLOCK.PINE_LOG, 1]], out: [BLOCK.PLANKS, 4] },
   { name: '木棍',     cats: ['材料'], pattern: ['X', 'X'], key: { X: BLOCK.PLANKS }, out: [ITEM.STICK, 4] },
   { name: '骨粉',     cats: ['材料'], shapeless: [[ITEM.BONE, 1]], out: [ITEM.BONE_MEAL, 3] },
 

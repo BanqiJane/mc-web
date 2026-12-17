@@ -3,11 +3,14 @@
 // ============================================================
 import * as THREE from 'three';
 import { BLOCK, ITEM } from './block-ids.js';
-export { BLOCK, ITEM };
+import {
+  LEAF_CELL, LEAF_COLS, LEAF_INNER, LEAF_PAD, LEAF_TILE_INDEX, LEAF_TILE_UV, buildLeafAtlas,
+} from './leaf-textures.js';
+export { BLOCK, ITEM, LEAF_CELL, LEAF_COLS, LEAF_INNER, LEAF_PAD, LEAF_TILE_INDEX, LEAF_TILE_UV };
 
-/** 图集尺寸：9x9 个 16px 贴图 */
+/** 图集尺寸：12x12 个 16px 贴图 */
 export const TILE = 16;
-export const COLS = 9;
+export const COLS = 12;
 
 // 贴图索引
 const T = {
@@ -32,6 +35,31 @@ const T = {
   DEEPSLATE_COAL_ORE: 60, DEEPSLATE_IRON_ORE: 61, DEEPSLATE_GOLD_ORE: 62, DEEPSLATE_DIAMOND_ORE: 63,
   GRAVEL: 64,
   BLACKSTONE: 65, BASALT_SIDE: 66, BASALT_TOP: 67, GRANITE: 68,
+  // 气候带树木贴图
+  JUNGLE_LOG_SIDE: 69, JUNGLE_LOG_TOP: 70,
+  ACACIA_LOG_SIDE: 71, ACACIA_LOG_TOP: 72,
+  MANGROVE_LOG_SIDE: 73, MANGROVE_LOG_TOP: 74,
+  DARK_OAK_LOG_SIDE: 75, DARK_OAK_LOG_TOP: 76,
+  POPLAR_LOG_SIDE: 77, POPLAR_LOG_TOP: 78,
+  BIRCH_LOG_SIDE: 79, BIRCH_LOG_TOP: 80,
+  SPRUCE_LOG_SIDE: 81, SPRUCE_LOG_TOP: 82,
+  PINE_LOG_SIDE: 83, PINE_LOG_TOP: 84,
+  JUNGLE_LEAVES: 85, ACACIA_LEAVES: 86, MANGROVE_LEAVES: 87,
+  DARK_OAK_LEAVES: 88, POPLAR_LEAVES: 89, BIRCH_LEAVES: 90,
+  SPRUCE_LEAVES: 91, PINE_LEAVES: 92,
+  MANGROVE_ROOTS: 93,
+  // 气候带地貌与植物贴图
+  MUD: 94, RED_SAND: 95,
+  SAVANNA_GRASS_TOP: 96, SAVANNA_GRASS_SIDE: 97,
+  PODZOL_TOP: 98, PODZOL_SIDE: 99,
+  PERMAFROST: 100,
+  TUNDRA_MOSS_TOP: 101, TUNDRA_MOSS_SIDE: 102,
+  FERN: 103, DEAD_BUSH: 104, REED: 105,
+  POPLAR_LEAVES_GOLD: 106, POPLAR_LEAVES_AMBER: 107,
+  // 气候带树苗贴图 (108..115)
+  JUNGLE_SAPLING: 108, ACACIA_SAPLING: 109, MANGROVE_SAPLING: 110,
+  DARK_OAK_SAPLING: 111, POPLAR_SAPLING: 112, BIRCH_SAPLING: 113,
+  SPRUCE_SAPLING: 114, PINE_SAPLING: 115,
 };
 
 /** 可复现的小型随机数生成器 */
@@ -394,17 +422,7 @@ speckle(T.SAND, [219, 207, 160], 10, 106);
       }
     }
 }
-// 树叶
-{
-  const [ox, oy] = tileOrigin(T.LEAVES);
-  const rng = mulberry32(109);
-  for (let y = 0; y < TILE; y++)
-    for (let x = 0; x < TILE; x++) {
-      let n = (rng() - 0.5) * 32;
-      if (rng() < 0.2) n *= 0.4; // 深色斑点
-      px(ox, oy, x, y, 52 + n * 0.7, 92 + n, 32 + n * 0.6);
-    }
-}
+// 树叶（由 leaf-textures.js 的 128×128 高清树叶图集构建并同步降采样写入）
 // 木板
 {
   const [ox, oy] = tileOrigin(T.PLANKS);
@@ -439,14 +457,15 @@ speckle(T.SAND, [219, 207, 160], 10, 106);
     px(ox, oy, x, y, 255, 255, 255, a);
   }
 }
-// 水：半透明蓝
+// 水：半透明亮中性水纹（实际色相由区块顶点色按海洋 / 河流 / 沼泽生物群系动态着色）
 {
   const [ox, oy] = tileOrigin(T.WATER);
   const rng = mulberry32(112);
   for (let y = 0; y < TILE; y++)
     for (let x = 0; x < TILE; x++) {
-      const n = (rng() - 0.5) * 18;
-      px(ox, oy, x, y, 52 + n * 0.5, 110 + n, 198 + n, 0.8);
+      const n = (rng() - 0.5) * 20;
+      const ripple = ((x + y * 2) % 7 === 0) ? 10 : 0;
+      px(ox, oy, x, y, 214 + n * 0.7 + ripple, 232 + n * 0.8 + ripple, 240 + n * 0.8 + ripple, 0.82);
     }
 }
 // 基岩：粗糙色块
@@ -1020,6 +1039,265 @@ drawBigChest('top', T.BIG_CHEST_TOP_L, T.BIG_CHEST_TOP_R);
   }
 }
 
+// ---------- 气候带树木、地貌与植物程序化贴图 ----------
+function drawLogPair(sideTi, topTi, bark, heart, seed, style = 'normal') {
+  {
+    const [ox, oy] = tileOrigin(sideTi);
+    const rng = mulberry32(seed);
+    for (let x = 0; x < TILE; x++) {
+      const cs = (rng() - 0.5) * (style === 'birch' ? 10 : 26);
+      for (let y = 0; y < TILE; y++) {
+        let n = cs + (rng() - 0.5) * 12;
+        if (style === 'birch') {
+          px(ox, oy, x, y, bark[0] + n, bark[1] + n, bark[2] + n);
+        } else if (style === 'poplar') {
+          const band = (y % 5 === 2) ? -6 : 0;
+          px(ox, oy, x, y, bark[0] + n * 0.7 + band, bark[1] + n * 0.7 + band, bark[2] + n * 0.7 + band);
+        } else {
+          if (rng() < 0.08) n -= 22;
+          const moss = style === 'jungle' && rng() < 0.14;
+          if (moss) px(ox, oy, x, y, 76 + n * 0.5, 108 + n * 0.6, 52 + n * 0.4);
+          else px(ox, oy, x, y, bark[0] + n, bark[1] + n, bark[2] + n);
+        }
+      }
+    }
+    if (style === 'birch') {
+      for (let i = 0; i < 11; i++) {
+        const y = (rng() * TILE) | 0;
+        const x0 = (rng() * (TILE - 3)) | 0;
+        const w = 2 + ((rng() * 4) | 0);
+        for (let dx = 0; dx < w && x0 + dx < TILE; dx++) {
+          const c = 42 + ((rng() * 24) | 0);
+          px(ox, oy, x0 + dx, y, c, c, c + 4);
+        }
+      }
+    } else if (style === 'poplar') {
+      for (let i = 0; i < 9; i++) {
+        const y = (rng() * TILE) | 0;
+        const x0 = (rng() * (TILE - 2)) | 0;
+        px(ox, oy, x0, y, 92, 96, 86);
+        px(ox, oy, x0 + 1, y, 102, 106, 96);
+      }
+    }
+  }
+  {
+    const [ox, oy] = tileOrigin(topTi);
+    const rng = mulberry32(seed + 1);
+    for (let y = 0; y < TILE; y++) {
+      for (let x = 0; x < TILE; x++) {
+        const n = (rng() - 0.5) * 12;
+        const d = Math.max(Math.abs(x - 7.5), Math.abs(y - 7.5));
+        if (d > 6.5) {
+          px(ox, oy, x, y, bark[0] + n, bark[1] + n, bark[2] + n);
+        } else {
+          const ring = (Math.floor(d) % 2 === 1) ? -15 : 0;
+          px(ox, oy, x, y, heart[0] + n + ring, heart[1] + n + ring, heart[2] + n + ring);
+        }
+      }
+    }
+  }
+}
+
+function drawTurfSide(sideTi, topColor, soilColor, seed) {
+  const [ox, oy] = tileOrigin(sideTi);
+  const rng = mulberry32(seed);
+  for (let y = 0; y < TILE; y++) {
+    for (let x = 0; x < TILE; x++) {
+      const n = (rng() - 0.5) * 20;
+      px(ox, oy, x, y, soilColor[0] + n, soilColor[1] + n, soilColor[2] + n);
+    }
+  }
+  for (let x = 0; x < TILE; x++) {
+    const gh = 2 + ((rng() * 3) | 0);
+    for (let y = 0; y < gh; y++) {
+      const n = (rng() - 0.5) * 20;
+      px(ox, oy, x, y, topColor[0] + n, topColor[1] + n, topColor[2] + n);
+    }
+  }
+}
+
+drawLogPair(T.JUNGLE_LOG_SIDE, T.JUNGLE_LOG_TOP, [92, 74, 46], [156, 118, 86], 601, 'jungle');
+drawLogPair(T.ACACIA_LOG_SIDE, T.ACACIA_LOG_TOP, [106, 100, 92], [168, 92, 54], 603);
+drawLogPair(T.MANGROVE_LOG_SIDE, T.MANGROVE_LOG_TOP, [84, 56, 44], [116, 52, 46], 605);
+drawLogPair(T.DARK_OAK_LOG_SIDE, T.DARK_OAK_LOG_TOP, [62, 45, 28], [94, 68, 42], 607);
+drawLogPair(T.POPLAR_LOG_SIDE, T.POPLAR_LOG_TOP, [158, 162, 148], [198, 190, 162], 609, 'poplar');
+drawLogPair(T.BIRCH_LOG_SIDE, T.BIRCH_LOG_TOP, [224, 222, 214], [194, 178, 140], 611, 'birch');
+drawLogPair(T.SPRUCE_LOG_SIDE, T.SPRUCE_LOG_TOP, [68, 48, 32], [118, 88, 56], 613);
+drawLogPair(T.PINE_LOG_SIDE, T.PINE_LOG_TOP, [104, 66, 44], [156, 114, 72], 615);
+
+// 气候带树叶由下方 buildLeafAtlas 统一生成 128×128 高清贴图并同步降采样写入主图集
+
+// 红树根：交错盘结的深褐色气生根
+{
+  const [ox, oy] = tileOrigin(T.MANGROVE_ROOTS);
+  const rng = mulberry32(629);
+  for (let y = 0; y < TILE; y++) {
+    for (let x = 0; x < TILE; x++) {
+      const weave = ((x + y) % 4 === 0) || ((x * 2 - y + 16) % 5 === 0);
+      const n = (rng() - 0.5) * 16;
+      if (weave) px(ox, oy, x, y, 78 + n, 54 + n, 38 + n);
+      else px(ox, oy, x, y, 36 + n * 0.5, 26 + n * 0.5, 20 + n * 0.5);
+    }
+  }
+}
+// 泥巴（沼泽淤泥）
+speckle(T.MUD, [68, 62, 64], 10, 630);
+// 红沙（热带红漠）
+speckle(T.RED_SAND, [196, 110, 56], 12, 631);
+// 热带草原草方块（暖黄橄榄草皮）
+speckle(T.SAVANNA_GRASS_TOP, [154, 152, 66], 13, 632);
+drawTurfSide(T.SAVANNA_GRASS_SIDE, [154, 152, 66], [134, 96, 67], 633);
+// 灰化土（针叶林落叶腐殖土）
+speckle(T.PODZOL_TOP, [118, 84, 48], 14, 634);
+drawTurfSide(T.PODZOL_SIDE, [118, 84, 48], [134, 96, 67], 635);
+// 冻土（寒带冻结土层 + 细密冰晶脉）
+{
+  const [ox, oy] = tileOrigin(T.PERMAFROST);
+  const rng = mulberry32(636);
+  for (let y = 0; y < TILE; y++) {
+    for (let x = 0; x < TILE; x++) {
+      const n = (rng() - 0.5) * 16;
+      const frost = ((x * 3 + y * 5) % 13 === 0) && rng() < 0.65;
+      if (frost) px(ox, oy, x, y, 162 + n, 190 + n, 208 + n);
+      else px(ox, oy, x, y, 92 + n, 90 + n, 94 + n);
+    }
+  }
+}
+// 苔原苔藓土（灰绿地衣苔藓 + 冻土底）
+speckle(T.TUNDRA_MOSS_TOP, [106, 124, 92], 14, 637);
+drawTurfSide(T.TUNDRA_MOSS_SIDE, [106, 124, 92], [92, 90, 94], 638);
+// 蕨（雨林/针叶林/沼泽羽状蕨叶）
+{
+  const [ox, oy] = tileOrigin(T.FERN);
+  g.clearRect(ox, oy, TILE, TILE);
+  const fronds = [
+    [[8, 15], [7, 12], [5, 9], [3, 6], [2, 4]],
+    [[8, 15], [9, 12], [11, 9], [13, 6], [14, 4]],
+    [[8, 15], [8, 11], [8, 7], [7, 3]],
+    [[7, 13], [5, 11], [2, 10]],
+    [[9, 13], [11, 11], [14, 10]],
+  ];
+  for (const frond of fronds) {
+    for (let i = 0; i < frond.length; i++) {
+      const [fx, fy] = frond[i];
+      const shade = i * 9;
+      px(ox, oy, fx, fy, 42 + shade, 118 + shade, 42 + shade * 0.5);
+      if (fx > 0) px(ox, oy, fx - 1, fy, 34 + shade, 96 + shade, 36 + shade * 0.4);
+      if (fx < 15) px(ox, oy, fx + 1, fy, 48 + shade, 128 + shade, 48 + shade * 0.5);
+    }
+  }
+}
+// 枯萎的灌木（热带沙漠/干旱荒原）
+{
+  const [ox, oy] = tileOrigin(T.DEAD_BUSH);
+  g.clearRect(ox, oy, TILE, TILE);
+  const twigs = [
+    [8, 15], [8, 14], [7, 13], [8, 13], [9, 12], [6, 12], [5, 11], [4, 9], [3, 8],
+    [10, 11], [11, 10], [12, 8], [13, 7], [7, 11], [7, 9], [6, 7], [9, 10], [9, 8], [10, 6],
+  ];
+  for (const [tx, ty] of twigs) px(ox, oy, tx, ty, 122, 84, 48);
+}
+// 芦苇（沼泽与水岸湿地植物）
+{
+  const [ox, oy] = tileOrigin(T.REED);
+  g.clearRect(ox, oy, TILE, TILE);
+  for (const [sx, topY, cattail] of [[4, 4, true], [8, 2, false], [12, 5, true]]) {
+    for (let y = topY; y < TILE; y++) {
+      px(ox, oy, sx, y, 74, 122, 54);
+      if (y > 9 && sx > 0) px(ox, oy, sx - 1, y, 58, 104, 44);
+    }
+    if (cattail) {
+      for (let y = topY; y <= topY + 2; y++) {
+        px(ox, oy, sx, y, 108, 68, 42);
+        if (sx + 1 < TILE) px(ox, oy, sx + 1, y, 92, 56, 34);
+      }
+    }
+  }
+  // 气候带树苗（透明底，交叉面渲染，各树种独立形态与配色）
+  const drawSapling = (ti, stemColor, leafPalette, shape = 'standard') => {
+    const stem = shape === 'acacia'
+      ? [[7, 15], [7, 14], [8, 13], [8, 12], [9, 11], [6, 12]]
+      : shape === 'mangrove'
+        ? [[6, 15], [9, 15], [7, 14], [8, 14], [7, 13], [8, 12], [7, 11]]
+        : shape === 'poplar'
+          ? [[7, 15], [8, 15], [7, 14], [8, 14], [7, 13], [8, 12], [7, 11], [8, 10]]
+          : shape === 'pine'
+            ? [[7, 15], [8, 15], [7, 14], [8, 13], [7, 12], [8, 11], [7, 10]]
+            : shape === 'dark_oak'
+              ? [[7, 15], [8, 15], [7, 14], [8, 14], [7, 13], [8, 13], [7, 12], [8, 12]]
+              : [[7, 15], [7, 14], [8, 14], [8, 13], [7, 12], [8, 11]];
+    for (const [x, y] of stem) plantPixel(ti, x, y, ...stemColor);
+    const leaves = shape === 'conifer'
+      ? [
+          [7, 4], [8, 4], [6, 5], [7, 5], [8, 5], [9, 5],
+          [6, 6], [7, 6], [8, 6], [9, 6],
+          [5, 7], [6, 7], [7, 7], [8, 7], [9, 7], [10, 7],
+          [5, 8], [6, 8], [7, 8], [8, 8], [9, 8], [10, 8],
+          [4, 9], [5, 9], [6, 9], [7, 9], [8, 9], [9, 9], [10, 9], [11, 9],
+          [4, 10], [5, 10], [6, 10], [9, 10], [10, 10], [11, 10],
+          [5, 11], [6, 11], [9, 11], [10, 11],
+        ]
+      : shape === 'pine'
+        ? [
+            [7, 4], [8, 4], [6, 5], [7, 5], [8, 5], [9, 5],
+            [5, 6], [6, 6], [7, 6], [8, 6], [9, 6], [10, 6],
+            [4, 7], [5, 7], [6, 7], [7, 7], [8, 7], [9, 7], [10, 7], [11, 7],
+            [5, 8], [6, 8], [7, 8], [8, 8], [9, 8], [10, 8],
+            [6, 9], [7, 9], [8, 9], [9, 9],
+          ]
+        : shape === 'poplar'
+          ? [
+              [7, 3], [8, 3], [6, 4], [7, 4], [8, 4], [9, 4],
+              [6, 5], [7, 5], [8, 5], [9, 5],
+              [5, 6], [6, 6], [7, 6], [8, 6], [9, 6], [10, 6],
+              [5, 7], [6, 7], [7, 7], [8, 7], [9, 7], [10, 7],
+              [5, 8], [6, 8], [7, 8], [8, 8], [9, 8], [10, 8],
+              [6, 9], [7, 9], [8, 9], [9, 9], [6, 10], [9, 10],
+            ]
+          : shape === 'acacia'
+            ? [
+                [4, 7], [5, 7], [6, 7], [7, 7], [8, 7], [9, 7], [10, 7], [11, 7], [12, 7],
+                [5, 8], [6, 8], [7, 8], [8, 8], [9, 8], [10, 8], [11, 8],
+                [3, 9], [4, 9], [5, 9], [9, 9], [10, 9], [11, 9], [12, 9],
+                [4, 10], [5, 10], [10, 10], [11, 10],
+              ]
+            : [
+                [5, 11], [6, 11], [7, 11], [8, 11], [9, 11], [10, 11],
+                [4, 10], [5, 10], [6, 10], [7, 10], [8, 10], [9, 10], [10, 10], [11, 10],
+                [5, 9], [6, 9], [7, 9], [8, 9], [9, 9], [10, 9],
+                [5, 8], [6, 8], [7, 8], [8, 8], [9, 8], [10, 8],
+                [6, 7], [7, 7], [8, 7], [9, 7], [7, 6], [8, 6],
+              ];
+    leaves.forEach(([x, y], i) => {
+      const c = leafPalette[i % leafPalette.length];
+      plantPixel(ti, x, y, ...c);
+    });
+  };
+  drawSapling(T.JUNGLE_SAPLING, [104, 78, 46], [[34, 134, 34], [52, 162, 42], [24, 108, 28]]);
+  drawSapling(T.ACACIA_SAPLING, [112, 104, 94], [[118, 134, 46], [142, 152, 54], [94, 112, 38]], 'acacia');
+  drawSapling(T.MANGROVE_SAPLING, [92, 62, 46], [[46, 118, 42], [68, 142, 56], [36, 96, 36]], 'mangrove');
+  drawSapling(T.DARK_OAK_SAPLING, [64, 44, 26], [[32, 76, 26], [46, 98, 36], [24, 58, 20]], 'dark_oak');
+  drawSapling(T.POPLAR_SAPLING, [126, 116, 98], [[98, 158, 44], [218, 178, 44], [134, 178, 56]], 'poplar');
+  drawSapling(T.BIRCH_SAPLING, [214, 210, 202], [[92, 152, 68], [116, 174, 84], [72, 128, 54]]);
+  drawSapling(T.SPRUCE_SAPLING, [72, 48, 30], [[38, 82, 52], [52, 102, 66], [28, 64, 42]], 'conifer');
+  drawSapling(T.PINE_SAPLING, [96, 62, 38], [[44, 98, 72], [62, 120, 88], [34, 78, 58]], 'pine');
+}
+
+/** 构建 512×512 高清植物学树叶图集，并同步降采样到主图集的 16×16 树叶槽位 */
+export const leafAtlasCanvas = buildLeafAtlas(g, tileOrigin, TILE, {
+  [BLOCK.LEAVES]: T.LEAVES,
+  [BLOCK.JUNGLE_LEAVES]: T.JUNGLE_LEAVES,
+  [BLOCK.ACACIA_LEAVES]: T.ACACIA_LEAVES,
+  [BLOCK.MANGROVE_LEAVES]: T.MANGROVE_LEAVES,
+  [BLOCK.DARK_OAK_LEAVES]: T.DARK_OAK_LEAVES,
+  [BLOCK.POPLAR_LEAVES]: T.POPLAR_LEAVES,
+  [BLOCK.POPLAR_LEAVES_GOLD]: T.POPLAR_LEAVES_GOLD,
+  [BLOCK.POPLAR_LEAVES_AMBER]: T.POPLAR_LEAVES_AMBER,
+  [BLOCK.BIRCH_LEAVES]: T.BIRCH_LEAVES,
+  [BLOCK.SPRUCE_LEAVES]: T.SPRUCE_LEAVES,
+  [BLOCK.PINE_LEAVES]: T.PINE_LEAVES,
+});
+
 /** 导出图集画布（HUD 缩略图用） */
 export const atlasCanvas = atlas;
 
@@ -1029,6 +1307,14 @@ texture.magFilter = THREE.NearestFilter;
 texture.minFilter = THREE.NearestFilter;
 texture.generateMipmaps = false;
 texture.colorSpace = THREE.SRGBColorSpace;
+
+/** 高清树叶纹理（512×512 含 Mipmap 线性过滤，近景细腻柔和、远景平滑无闪烁） */
+export const leafTexture = new THREE.CanvasTexture(leafAtlasCanvas);
+leafTexture.magFilter = THREE.LinearFilter;
+leafTexture.minFilter = THREE.LinearMipmapLinearFilter;
+leafTexture.generateMipmaps = true;
+leafTexture.anisotropy = 2;
+leafTexture.colorSpace = THREE.SRGBColorSpace;
 
 // 每个贴图的 UV 范围（内缩 1/4 像素防渗色）
 const INSET = 0.25 / (COLS * TILE);
@@ -1048,6 +1334,11 @@ export const matOpaque = new THREE.MeshBasicMaterial({ map: texture, vertexColor
 export const matTrans = new THREE.MeshBasicMaterial({
   map: texture, vertexColors: true,
   transparent: true, depthWrite: false, side: THREE.DoubleSide,
+});
+
+/** 高清树叶材质（掉落物等不使用动态光照的物件，全不透明高性能） */
+export const matLeaves = new THREE.MeshBasicMaterial({
+  map: leafTexture, vertexColors: true,
 });
 
 // ---------- 动态光照材质（天空光 + 方块光） ----------
@@ -1079,9 +1370,12 @@ export const lightUniforms = {
  * 区块网格专用材质：在标准 MeshBasicMaterial 上注入逐顶点光照。
  * 顶点颜色继续承担面明暗与 AO；aLightSky / aLightBlock 为 0..1 的光照强度。
  */
-function makeChunkMaterial(transparent) {
+function makeChunkMaterial(kind) {
+  const transparent = kind === 'trans';
+  const leaves = kind === 'leaves';
   const m = new THREE.MeshBasicMaterial({
-    map: texture, vertexColors: true,
+    map: leaves ? leafTexture : texture,
+    vertexColors: true,
     ...(transparent ? { transparent: true, depthWrite: false, side: THREE.DoubleSide } : {}),
   });
   m.onBeforeCompile = (shader) => {
@@ -1142,7 +1436,21 @@ float sunShadowFactor(vec3 worldPosition, vec3 normal) {
   lit += step(projected.z - bias, unpackRGBAToDepth(texture2D(uSunShadowMap, base + uSunShadowTexel)));
   return mix(1.0, lit * 0.25, uSunShadowStrength);
 }`)
-      .replace('#include <color_fragment>', `#include <color_fragment>
+      .replace('#include <color_fragment>', leaves ? `#include <color_fragment>
+// 高清树叶：柔和次表面散射与日光透叶微暖高光，避免方盒式生硬暗面
+float lightFloor = mix(0.02, 0.20, uBrightness);
+float lightCurve = mix(1.9, 1.15, uBrightness);
+float skyLevel = lightFloor + (1.0 - lightFloor) * pow(vLightSky, lightCurve);
+float blockLevel = lightFloor + (1.0 - lightFloor) * pow(vLightBlock, lightCurve);
+vec3 sunNormal = normalize(vSunWorldNormal);
+if (!gl_FrontFacing) sunNormal = -sunNormal;
+float sunFacing = clamp(dot(sunNormal, uSunDirection), 0.0, 1.0);
+float sunShadow = mix(0.65, 1.0, sunShadowFactor(vSunWorldPosition, sunNormal));
+float foliageShade = mix(0.84, 1.05, sunFacing);
+float sunSky = skyLevel * uDayLight * uSunVisibility * sunShadow * foliageShade;
+float lightLevel = max(sunSky, blockLevel);
+float translucency = skyLevel * uDayLight * uSunVisibility * sunShadow * 0.06;
+diffuseColor.rgb = diffuseColor.rgb * lightLevel + diffuseColor.rgb * vec3(1.12, 1.08, 0.82) * translucency;` : `#include <color_fragment>
 // 原版风格：天空光受昼夜影响，方块光（火把）恒定；取两者较亮值
 float lightFloor = mix(0.02, 0.20, uBrightness);
 float lightCurve = mix(1.9, 1.15, uBrightness);
@@ -1156,15 +1464,18 @@ float sunSky = skyLevel * uDayLight * uSunVisibility * sunShadow * mix(0.72, 1.0
 float lightLevel = max(sunSky, blockLevel);
 diffuseColor.rgb *= lightLevel;`);
   };
-  m.customProgramCacheKey = () => transparent ? 'mineweb-light-trans' : 'mineweb-light-opaque';
+  m.customProgramCacheKey = () => leaves ? 'mineweb-light-leaves' : (transparent ? 'mineweb-light-trans' : 'mineweb-light-opaque');
   return m;
 }
 
 /** 不透明区块材质（带动态光照） */
-export const matChunkOpaque = makeChunkMaterial(false);
+export const matChunkOpaque = makeChunkMaterial('opaque');
 
 /** 半透明区块材质（带动态光照） */
-export const matChunkTrans = makeChunkMaterial(true);
+export const matChunkTrans = makeChunkMaterial('trans');
+
+/** 高清树叶区块材质（全不透明 Early-Z 高性能 + 柔和日光透叶光照） */
+export const matChunkLeaves = makeChunkMaterial('leaves');
 
 // ---------- 方块注册表 ----------
 // solid: 碰撞　transparent: 邻面剔除　cross: 交叉面渲染（作物）
@@ -1183,7 +1494,7 @@ export const BLOCKS = [
   { name: '圆石',     solid: true,  transparent: false, tiles: { top: T.COBBLE, side: T.COBBLE, bottom: T.COBBLE }, hard: 3.5, mat: 'stone', minTier: 1 },
   { name: '沙子',     solid: true,  transparent: false, tiles: { top: T.SAND, side: T.SAND, bottom: T.SAND }, hard: 0.75, mat: 'dirt', falling: true },
   { name: '橡木原木', solid: true,  transparent: false, tiles: { top: T.LOG_TOP, side: T.LOG_SIDE, bottom: T.LOG_TOP }, hard: 3, mat: 'wood' },
-  { name: '橡树树叶', solid: true,  transparent: false, tiles: { top: T.LEAVES, side: T.LEAVES, bottom: T.LEAVES }, hard: 0.35, opacity: 1 },
+  { name: '橡树树叶', solid: true,  transparent: false, foliage: true, tiles: { top: T.LEAVES, side: T.LEAVES, bottom: T.LEAVES }, hard: 0.35, opacity: 1 },
   { name: '橡木木板', solid: true,  transparent: false, tiles: { top: T.PLANKS, side: T.PLANKS, bottom: T.PLANKS }, hard: 3, mat: 'wood' },
   { name: '玻璃',     solid: true,  transparent: true,  tiles: { top: T.GLASS, side: T.GLASS, bottom: T.GLASS }, hard: 0.5 },
   { name: '水',       solid: false, transparent: true,  tiles: { top: T.WATER, side: T.WATER, bottom: T.WATER }, hard: Infinity, drop: 0, opacity: 1 },
@@ -1268,6 +1579,48 @@ export const BLOCKS = [
     tiles: { top: T.BASALT_TOP, side: T.BASALT_SIDE, bottom: T.BASALT_TOP }, hard: 2.5, mat: 'stone', minTier: 1 },
   { name: '花岗岩', solid: true, transparent: false,
     tiles: { top: T.GRANITE, side: T.GRANITE, bottom: T.GRANITE }, hard: 3.5, mat: 'stone', minTier: 1 },
+  // 气候带树木原木 (61..68)
+  { name: '丛林原木', solid: true, transparent: false, tiles: { top: T.JUNGLE_LOG_TOP, side: T.JUNGLE_LOG_SIDE, bottom: T.JUNGLE_LOG_TOP }, hard: 3, mat: 'wood' },
+  { name: '金合欢原木', solid: true, transparent: false, tiles: { top: T.ACACIA_LOG_TOP, side: T.ACACIA_LOG_SIDE, bottom: T.ACACIA_LOG_TOP }, hard: 3, mat: 'wood' },
+  { name: '红树原木', solid: true, transparent: false, tiles: { top: T.MANGROVE_LOG_TOP, side: T.MANGROVE_LOG_SIDE, bottom: T.MANGROVE_LOG_TOP }, hard: 3, mat: 'wood' },
+  { name: '深色橡木原木', solid: true, transparent: false, tiles: { top: T.DARK_OAK_LOG_TOP, side: T.DARK_OAK_LOG_SIDE, bottom: T.DARK_OAK_LOG_TOP }, hard: 3, mat: 'wood' },
+  { name: '杨木原木', solid: true, transparent: false, tiles: { top: T.POPLAR_LOG_TOP, side: T.POPLAR_LOG_SIDE, bottom: T.POPLAR_LOG_TOP }, hard: 3, mat: 'wood' },
+  { name: '白桦原木', solid: true, transparent: false, tiles: { top: T.BIRCH_LOG_TOP, side: T.BIRCH_LOG_SIDE, bottom: T.BIRCH_LOG_TOP }, hard: 3, mat: 'wood' },
+  { name: '云杉原木', solid: true, transparent: false, tiles: { top: T.SPRUCE_LOG_TOP, side: T.SPRUCE_LOG_SIDE, bottom: T.SPRUCE_LOG_TOP }, hard: 3, mat: 'wood' },
+  { name: '松木原木', solid: true, transparent: false, tiles: { top: T.PINE_LOG_TOP, side: T.PINE_LOG_SIDE, bottom: T.PINE_LOG_TOP }, hard: 3, mat: 'wood' },
+  // 气候带树木树叶 (69..76)
+  { name: '丛林树叶', solid: true, transparent: false, foliage: true, tiles: { top: T.JUNGLE_LEAVES, side: T.JUNGLE_LEAVES, bottom: T.JUNGLE_LEAVES }, hard: 0.35, opacity: 1 },
+  { name: '金合欢树叶', solid: true, transparent: false, foliage: true, tiles: { top: T.ACACIA_LEAVES, side: T.ACACIA_LEAVES, bottom: T.ACACIA_LEAVES }, hard: 0.35, opacity: 1 },
+  { name: '红树树叶', solid: true, transparent: false, foliage: true, tiles: { top: T.MANGROVE_LEAVES, side: T.MANGROVE_LEAVES, bottom: T.MANGROVE_LEAVES }, hard: 0.35, opacity: 1 },
+  { name: '深色橡树叶', solid: true, transparent: false, foliage: true, tiles: { top: T.DARK_OAK_LEAVES, side: T.DARK_OAK_LEAVES, bottom: T.DARK_OAK_LEAVES }, hard: 0.35, opacity: 1 },
+  { name: '杨树叶', solid: true, transparent: false, foliage: true, tiles: { top: T.POPLAR_LEAVES, side: T.POPLAR_LEAVES, bottom: T.POPLAR_LEAVES }, hard: 0.35, opacity: 1 },
+  { name: '白桦树叶', solid: true, transparent: false, foliage: true, tiles: { top: T.BIRCH_LEAVES, side: T.BIRCH_LEAVES, bottom: T.BIRCH_LEAVES }, hard: 0.35, opacity: 1 },
+  { name: '云杉树叶', solid: true, transparent: false, foliage: true, tiles: { top: T.SPRUCE_LEAVES, side: T.SPRUCE_LEAVES, bottom: T.SPRUCE_LEAVES }, hard: 0.35, opacity: 1 },
+  { name: '松树叶', solid: true, transparent: false, foliage: true, tiles: { top: T.PINE_LEAVES, side: T.PINE_LEAVES, bottom: T.PINE_LEAVES }, hard: 0.35, opacity: 1 },
+  // 红树根 (77)
+  { name: '红树根', solid: true, transparent: false, tiles: { top: T.MANGROVE_ROOTS, side: T.MANGROVE_ROOTS, bottom: T.MANGROVE_ROOTS }, hard: 1.0, mat: 'wood' },
+  // 气候带地貌方块 (78..83)
+  { name: '泥巴', solid: true, transparent: false, tiles: { top: T.MUD, side: T.MUD, bottom: T.MUD }, hard: 0.75, mat: 'dirt' },
+  { name: '红沙', solid: true, transparent: false, tiles: { top: T.RED_SAND, side: T.RED_SAND, bottom: T.RED_SAND }, hard: 0.75, mat: 'dirt', falling: true },
+  { name: '热带草原草方块', solid: true, transparent: false, tiles: { top: T.SAVANNA_GRASS_TOP, side: T.SAVANNA_GRASS_SIDE, bottom: T.DIRT }, hard: 0.9, drop: BLOCK.DIRT, mat: 'dirt' },
+  { name: '灰化土', solid: true, transparent: false, tiles: { top: T.PODZOL_TOP, side: T.PODZOL_SIDE, bottom: T.DIRT }, hard: 0.85, drop: BLOCK.DIRT, mat: 'dirt' },
+  { name: '冻土', solid: true, transparent: false, tiles: { top: T.PERMAFROST, side: T.PERMAFROST, bottom: T.PERMAFROST }, hard: 1.4, mat: 'dirt' },
+  { name: '苔原苔藓土', solid: true, transparent: false, tiles: { top: T.TUNDRA_MOSS_TOP, side: T.TUNDRA_MOSS_SIDE, bottom: T.PERMAFROST }, hard: 1.0, drop: BLOCK.PERMAFROST, mat: 'dirt' },
+  // 气候带植物 (84..86)
+  { name: '蕨', solid: false, transparent: true, tiles: { top: T.FERN, side: T.FERN, bottom: T.FERN }, hard: 0.02, cross: true, crossHeight: 0.75, drop: 0 },
+  { name: '枯萎的灌木', solid: false, transparent: true, tiles: { top: T.DEAD_BUSH, side: T.DEAD_BUSH, bottom: T.DEAD_BUSH }, hard: 0.02, cross: true, crossHeight: 0.7, drop: 0 },
+  { name: '芦苇', solid: false, transparent: true, tiles: { top: T.REED, side: T.REED, bottom: T.REED }, hard: 0.05, cross: true, crossHeight: 0.95, drop: 0 },
+  { name: '金黄杨树叶', solid: true, transparent: false, foliage: true, tiles: { top: T.POPLAR_LEAVES_GOLD, side: T.POPLAR_LEAVES_GOLD, bottom: T.POPLAR_LEAVES_GOLD }, hard: 0.35, opacity: 1 },
+  { name: '橙红杨树叶', solid: true, transparent: false, foliage: true, tiles: { top: T.POPLAR_LEAVES_AMBER, side: T.POPLAR_LEAVES_AMBER, bottom: T.POPLAR_LEAVES_AMBER }, hard: 0.35, opacity: 1 },
+  // 气候带树苗 (89..96)
+  { name: '丛林树苗', solid: false, transparent: true, tiles: { top: T.JUNGLE_SAPLING, side: T.JUNGLE_SAPLING, bottom: T.JUNGLE_SAPLING }, hard: 0.1, cross: true, crossHeight: 0.55 },
+  { name: '金合欢树苗', solid: false, transparent: true, tiles: { top: T.ACACIA_SAPLING, side: T.ACACIA_SAPLING, bottom: T.ACACIA_SAPLING }, hard: 0.1, cross: true, crossHeight: 0.55 },
+  { name: '红树树苗', solid: false, transparent: true, tiles: { top: T.MANGROVE_SAPLING, side: T.MANGROVE_SAPLING, bottom: T.MANGROVE_SAPLING }, hard: 0.1, cross: true, crossHeight: 0.55 },
+  { name: '深色橡木树苗', solid: false, transparent: true, tiles: { top: T.DARK_OAK_SAPLING, side: T.DARK_OAK_SAPLING, bottom: T.DARK_OAK_SAPLING }, hard: 0.1, cross: true, crossHeight: 0.55 },
+  { name: '杨树树苗', solid: false, transparent: true, tiles: { top: T.POPLAR_SAPLING, side: T.POPLAR_SAPLING, bottom: T.POPLAR_SAPLING }, hard: 0.1, cross: true, crossHeight: 0.55 },
+  { name: '白桦树苗', solid: false, transparent: true, tiles: { top: T.BIRCH_SAPLING, side: T.BIRCH_SAPLING, bottom: T.BIRCH_SAPLING }, hard: 0.1, cross: true, crossHeight: 0.55 },
+  { name: '云杉树苗', solid: false, transparent: true, tiles: { top: T.SPRUCE_SAPLING, side: T.SPRUCE_SAPLING, bottom: T.SPRUCE_SAPLING }, hard: 0.1, cross: true, crossHeight: 0.55 },
+  { name: '松树树苗', solid: false, transparent: true, tiles: { top: T.PINE_SAPLING, side: T.PINE_SAPLING, bottom: T.PINE_SAPLING }, hard: 0.1, cross: true, crossHeight: 0.55 },
 ];
 
 // ---------- 光照属性表 ----------

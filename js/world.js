@@ -2,9 +2,10 @@
 // world.js — 区块世界：地形生成、方块存取、网格构建与动态加载
 // ============================================================
 import * as THREE from 'three';
+import { isLeavesBlock, isSaplingBlock } from './block-ids.js';
 import {
-  BLOCK, BLOCKS, matChunkOpaque, matChunkTrans, TILE_UV,
-  LIGHT_OPACITY, LIGHT_EMIT,
+  BLOCK, BLOCKS, matChunkOpaque, matChunkTrans, matChunkLeaves, TILE_UV,
+  LEAF_TILE_INDEX, LEAF_TILE_UV, LIGHT_OPACITY, LIGHT_EMIT,
 } from './blocks.js';
 import { getShapeBoxes, getChestPair, mirrorBlockFacing, FACING_DIRS } from './shapes.js';
 import { waterCornerHeights, lavaCornerHeights } from './water.js';
@@ -18,7 +19,7 @@ export { CHUNK, HEIGHT };
 
 /** 会响应随机刻的方块（未成熟作物 / 树苗 / 树叶凋零），用于按 16³ section 统计 */
 export function isRandomTickable(id) {
-  return id === BLOCK.CROP1 || id === BLOCK.CROP2 || id === BLOCK.SAPLING || id === BLOCK.LEAVES;
+  return id === BLOCK.CROP1 || id === BLOCK.CROP2 || isSaplingBlock(id) || isLeavesBlock(id);
 }
 
 // 六个面：方向 / 用哪个贴图 / 烘焙亮度（模拟 MC 的固定面光照）
@@ -125,6 +126,7 @@ class Chunk {
     this.meshRevision = 0; // 跨帧网格任务用来检测数据或光照变化
     this.mesh = null;   // 不透明网格
     this.meshT = null;  // 半透明网格（水/玻璃）
+    this.meshL = null;  // 高清树叶网格（全不透明剔面，仅外露冠面绘制）
     this.meshed = false;
   }
 
@@ -210,7 +212,7 @@ export class World {
   placeChunkMeshes(chunk, image = this.chunkImage(chunk)) {
     const offset = CHUNK / 2;
     const flip = image.flipZ ? -1 : 1;
-    for (const mesh of [chunk.mesh, chunk.meshT]) {
+    for (const mesh of [chunk.mesh, chunk.meshT, chunk.meshL]) {
       if (!mesh) continue;
       mesh.position.set(image.x - offset, 0, image.z - flip * offset);
       mesh.scale.z = flip;
@@ -225,13 +227,14 @@ export class World {
     this.chunkViewZ = z;
     if (this.surfaceSize === null || sameChunk) return;
     for (const chunk of this.chunks.values()) {
-      if (chunk.mesh || chunk.meshT) this.placeChunkMeshes(chunk);
+      if (chunk.mesh || chunk.meshT || chunk.meshL) this.placeChunkMeshes(chunk);
     }
   }
 
   removeChunkMeshes(c) {
     if (c.mesh) { this.scene.remove(c.mesh); c.mesh.geometry.dispose(); c.mesh = null; }
     if (c.meshT) { this.scene.remove(c.meshT); c.meshT.geometry.dispose(); c.meshT = null; }
+    if (c.meshL) { this.scene.remove(c.meshL); c.meshL.geometry.dispose(); c.meshL = null; }
     c.meshed = false;
   }
 
@@ -293,6 +296,35 @@ export class World {
   }
   regionAt(x, z) {
     return this.terrain.regionAt(x, z);
+  }
+  waterColorAt(x, z) {
+    return this.terrain.waterColorAt?.(x, z) ?? [0.25, 0.48, 0.88];
+  }
+  availableRegions() {
+    return this.terrain.availableRegions?.() ?? [];
+  }
+  findNearestRegion(x, z, targetRegion) {
+    return this.terrain.findNearestRegion?.(x, z, targetRegion) ?? null;
+  }
+
+  /** 在目标坐标计算安全传送落点（避开树干/树叶掩埋，水域落在水面之上） */
+  findTeleportLanding(x, z) {
+    const ix = Math.floor(x), iz = Math.floor(z);
+    const h = this.heightAt(ix, iz);
+    const waterTop = this.terrain.waterSurfaceAt?.(ix, iz) ?? null;
+    const sea = this.planet?.seaLevel ?? -1;
+    let y = Math.max(h + 1, waterTop !== null ? waterTop + 1 : sea >= 0 && h < sea ? sea + 1 : h + 1);
+    // 生成目标列所在区块后，向上找到脚部与头部两格畅通的位置
+    const maxY = HEIGHT - 3;
+    while (y < maxY) {
+      const b1 = this.getBlock(ix, y, iz);
+      const b2 = this.getBlock(ix, y + 1, iz);
+      const clear1 = !BLOCKS[b1]?.solid || b1 === BLOCK.SNOW_LAYER;
+      const clear2 = !BLOCKS[b2]?.solid || b2 === BLOCK.SNOW_LAYER;
+      if (clear1 && clear2) break;
+      y++;
+    }
+    return new THREE.Vector3(ix + 0.5, y + 0.05, iz + 0.5);
   }
 
   /** 先试登陆区中心，再向外找实际有支撑、且头脚两格畅通的干地。 */
@@ -688,7 +720,7 @@ export class World {
     if (this.smoothLighting === v) return;
     this.smoothLighting = v;
     for (const c of this.chunks.values()) {
-      if (c.mesh || c.meshT) c.meshed = false;
+      if (c.mesh || c.meshT || c.meshL) c.meshed = false;
     }
   }
 
@@ -839,8 +871,8 @@ export class World {
     if (meta !== undefined) this.meta.set(mk, meta & 15);
     else this.meta.delete(mk);
     // 玩家放置的树叶标记为 persistent；被破坏/替换时清除标记
-    if (old === BLOCK.LEAVES && (id !== BLOCK.LEAVES || !persistent)) this.persistentLeaves.delete(mk);
-    if (id === BLOCK.LEAVES && persistent) this.persistentLeaves.add(mk);
+    if (isLeavesBlock(old) && (!isLeavesBlock(id) || !persistent)) this.persistentLeaves.delete(mk);
+    if (isLeavesBlock(id) && persistent) this.persistentLeaves.add(mk);
     // 维护 section 随机刻计数：空 section 可被随机刻直接跳过
     const wasRT = isRandomTickable(old), isRT = isRandomTickable(id);
     if (wasRT !== isRT) c.rtCounts[wy >> 4] += isRT ? 1 : -1;
@@ -886,6 +918,7 @@ export class World {
   *buildMeshSteps(c, layersPerStep = 4) {
     const oPos = [], oUV = [], oCol = [], oSky = [], oBlk = [], oInd = [];
     const tPos = [], tUV = [], tCol = [], tSky = [], tBlk = [], tInd = [];
+    const lPos = [], lUV = [], lCol = [], lSkyBuf = [], lBlkBuf = [], lInd = [];
     const bx = c.cx * CHUNK, bz = c.cz * CHUNK;
     const data = c.data;
     const smooth = this.smoothLighting;
@@ -1043,20 +1076,32 @@ export class World {
 
           let wcorners = null;
           const isLava = id === BLOCK.LAVA;
+          const isFoliage = Boolean(def.foliage);
           const useTrans = def.transparent && !isLava;
+          const leafTile = isFoliage ? LEAF_TILE_UV[LEAF_TILE_INDEX[id] ?? 0] : null;
+          let leafTintR = 1, leafTintG = 1, leafTintB = 1;
+          if (isFoliage) {
+            // 仅保留柔和微弱的逐格叶色呼吸感，不旋转 UV 以确保相邻方块纹理平滑衔接
+            const leafHash = (((wx * 374761393) ^ (y * 668265263) ^ (wz * 2147483647)) >>> 0);
+            const shadeVar = 0.96 + ((leafHash & 255) / 255) * 0.08;
+            const warmVar = (((leafHash >> 8) & 255) / 255 - 0.5) * 0.035;
+            leafTintR = shadeVar * (1 + warmVar);
+            leafTintG = shadeVar * (1 + warmVar * 0.35);
+            leafTintB = shadeVar * (1 - warmVar * 0.7);
+          }
           for (const f of FACES) {
             const nb = meshBlock(wx + f.dir[0], y + f.dir[1], wz + f.dir[2]);
             if (nb !== BLOCK.AIR) {
               const nd = BLOCKS[nb];
-              if (!nd.transparent || nb === id) continue; // 被不透明邻居挡住 / 同类透明方块内部
+              if (!nd.transparent || nb === id) continue; // 被不透明邻居（含相邻树叶）挡住时直接剔除
             }
-            const tile = TILE_UV[def.tiles[f.key]];
-            const pos = useTrans ? tPos : oPos;
-            const uv = useTrans ? tUV : oUV;
-            const col = useTrans ? tCol : oCol;
-            const lsArr = useTrans ? tSky : oSky;
-            const lbArr = useTrans ? tBlk : oBlk;
-            const ind = useTrans ? tInd : oInd;
+            const tile = isFoliage ? leafTile : TILE_UV[def.tiles[f.key]];
+            const pos = isFoliage ? lPos : (useTrans ? tPos : oPos);
+            const uv = isFoliage ? lUV : (useTrans ? tUV : oUV);
+            const col = isFoliage ? lCol : (useTrans ? tCol : oCol);
+            const lsArr = isFoliage ? lSkyBuf : (useTrans ? tSky : oSky);
+            const lbArr = isFoliage ? lBlkBuf : (useTrans ? tBlk : oBlk);
+            const ind = isFoliage ? lInd : (useTrans ? tInd : oInd);
 
             // 面外侧格子的光照（天空光 / 方块光）
             const front = meshLight(wx + f.dir[0], y + f.dir[1], wz + f.dir[2]);
@@ -1106,6 +1151,7 @@ export class World {
                 ? lavaCornerHeights(this, wx, y, wz)
                 : waterCornerHeights(this, wx, y, wz);
             }
+            const waterTint = id === BLOCK.WATER ? this.waterColorAt(wx, wz) : null;
             const n = pos.length / 3;
             for (let ci = 0; ci < 4; ci++) {
               const cn = f.corners[ci];
@@ -1117,8 +1163,12 @@ export class World {
               pos.push(x + cn.pos[0], vy, z + cn.pos[2]);
               uv.push(tile.u0 + (tile.u1 - tile.u0) * cn.uv[0],
                 tile.v0 + (tile.v1 - tile.v0) * cn.uv[1]);
-              const v = isLava ? 1 : f.bright * (smooth ? AO_F[ao[ci]] : 1);
-              col.push(v, v, v);
+              // 树叶各向明暗更柔和，避免生硬方盒阴影
+              const faceBright = isFoliage ? (0.78 + f.bright * 0.22) : f.bright;
+              const v = isLava ? 1 : faceBright * (smooth ? AO_F[ao[ci]] : 1);
+              if (waterTint) col.push(v * waterTint[0], v * waterTint[1], v * waterTint[2]);
+              else if (isFoliage) col.push(v * leafTintR, v * leafTintG, v * leafTintB);
+              else col.push(v, v, v);
               lsArr.push(lSky[ci]);
               lbArr.push(isLava ? 1 : lBlk[ci]);
             }
@@ -1138,6 +1188,7 @@ export class World {
     this.removeChunkMeshes(c);
     if (oInd.length) c.mesh = this._makeMesh(oPos, oUV, oCol, oSky, oBlk, oInd, matChunkOpaque, bx, bz);
     if (tInd.length) c.meshT = this._makeMesh(tPos, tUV, tCol, tSky, tBlk, tInd, matChunkTrans, bx, bz);
+    if (lInd.length) c.meshL = this._makeMesh(lPos, lUV, lCol, lSkyBuf, lBlkBuf, lInd, matChunkLeaves, bx, bz);
     if (this.surfaceSize !== null) this.placeChunkMeshes(c);
     c.meshed = true;
   }
@@ -1211,7 +1262,7 @@ export class World {
       const cx = image ? Math.floor(image.x / CHUNK) : c.cx;
       const cz = image ? Math.floor(image.z / CHUNK) : c.cz;
       const dist = Math.max(Math.abs(cx - pcx), Math.abs(cz - pcz));
-      if (dist > R + 1 && (c.mesh || c.meshT)) {
+      if (dist > R + 1 && (c.mesh || c.meshT || c.meshL)) {
         this.removeChunkMeshes(c);
       }
       if (evicted < 4 && dist > keepDataRadius && !preloader?.mesh?.halo.some(item => item.chunk === c)) {

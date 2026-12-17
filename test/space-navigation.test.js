@@ -146,7 +146,11 @@ test('从太空看到的海陆边界和地貌来自实际着陆经纬的地形',
         const i = (row * width + column) * 4;
         const [red, green, blue] = pixels.subarray(i, i + 3);
         const submerged = elevation < body.config.seaLevel;
-        assert.equal(red <= 54 && blue - red > 80, submerged, `海陆分类不符 ${body.name} (${x}, ${z})`);
+        const waterTint = submerged ? terrain.waterColorAt?.(x, z, elevation) : null;
+        const isRiverOrSwamp = Boolean(waterTint && waterTint[1] > waterTint[2]);
+        const looksLikeOcean = red <= 54 && blue - red > 80;
+        const looksLikeRiverOrSwamp = green >= blue && green > red && red <= 90;
+        assert.equal(isRiverOrSwamp ? (looksLikeOcean || looksLikeRiverOrSwamp) : looksLikeOcean, submerged, `海陆分类不符 ${body.name} (${x}, ${z})`);
         if (submerged) {
           water++;
         } else {

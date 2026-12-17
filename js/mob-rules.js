@@ -1,7 +1,7 @@
 // ============================================================
 // mob-rules.js — 生物属性、地表寻点与禽类下蛋纯逻辑（无 DOM / Three 依赖）
 // ============================================================
-import { BLOCK, ITEM } from './block-ids.js';
+import { BLOCK, ITEM, isGrassLikeBlock, isLeavesBlock, isLogBlock } from './block-ids.js';
 import { HEIGHT } from './terrain-common.js';
 
 export const PASSIVE_TYPES = ['pig', 'sheep', 'cow', 'chicken', 'duck', 'goose'];
@@ -93,7 +93,7 @@ export function findSpawnGroundY(getBlock, isSolid, x, z, maxY = HEIGHT - 2) {
   for (let y = maxY; y > 0; y--) {
     const id = getBlock(ix, y, iz);
     if (id === BLOCK.WATER || id === BLOCK.LAVA) return null;
-    if (id === BLOCK.LEAVES || id === BLOCK.LOG || id === BLOCK.SNOW_LAYER) continue;
+    if (isLeavesBlock(id) || isLogBlock(id) || id === BLOCK.SNOW_LAYER) continue;
     if (isSolid(id)) {
       const above1 = getBlock(ix, y + 1, iz);
       const above2 = y + 2 < HEIGHT ? getBlock(ix, y + 2, iz) : BLOCK.AIR;
@@ -125,7 +125,7 @@ export function pickSpawnPosition({
     const z = Math.floor(playerPos.z + Math.sin(a) * r);
     const y = findSpawnGroundY(getBlock, isSolid, x, z);
     if (y === null) continue;
-    if (requireGrass && getBlock(x, y - 1, z) !== BLOCK.GRASS) continue;
+    if (requireGrass && !isGrassLikeBlock(getBlock(x, y - 1, z))) continue;
     const px = x + 0.5, pz = z + 0.5;
     if (collides && collides(px, y, pz)) continue;
     return { x: px, y, z: pz };

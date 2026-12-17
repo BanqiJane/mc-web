@@ -2,6 +2,7 @@
 // player.js — 玩家：第一人称控制、AABB 物理、挖掘/放置
 // ============================================================
 import * as THREE from 'three';
+import { isSaplingBlock, isTreeSoilBlock } from './block-ids.js';
 import { BLOCK, BLOCKS, ITEMS, ITEM, itemStack } from './blocks.js';
 import { aabbBlocked, blockIntersectsAABB, snowLayerCount } from './shapes.js';
 import { isWaterReplaceable, waterHeightAt, lavaHeightAt, waterCurrent, lavaCurrent } from './water.js';
@@ -855,12 +856,12 @@ export class Player {
       this._damageHeldTool(1);
       return true;
     }
-    // 树苗：种在草方块/泥土顶面（会从树叶掉落）
-    if (item.id === BLOCK.SAPLING) {
+    // 树苗：种在草方块/泥土/灰化土/苔原/泥巴顶面（2×2 四株同种树苗可长成高大巨树，红树除外）
+    if (isSaplingBlock(item.id)) {
       if (!t || t.face[1] !== 1) return false;
-      if (t.id !== BLOCK.GRASS && t.id !== BLOCK.DIRT) return false;
+      if (!isTreeSoilBlock(t.id)) return false;
       if (!canReplaceThinSnow(t.x, t.y + 1, t.z)) return false;
-      this.world.setBlock(t.x, t.y + 1, t.z, BLOCK.SAPLING);
+      this.world.setBlock(t.x, t.y + 1, t.z, item.id);
       this._consumeHeld(item);
       return true;
     }

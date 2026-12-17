@@ -1,7 +1,7 @@
 import { BLOCK } from './block-ids.js';
 import { fbm2D, hash2, hash3, makeColumnNoise3D, valueNoise3D } from './noise.js';
-import { surfaceBlock } from './surface-topology.js';
-import { CHUNK, HEIGHT, writeTree } from './terrain-common.js';
+import { nearestSurfacePoint, surfaceBlock } from './surface-topology.js';
+import { CHUNK, HEIGHT, TREE_SPECIES, canSpeciesGrowGiant, pickPoplarLeaves, writeTree } from './terrain-common.js';
 
 const PLANETS = {
   life: {
@@ -119,8 +119,79 @@ export function createPlanet(type = 'life', richness = 'normal', atmosphereRoll 
   });
 }
 
-const GRASSLAND = { label: '草地', top: BLOCK.GRASS, soil: BLOCK.DIRT, depth: 4 };
+const GRASSLAND = { label: '草地', top: BLOCK.GRASS, soil: BLOCK.DIRT, depth: 4, snowable: true };
 const WOODLAND = { ...GRASSLAND, label: '林地' };
+// 热带地貌
+const TROPICAL_RAINFOREST = {
+  label: '热带雨林', top: BLOCK.GRASS, soil: BLOCK.DIRT, depth: 4,
+  climate: 'tropical', treeDensity: 1.35, trees: ['jungle'], plantMode: 'rainforest', snowable: true,
+};
+const TROPICAL_SEASONAL = {
+  label: '热带季雨林', top: BLOCK.GRASS, soil: BLOCK.DIRT, depth: 4,
+  climate: 'tropical', treeDensity: 0.9, trees: ['jungle', 'acacia'], plantMode: 'rainforest', snowable: true,
+};
+const TROPICAL_SWAMP = {
+  label: '热带沼泽', top: BLOCK.MUD, soil: BLOCK.MUD, depth: 3,
+  climate: 'tropical', treeDensity: 0.95, trees: ['mangrove'], plantMode: 'swamp',
+};
+const TROPICAL_SAVANNA = {
+  label: '热带草原', top: BLOCK.SAVANNA_GRASS, soil: BLOCK.DIRT, depth: 4,
+  climate: 'tropical', treeDensity: 0.34, trees: ['acacia'], plantMode: 'savanna',
+};
+const TROPICAL_DESERT = {
+  label: '热带沙漠', top: BLOCK.SAND, soil: BLOCK.SAND, depth: 5,
+  climate: 'tropical', treeDensity: 0, trees: [], plantMode: 'desert',
+};
+const TROPICAL_RED_DESERT = {
+  label: '热带红漠', top: BLOCK.RED_SAND, soil: BLOCK.RED_SAND, depth: 5,
+  climate: 'tropical', treeDensity: 0, trees: [], plantMode: 'desert',
+};
+// 温带地貌
+const TEMPERATE_SWAMP = {
+  label: '温带沼泽', top: BLOCK.MUD, soil: BLOCK.MUD, depth: 3,
+  climate: 'temperate', treeDensity: 0.72, trees: ['oak', 'poplar'], plantMode: 'swamp',
+};
+const TEMPERATE_FOREST = {
+  label: '温带阔叶林', top: BLOCK.GRASS, soil: BLOCK.DIRT, depth: 4,
+  climate: 'temperate', treeDensity: 1.0, trees: ['oak', 'birch'], plantMode: 'temperate', snowable: true,
+};
+const DARK_FOREST = {
+  label: '黑森林', top: BLOCK.GRASS, soil: BLOCK.DIRT, depth: 4,
+  climate: 'temperate', treeDensity: 1.25, trees: ['dark_oak', 'oak'], plantMode: 'forest', snowable: true,
+};
+const BIRCH_FOREST = {
+  label: '白桦林', top: BLOCK.GRASS, soil: BLOCK.DIRT, depth: 4,
+  climate: 'temperate', treeDensity: 0.95, trees: ['birch'], plantMode: 'temperate', snowable: true,
+};
+const POPLAR_GROVE = {
+  label: '杨树林', top: BLOCK.GRASS, soil: BLOCK.DIRT, depth: 4,
+  climate: 'temperate', treeDensity: 0.9, trees: ['poplar', 'oak'], plantMode: 'temperate', snowable: true,
+};
+const TEMPERATE_PLAINS = {
+  label: '温带草原', top: BLOCK.GRASS, soil: BLOCK.DIRT, depth: 4,
+  climate: 'temperate', treeDensity: 0.25, trees: ['oak', 'poplar'], plantMode: 'plains', snowable: true,
+};
+const TEMPERATE_STEPPE = {
+  label: '温带荒原', top: BLOCK.GRASS, soil: BLOCK.DIRT, depth: 3,
+  climate: 'temperate', treeDensity: 0.12, trees: ['poplar', 'oak'], plantMode: 'steppe', snowable: true,
+};
+// 寒带地貌
+const TAIGA = {
+  label: '针叶林', top: BLOCK.PODZOL, soil: BLOCK.DIRT, depth: 4,
+  climate: 'frigid', treeDensity: 1.05, trees: ['spruce', 'pine'], plantMode: 'taiga', snowable: true,
+};
+const COLD_STEPPE = {
+  label: '寒带草原', top: BLOCK.GRASS, soil: BLOCK.DIRT, depth: 3,
+  climate: 'frigid', treeDensity: 0.26, trees: ['pine', 'spruce'], plantMode: 'cold_steppe', snowable: true,
+};
+const TUNDRA = {
+  label: '寒带苔原', top: BLOCK.TUNDRA_MOSS, soil: BLOCK.PERMAFROST, depth: 4,
+  climate: 'frigid', treeDensity: 0.08, trees: ['spruce'], plantMode: 'tundra', snowable: true,
+};
+const PERMAFROST_PLAIN = {
+  label: '冻土层', top: BLOCK.PERMAFROST, soil: BLOCK.PERMAFROST, depth: 5,
+  climate: 'frigid', treeDensity: 0, trees: [], plantMode: 'permafrost', snowable: true,
+};
 const COAST = { label: '沙岸', top: BLOCK.SAND, soil: BLOCK.SAND, depth: 3 };
 const SHALLOWS = { ...COAST, label: '浅海' };
 const MUD_BANK = { label: '泥岸', top: BLOCK.DIRT, soil: BLOCK.DIRT, depth: 3 };
@@ -156,6 +227,50 @@ const SNOW_RIDGE = { label: '雪岭', top: BLOCK.SNOW, soil: BLOCK.SNOW, depth: 
 const WATERFALL_STREAM = { label: '山涧', top: BLOCK.GRAVEL, soil: BLOCK.STONE, depth: 2 };
 const WATERFALL_POOL = { label: '瀑布深潭', top: BLOCK.GRAVEL, soil: BLOCK.STONE, depth: 3 };
 const WATERFALL_CLIFF = { label: '瀑布崖', top: BLOCK.STONE, soil: BLOCK.STONE, depth: 2 };
+
+const PLANET_REGION_GROUPS = Object.freeze({
+  life: Object.freeze([
+    Object.freeze({ group: '热带', labels: Object.freeze(['热带雨林', '热带季雨林', '热带草原', '热带沼泽', '热带沙漠', '热带红漠']) }),
+    Object.freeze({ group: '温带', labels: Object.freeze(['温带阔叶林', '黑森林', '白桦林', '杨树林', '温带草原', '温带荒原', '温带沼泽']) }),
+    Object.freeze({ group: '寒带', labels: Object.freeze(['针叶林', '寒带草原', '寒带苔原', '冻土层', '雪原', '冰封海洋']) }),
+    Object.freeze({ group: '山地与水域', labels: Object.freeze(['雪岭', '岩岭', '砾石山顶', '山涧', '瀑布崖', '瀑布深潭', '沙岸', '泥岸', '乱石岸', '浅海', '砾石海床']) }),
+  ]),
+  mineral: Object.freeze([
+    Object.freeze({ group: '矿藏星球', labels: Object.freeze(['砾石荒原', '断崖台地', '岩石平原', '岩石山']) }),
+  ]),
+  ocean: Object.freeze([
+    Object.freeze({ group: '海洋星球', labels: Object.freeze(['岩石岛', '沙岸', '浅海', '深海海盆', '砾石海床']) }),
+  ]),
+  desert: Object.freeze([
+    Object.freeze({ group: '沙漠星球', labels: Object.freeze(['沙丘', '沙丘谷地']) }),
+  ]),
+  ice: Object.freeze([
+    Object.freeze({ group: '冰封星球', labels: Object.freeze(['雪原', '雪岭', '冰川', '冰封海洋', '冰封河道']) }),
+  ]),
+  scorched: Object.freeze([
+    Object.freeze({ group: '炙热星球', labels: Object.freeze(['黑石平原', '玄武岩原', '玄武岩岭', '花岗岩平原', '花岗岩山', '砾石原', '岩浆原', '岩浆海岸', '熔岩海床']) }),
+  ]),
+});
+
+const LIFE_REGION_BANDS = Object.freeze({
+  热带雨林: [0, 0.31], 热带季雨林: [0, 0.31], 热带草原: [0, 0.31],
+  热带沼泽: [0, 0.31], 热带沙漠: [0, 0.31], 热带红漠: [0, 0.31],
+  温带阔叶林: [0.29, 0.69], 黑森林: [0.29, 0.69], 白桦林: [0.29, 0.69],
+  杨树林: [0.29, 0.69], 温带草原: [0.29, 0.69], 温带荒原: [0.29, 0.69], 温带沼泽: [0.29, 0.69],
+  针叶林: [0.67, 0.94], 寒带草原: [0.67, 0.94], 寒带苔原: [0.67, 0.95], 冻土层: [0.67, 0.96],
+  雪原: [0.88, 1.0], 冰封海洋: [0.88, 1.0],
+});
+const WATERFALL_LABELS = new Set(['山涧', '瀑布崖', '瀑布深潭']);
+
+const WATER_TINT_OCEAN = Object.freeze([0.25, 0.48, 0.88]);
+const WATER_TINT_FRIGID = Object.freeze([0.21, 0.40, 0.78]);
+const WATER_TINT_RIVER = Object.freeze([0.20, 0.76, 0.56]);
+const WATER_TINT_TEMP_SWAMP = Object.freeze([0.43, 0.51, 0.37]);
+const WATER_TINT_TROP_SWAMP = Object.freeze([0.28, 0.53, 0.41]);
+
+export function regionsForPlanetType(type) {
+  return PLANET_REGION_GROUPS[type] ?? PLANET_REGION_GROUPS.life;
+}
 
 const LAYER = CHUNK * CHUNK;
 const HOME_X = 8;
@@ -263,6 +378,21 @@ function scorchedVentAt(x, z, seed) {
 /** 生命星球极圈边界的低频蜿蜒扰动 */
 function polarEdgeNoiseAt(x, z, seed) {
   return fbm2D(x * 0.0085 + 31, z * 0.0085 - 57, seed ^ 0x4e91, 3) - 0.5;
+}
+
+/** 生命星球气候带（热带/温带/寒带）的蜿蜒等温线扰动 */
+function climateEdgeNoiseAt(x, z, seed) {
+  return fbm2D(x * 0.0045 - 37, z * 0.0045 + 71, seed ^ 0x5d1b, 3) - 0.5;
+}
+
+/** 生命星球湿度分区（决定沙漠/草原/森林/雨林/沼泽分布） */
+function lifeMoistureAt(x, z, seed) {
+  return fbm2D(x * 0.0062 + 113, z * 0.0062 - 145, seed ^ 0xbd27, 3);
+}
+
+/** 生命星球亚生物群系变化噪声（区分橡树/白桦/杨树/黑森林、红漠/沙漠等） */
+function lifeVariantAt(x, z, seed) {
+  return fbm2D(x * 0.0078 - 83, z * 0.0078 + 47, seed ^ 0x2e6f, 3);
 }
 
 /** 极地平缓雪原的柔和微起伏（零均值，避免沿纬线形成笔直阶梯堤坝） */
@@ -825,6 +955,233 @@ export class PlanetTerrain {
     return this.surfaceAt(x, z, this.heightAt(x, z)).label;
   }
 
+  /**
+   * 生物群系水体着色（0..1 RGB，乘在亮中性水贴图上）：
+   * - 海洋：深邃蓝 / 寒带冷蓝
+   * - 内陆河流与瀑布：现实清绿色
+   * - 温带沼泽 / 热带红树林沼泽：原版风格浑浊绿褐 / 浑浊青绿
+   */
+  waterColorAt(x, z, height = null) {
+    if (this.planet.type !== 'life') return WATER_TINT_OCEAN;
+    if (this.outsideChart(x, z)) ({ x, z } = surfaceBlock(x, z, this.surfaceSize));
+    if (this.waterfallColumnAt(x, z)) return WATER_TINT_RIVER;
+    const { seaLevel } = this.planet;
+    const h = height ?? this.heightAt(x, z);
+    const climate = this.climateZoneAt(x, z);
+    const continent = this.sampleAcrossLongitude(x, z, continentAt);
+    const base = climate === 'frigid' ? WATER_TINT_FRIGID : WATER_TINT_OCEAN;
+    const riverW = smooth01((continent - 0.36) / 0.06);
+    let r = mix(base[0], WATER_TINT_RIVER[0], riverW);
+    let g = mix(base[1], WATER_TINT_RIVER[1], riverW);
+    let b = mix(base[2], WATER_TINT_RIVER[2], riverW);
+    if (climate === 'tropical' || climate === 'temperate') {
+      const moisture = this.sampleAcrossLongitude(x, z, lifeMoistureAt);
+      const variant = this.sampleAcrossLongitude(x, z, lifeVariantAt);
+      const shallowW = smooth01((h - (seaLevel - 7)) / 4) * smooth01((seaLevel + 7 - h) / 4);
+      const swampW = climate === 'tropical'
+        ? smooth01((moisture - 0.47) / 0.06) * smooth01((0.59 - variant) / 0.06) * shallowW
+        : smooth01((moisture - 0.49) / 0.06) * smooth01((0.55 - variant) / 0.06) * shallowW;
+      if (swampW > 0.001) {
+        const swamp = climate === 'tropical' ? WATER_TINT_TROP_SWAMP : WATER_TINT_TEMP_SWAMP;
+        r = mix(r, swamp[0], swampW);
+        g = mix(g, swamp[1], swampW);
+        b = mix(b, swamp[2], swampW);
+      }
+    }
+    return [r, g, b];
+  }
+
+  /** 当前星球可传送的地貌分组列表 */
+  availableRegions() {
+    return regionsForPlanetType(this.planet.type);
+  }
+
+  /**
+   * 查找离 (originX, originZ) 最近的指定地貌。
+   * 若当前正处于该地貌中，则跳过当前连通地貌区域，返回下一个最近的不同区域。
+   */
+  findNearestRegion(originX, originZ, targetRegion) {
+    if (!targetRegion) return null;
+    const ox = Math.floor(originX);
+    const oz = Math.floor(originZ);
+    const inTarget = this.regionAt(ox, oz) === targetRegion;
+
+    // 瀑布地貌面积很小但坐标已知，直接精确查找。
+    if (this.waterfalls.length && WATERFALL_LABELS.has(targetRegion)) {
+      let bestSite = null;
+      for (const [key, column] of this.waterfallColumns) {
+        if (column.surface?.label !== targetRegion) continue;
+        const comma = key.indexOf(',');
+        const wx = Number(key.slice(0, comma));
+        const wz = Number(key.slice(comma + 1));
+        const mapped = this.surfaceSize !== null ? nearestSurfacePoint(wx, wz, ox, oz, this.surfaceSize) : { x: wx, z: wz };
+        const distSq = (mapped.x - ox) ** 2 + (mapped.z - oz) ** 2;
+        if (inTarget && distSq < 32 * 32) continue;
+        if (!bestSite || distSq < bestSite.distSq) {
+          bestSite = { x: Math.round(mapped.x), z: Math.round(mapped.z), distSq };
+        }
+      }
+      if (bestSite) {
+        return {
+          x: bestSite.x, z: bestSite.z, region: targetRegion,
+          distance: Math.round(Math.sqrt(bestSite.distSq)),
+        };
+      }
+      return null;
+    }
+
+    // 若当前已在目标地貌内，先用粗网格 BFS 标记当前连通区域，再结合直线间隔检查排除同一片区。
+    const CELL = 8;
+    const PATCH_CELL_RADIUS = 30; // 覆盖半径 240 格
+    const samePatch = inTarget ? new Set() : null;
+    if (inTarget) {
+      const queue = [[0, 0]];
+      samePatch.add('0,0');
+      for (let head = 0; head < queue.length && samePatch.size < 1600; head++) {
+        const [gx, gz] = queue[head];
+        for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const nx = gx + dx, nz = gz + dz;
+          if (Math.abs(nx) > PATCH_CELL_RADIUS || Math.abs(nz) > PATCH_CELL_RADIUS) continue;
+          const k = nx + ',' + nz;
+          if (samePatch.has(k)) continue;
+          if (this.regionAt(ox + nx * CELL, oz + nz * CELL) === targetRegion) {
+            samePatch.add(k);
+            queue.push([nx, nz]);
+          }
+        }
+      }
+    }
+
+    const isSamePatch = (tx, tz) => {
+      if (!inTarget) return false;
+      const dx = tx - ox, dz = tz - oz;
+      const dist = Math.hypot(dx, dz);
+      if (dist < CELL * 1.5) return true;
+      const gx = Math.round(dx / CELL), gz = Math.round(dz / CELL);
+      if (Math.abs(gx) <= PATCH_CELL_RADIUS && Math.abs(gz) <= PATCH_CELL_RADIUS) {
+        if (samePatch.has(gx + ',' + gz)
+          || samePatch.has((gx + 1) + ',' + gz) || samePatch.has((gx - 1) + ',' + gz)
+          || samePatch.has(gx + ',' + (gz + 1)) || samePatch.has(gx + ',' + (gz - 1))) {
+          return true;
+        }
+      }
+      // 沿直线采样检查中间是否存在非目标地貌的间隔，避免仍落在同一片连续大区域内。
+      const steps = Math.min(48, Math.max(8, Math.ceil(dist / 8)));
+      for (let i = 1; i < steps; i++) {
+        const t = i / steps;
+        if (this.regionAt(Math.round(ox + dx * t), Math.round(oz + dz * t)) !== targetRegion) {
+          return false;
+        }
+      }
+      return true;
+    };
+
+    let best = null;
+    const consider = (x, z) => {
+      const dx = x - ox, dz = z - oz;
+      const distSq = dx * dx + dz * dz;
+      if (distSq === 0 || (best && distSq >= best.distSq)) return false;
+      if (this.regionAt(x, z) !== targetRegion) return false;
+      if (inTarget && isSamePatch(x, z)) return false;
+      best = { x, z, distSq };
+      return true;
+    };
+
+    // 阶段 1：近中程同心方环搜索
+    const maxLocal = this.surfaceSize !== null ? Math.min(3072, this.halfSize) : 4096;
+    const rings = [
+      { maxR: Math.min(256, maxLocal), step: 8 },
+      { maxR: Math.min(1024, maxLocal), step: 24 },
+      { maxR: maxLocal, step: 64 },
+    ];
+    let prevR = 0;
+    for (const { maxR, step } of rings) {
+      for (let r = Math.max(step, prevR + step); r <= maxR; r += step) {
+        if (best && r * r >= best.distSq) break;
+        for (let d = -r; d <= r; d += step) {
+          consider(ox + d, oz - r);
+          consider(ox + d, oz + r);
+          if (d > -r && d < r) {
+            consider(ox - r, oz + d);
+            consider(ox + r, oz + d);
+          }
+        }
+      }
+      prevR = maxR;
+      if (best && prevR * prevR >= best.distSq) break;
+    }
+
+    // 阶段 2：大星球跨气候带/全球纬度定向搜索
+    if (this.surfaceSize !== null) {
+      const half = this.halfSize;
+      const band = this.planet.type === 'life' ? LIFE_REGION_BANDS[targetRegion] : null;
+      if (band) {
+        const [latMin, latMax] = band;
+        const zLo = Math.floor(latMin * half);
+        const zHi = Math.min(half - 1, Math.ceil(latMax * half));
+        const isPolarTarget = targetRegion === '雪原' || targetRegion === '冰封海洋';
+        const bandMinZ = isPolarTarget ? Math.max(0, half - this.polarClimateWidth) : zLo;
+        const bandSpan = Math.max(1, zHi - bandMinZ);
+        const zStep = Math.max(16, Math.min(256, Math.floor(bandSpan / 18)));
+        const xSpan = Math.min(half, 4096);
+        const xStep = Math.max(24, Math.floor(xSpan / 18));
+        // 先搜索距离当前位置最近的那个半球，再搜索另一半球
+        const signs = oz >= 0 ? [1, -1] : [-1, 1];
+        for (const sign of signs) {
+          const nearEdge = sign > 0 ? bandMinZ : -bandMinZ;
+          const farEdge = sign > 0 ? zHi : -zHi;
+          const dir = farEdge >= nearEdge ? 1 : -1;
+          for (let stepIdx = 0; ; stepIdx++) {
+            const z = nearEdge + dir * stepIdx * zStep;
+            if ((dir > 0 && z > farEdge) || (dir < 0 && z < farEdge)) break;
+            if (best && (z - oz) * (z - oz) >= best.distSq) break;
+            for (let dx = 0; dx <= xSpan; dx += xStep) {
+              consider(ox + dx, z);
+              if (dx > 0) consider(ox - dx, z);
+            }
+          }
+          // 若仍未命中，扩大经度扫描整圈
+          if (!best) {
+            const fullXStep = Math.max(64, Math.floor(this.surfaceSize / 64));
+            for (let z = nearEdge; dir > 0 ? z <= farEdge : z >= farEdge; z += dir * Math.max(zStep, 64)) {
+              for (let x = -half; x < half; x += fullXStep) {
+                const mapped = nearestSurfacePoint(x, z, ox, oz, this.surfaceSize);
+                consider(Math.round(mapped.x), Math.round(mapped.z));
+              }
+            }
+          }
+        }
+      } else if (!best) {
+        const step = Math.max(64, Math.floor(this.surfaceSize / 48));
+        for (let z = -half; z < half; z += step) {
+          for (let x = -half; x < half; x += step) {
+            const mapped = nearestSurfacePoint(x, z, ox, oz, this.surfaceSize);
+            consider(Math.round(mapped.x), Math.round(mapped.z));
+          }
+        }
+      }
+    }
+
+    if (!best) return null;
+
+    // 阶段 3：在最佳命中点附近逐级细化，贴近真实最近边界并保持落在目标地貌内
+    for (const [rad, step] of [[48, 8], [12, 2]]) {
+      const bx = best.x, bz = best.z;
+      for (let dz = -rad; dz <= rad; dz += step) {
+        for (let dx = -rad; dx <= rad; dx += step) {
+          consider(bx + dx, bz + dz);
+        }
+      }
+    }
+
+    return {
+      x: best.x,
+      z: best.z,
+      region: targetRegion,
+      distance: Math.round(Math.sqrt(best.distSq)),
+    };
+  }
+
   /** 环绕南北极圈采样真实地形海拔，动态匹配各极点的自然基准收拢高度 */
   computePolarHeights() {
     const { type, seaLevel } = this.planet;
@@ -987,10 +1344,28 @@ export class PlanetTerrain {
     return Math.max(2, Math.floor(this.shapePolarHeight(x, z, raw)));
   }
 
-  /** 局部雪线高度：随噪声在 ±4 格内参差起伏，向两极随纬度收拢压低 */
+  /** 生命星球气候带：按纬度自赤道向两极依次为热带、温带、寒带，带自然蜿蜒等温线 */
+  climateZoneAt(x, z) {
+    if (this.planet.type !== 'life') return null;
+    if (this.surfaceSize === null) return 'tropical';
+    if (this.outsideChart(x, z)) ({ x, z } = surfaceBlock(x, z, this.surfaceSize));
+    const rawLat = Math.abs(z + 0.5) / this.halfSize;
+    const edgeFade = rawLat <= 0.22 ? 0 : smooth01((rawLat - 0.22) / 0.08) * this.polarMaterialWeightAt(x, z);
+    const effLat = rawLat + this.sampleAcrossLongitude(x, z, climateEdgeNoiseAt) * 0.045 * edgeFade;
+    if (effLat < 0.30) return 'tropical';
+    if (effLat < 0.68) return 'temperate';
+    return 'frigid';
+  }
+
+  /** 局部雪线高度：随气候带与噪声参差起伏，向两极随纬度收拢压低 */
   snowLineAt(x, z) {
     if (this.outsideChart(x, z)) ({ x, z } = surfaceBlock(x, z, this.surfaceSize));
-    const base = this.planet.type === 'ice' ? 76 : 86;
+    let base = this.planet.type === 'ice' ? 76 : 86;
+    if (this.planet.type === 'life' && this.surfaceSize !== null) {
+      const climate = this.climateZoneAt(x, z);
+      if (climate === 'temperate') base = 84;
+      else if (climate === 'frigid') base = 72;
+    }
     const pw = this.polarMaterialWeightAt(x, z);
     const line = pw === 0 ? base : base + this.sampleAcrossLongitude(x, z, snowLineOffsetAt) * pw;
     if (!this.polarClimateWidth || this.planet.type !== 'life') return line;
@@ -1042,7 +1417,7 @@ export class PlanetTerrain {
       return { snowBlocks, snowCap: slope <= 1 && drift > 0.48, bareRock: false };
     }
 
-    if (this.planet.type === 'life' && (surface === RIDGE || surface === GRAVEL_PEAK || surface === GRASSLAND || surface === WOODLAND)) {
+    if (this.planet.type === 'life' && (surface === RIDGE || surface === GRAVEL_PEAK || surface.snowable)) {
       const snowLine = this.snowLineAt(wx, wz);
       if (height >= snowLine - 6 && height < snowLine) {
         const slope = this.slopeAt(wx, wz, height);
@@ -1061,6 +1436,14 @@ export class PlanetTerrain {
             const drift = this.sampleAcrossLongitude(wx, wz, snowDriftAt);
             if (drift < polarT * 0.82) return { snowBlocks: 0, snowCap: true, bareRock: false };
           }
+        }
+      }
+      if (surface.climate === 'frigid' && height > this.planet.seaLevel + 1) {
+        const slope = this.slopeAt(wx, wz, height);
+        if (slope <= 1) {
+          const drift = this.sampleAcrossLongitude(wx, wz, snowDriftAt);
+          const threshold = surface === PERMAFROST_PLAIN ? 0.56 : surface === TUNDRA ? 0.44 : 0.26;
+          if (drift < threshold) return { snowBlocks: 0, snowCap: true, bareRock: false };
         }
       }
     }
@@ -1149,11 +1532,43 @@ export class PlanetTerrain {
         if (height <= seaLevel + 1 && patch >= 0.39 && patch < 0.57) return COAST;
       }
     }
-    const moisture = fbm2D(x * 0.013 + 113, z * 0.013 - 145, this.seed ^ 0xbd27, 3);
-    const seam = this.longitudeBlend(x);
-    const joined = seam ? mix(moisture, fbm2D((x - this.surfaceSize) * 0.013 + 113,
-      z * 0.013 - 145, this.seed ^ 0xbd27, 3), seam) : moisture;
-    return joined >= 0.51 ? WOODLAND : GRASSLAND;
+    const climate = this.climateZoneAt(x, z);
+    let moisture = this.sampleAcrossLongitude(x, z, lifeMoistureAt);
+    const variant = this.sampleAcrossLongitude(x, z, lifeVariantAt);
+    const spawnDist = Math.hypot(x - HOME_X, z - HOME_Z);
+    if (spawnDist < 64) {
+      const safe = smooth01(1 - spawnDist / 64);
+      moisture = mix(moisture, Math.max(0.50, Math.min(0.68, moisture)), safe);
+    }
+    const lowWet = height <= seaLevel + 5;
+
+    if (climate === 'tropical') {
+      if (lowWet && spawnDist >= 56 && moisture >= 0.50 && variant < 0.56) return TROPICAL_SWAMP;
+      if (moisture < 0.34) {
+        return moisture < 0.25 && variant >= 0.52 ? TROPICAL_RED_DESERT : TROPICAL_DESERT;
+      }
+      if (moisture < 0.50) return TROPICAL_SAVANNA;
+      if (moisture < 0.57) return TROPICAL_SEASONAL;
+      return TROPICAL_RAINFOREST;
+    }
+
+    if (climate === 'temperate') {
+      if (lowWet && moisture >= 0.52 && variant < 0.52) return TEMPERATE_SWAMP;
+      if (moisture < 0.30) return TEMPERATE_STEPPE;
+      if (moisture < 0.45) return TEMPERATE_PLAINS;
+      if (variant >= 0.72) return DARK_FOREST;
+      if (variant >= 0.54) return POPLAR_GROVE;
+      if (variant >= 0.36) return BIRCH_FOREST;
+      return TEMPERATE_FOREST;
+    }
+
+    // 寒带（frigid）：针叶林、寒带草原、寒带苔原、冻土层
+    const polarLat = this.surfaceSize === null ? 0.75 : Math.abs(z + 0.5) / this.halfSize;
+    if (polarLat >= 0.85 && moisture < 0.32) return PERMAFROST_PLAIN;
+    if (moisture < 0.27) return variant < 0.58 ? PERMAFROST_PLAIN : TUNDRA;
+    if (moisture < 0.44) return variant < 0.45 ? TUNDRA : COLD_STEPPE;
+    if (moisture < 0.58 && variant >= 0.46) return COLD_STEPPE;
+    return TAIGA;
   }
 
   frozenWaterDepth(x, z, surface) {
@@ -1166,7 +1581,8 @@ export class PlanetTerrain {
 
   treeChanceForSurface(surface, x = null, z = null) {
     let chance = 0;
-    if (surface === WOODLAND) chance = this.treeChance;
+    if (surface.treeDensity !== undefined) chance = this.treeChance * surface.treeDensity;
+    else if (surface === WOODLAND) chance = this.treeChance;
     else if (surface === GRASSLAND) chance = this.treeChance * 0.27;
     if (chance > 0 && this.polarClimateWidth && x !== null && z !== null) {
       const polar = this.polarClimateAt(x, z);
@@ -1175,17 +1591,55 @@ export class PlanetTerrain {
     return chance;
   }
 
-  // 区块中的树与高空预览使用同一树根和树高。
+  treeSpeciesForSurface(surface, x, z) {
+    const list = surface.trees;
+    if (!list || !list.length) return 'oak';
+    if (list.length === 1) return list[0];
+    const pick = hash2(x, z, this.seed ^ 0x39e5);
+    return pick < 0.68 ? list[0] : list[1];
+  }
+
+  giantTreeChanceFor(species, surface) {
+    if (!canSpeciesGrowGiant(species)) return 0;
+    if (surface === TROPICAL_RAINFOREST || surface === TAIGA || surface === DARK_FOREST) return 0.11;
+    return 0.07;
+  }
+
+  // 区块中的树与高空预览使用同一树根、树种和树高。
   treeAt(x, z, result = {}) {
     if (!this.treeChance) return null;
     let flipZ = false;
     if (this.outsideChart(x, z)) ({ x, z, flipZ } = surfaceBlock(x, z, this.surfaceSize));
     const roll = hash2(x, z, this.seed ^ 0xf4ad);
-    if (roll >= this.treeChance) return null;
+    if (roll >= this.treeChance * 1.4) return null;
     const height = this.heightAt(x, z);
-    if (roll >= this.treeChanceForSurface(this.surfaceAt(x, z, height), x, z)) return null;
+    const surface = this.surfaceAt(x, z, height);
+    if (roll >= this.treeChanceForSurface(surface, x, z)) return null;
+    const species = this.treeSpeciesForSurface(surface, x, z);
+    const def = TREE_SPECIES[species] ?? TREE_SPECIES.oak;
+    const leaves = species === 'poplar'
+      ? pickPoplarLeaves(hash2(x, z, this.seed ^ 0x4b93))
+      : def.leaves;
+    let giant = false;
+    const giantChance = this.giantTreeChanceFor(species, surface);
+    if (giantChance > 0 && hash2(x, z, this.seed ^ 0x8e3d) < giantChance) {
+      // 确认 2×2 树基落在平缓陆地上，避免巨树悬空或探入水面
+      const h10 = this.heightAt(x + 1, z);
+      const h01 = this.heightAt(x, z + 1);
+      const h11 = this.heightAt(x + 1, z + 1);
+      const minH = Math.min(height, h10, h01, h11);
+      const maxH = Math.max(height, h10, h01, h11);
+      if (minH >= this.planet.seaLevel && maxH - minH <= 2 && height + def.giantMaxTrunk + 8 < HEIGHT) {
+        giant = true;
+      }
+    }
+    const minTrunk = giant ? def.giantMinTrunk : def.minTrunk;
+    const maxTrunk = giant ? def.giantMaxTrunk : def.maxTrunk;
     result.height = height;
-    result.trunk = 4 + Math.floor(hash2(x, z, this.seed ^ 0x6529) * 3);
+    result.species = species;
+    result.leaves = leaves;
+    result.giant = giant;
+    result.trunk = minTrunk + Math.floor(hash2(x, z, this.seed ^ 0x6529) * (maxTrunk - minTrunk + 1));
     result.x = x;
     result.z = z;
     result.flipZ = flipZ;
@@ -1351,7 +1805,7 @@ export class PlanetTerrain {
         const surface = this.surfaceAt(wx, wz, height);
         const checkSnow = frozen
           ? height >= FROZEN_SEA_HEIGHT + 1
-          : life && (surface === SNOW_RIDGE || surface === SNOW_FIELD || height >= 74
+          : life && (surface === SNOW_RIDGE || surface === SNOW_FIELD || surface.climate === 'frigid' || height >= 74
             || (this.polarClimateWidth > 0 && height > seaLevel + 1
               && Math.min(wz + this.halfSize, this.halfSize - 1 - wz) < this.polarClimateWidth));
         const snow = checkSnow
@@ -1436,19 +1890,75 @@ export class PlanetTerrain {
         } else if (snow?.bareRock) {
           if (height > 0) data[column + height * LAYER] = BLOCK.STONE;
         } else {
-          for (let y = coverBase + 1; y < height; y++) data[column + y * LAYER] = surface.soil;
+          for (let y = coverBase + 1; y < height; y++) {
+            const iceLens = (surface === PERMAFROST_PLAIN || surface === TUNDRA)
+              && y === coverBase + 1
+              && hash2(wx, wz, this.seed ^ 0x71e3) < 0.42;
+            data[column + y * LAYER] = iceLens ? BLOCK.ICE : surface.soil;
+          }
           if (coverBase < height) data[column + height * LAYER] = surface.top;
         }
         for (let y = height + 1; y <= seaLevel; y++) data[column + y * LAYER] = scorched ? BLOCK.LAVA : BLOCK.WATER;
 
         if (snow?.snowCap && height + 1 < HEIGHT && data[column + (height + 1) * LAYER] === BLOCK.AIR) {
           data[column + (height + 1) * LAYER] = BLOCK.SNOW_LAYER;
-        } else if (surface.top === BLOCK.GRASS && hash2(wx, wz, this.seed ^ 0xc057) < plantChance) {
+        } else if (life && height > seaLevel && height + 1 < HEIGHT && data[column + (height + 1) * LAYER] === BLOCK.AIR) {
+          const mode = surface.plantMode;
+          const plantRoll = hash2(wx, wz, this.seed ^ 0xc057);
           const species = hash2(wx, wz, this.seed ^ 0x895b);
-          let plant = BLOCK.TALL_GRASS;
-          if (species >= 0.97) plant = BLOCK.FLOWER_RED;
-          else if (species >= 0.9) plant = BLOCK.FLOWER_YELLOW;
-          data[column + (height + 1) * LAYER] = plant;
+          if (mode === 'desert') {
+            if (plantRoll < plantChance * 0.08 && height + 3 < HEIGHT) {
+              const cactus = 2 + Math.floor(species * 2);
+              for (let y = 1; y <= cactus; y++) data[column + (height + y) * LAYER] = BLOCK.CACTUS;
+            } else if (plantRoll < plantChance * 0.22) {
+              data[column + (height + 1) * LAYER] = BLOCK.DEAD_BUSH;
+            }
+          } else if (mode === 'swamp') {
+            if (plantRoll < plantChance * 1.15) {
+              let plant = BLOCK.REED;
+              if (species >= 0.72) plant = BLOCK.FERN;
+              else if (species >= 0.50) plant = BLOCK.TALL_GRASS;
+              data[column + (height + 1) * LAYER] = plant;
+            }
+          } else if (mode === 'rainforest') {
+            if (plantRoll < plantChance * 1.45) {
+              let plant = BLOCK.FERN;
+              if (species >= 0.94) plant = BLOCK.FLOWER_RED;
+              else if (species >= 0.86) plant = BLOCK.FLOWER_YELLOW;
+              else if (species >= 0.46) plant = BLOCK.TALL_GRASS;
+              data[column + (height + 1) * LAYER] = plant;
+            }
+          } else if (mode === 'savanna') {
+            if (plantRoll < plantChance * 0.95) {
+              data[column + (height + 1) * LAYER] = species >= 0.90 ? BLOCK.DEAD_BUSH : BLOCK.TALL_GRASS;
+            }
+          } else if (mode === 'taiga') {
+            if (plantRoll < plantChance * 0.75) {
+              data[column + (height + 1) * LAYER] = species < 0.65 ? BLOCK.FERN : BLOCK.TALL_GRASS;
+            }
+          } else if (mode === 'cold_steppe') {
+            if (plantRoll < plantChance * 0.55) {
+              data[column + (height + 1) * LAYER] = species >= 0.85 ? BLOCK.DEAD_BUSH : BLOCK.TALL_GRASS;
+            }
+          } else if (mode === 'tundra') {
+            if (plantRoll < plantChance * 0.30) {
+              data[column + (height + 1) * LAYER] = species < 0.55 ? BLOCK.FERN : BLOCK.DEAD_BUSH;
+            }
+          } else if (mode === 'permafrost') {
+            if (plantRoll < plantChance * 0.08) {
+              data[column + (height + 1) * LAYER] = BLOCK.DEAD_BUSH;
+            }
+          } else if (mode === 'steppe') {
+            if (plantRoll < plantChance * 0.65) {
+              data[column + (height + 1) * LAYER] = species >= 0.75 ? BLOCK.DEAD_BUSH : BLOCK.TALL_GRASS;
+            }
+          } else if (surface.top === BLOCK.GRASS && plantRoll < plantChance) {
+            let plant = BLOCK.TALL_GRASS;
+            if (species >= 0.96) plant = BLOCK.FLOWER_RED;
+            else if (species >= 0.88) plant = BLOCK.FLOWER_YELLOW;
+            else if (mode === 'forest' && species < 0.35) plant = BLOCK.FERN;
+            data[column + (height + 1) * LAYER] = plant;
+          }
         }
         if (this.desertHasLife && surface === DUNE_VALLEY && hash2(wx, wz, this.seed ^ 0xd569) < 0.008) {
           const cactus = 2 + Math.floor(hash2(wx, wz, this.seed ^ 0x4ec1) * 2);
@@ -1464,9 +1974,10 @@ export class PlanetTerrain {
 
   generateTrees(data, bx, bz) {
     // 仍在当地展开图写树冠，但树根身份及树冠角落由实际地表坐标决定。
+    // 扫描外扩 6 格以完整覆盖 2×2 巨树的跨区块冠层。
     const tree = {};
-    for (let z = bz - 2; z < bz + CHUNK + 2; z++) {
-      for (let x = bx - 2; x < bx + CHUNK + 2; x++) {
+    for (let z = bz - 6; z < bz + CHUNK + 6; z++) {
+      for (let x = bx - 6; x < bx + CHUNK + 6; x++) {
         if (this.treeAt(x, z, tree)) writeTree(data, bx, bz, x, tree.height, z, tree.trunk, this.seed, tree);
       }
     }

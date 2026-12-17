@@ -18,6 +18,12 @@ const BLACKSTONE = [[32, 27, 38], [70, 58, 74]];
 const BASALT = [[48, 52, 62], [100, 104, 116]];
 const GRANITE = [[112, 76, 68], [190, 158, 148]];
 const MAGMA = [[54, 15, 10], [240, 92, 22]];
+const MUD = [[62, 56, 54], [94, 84, 78]];
+const RED_SAND = [[170, 92, 46], [218, 132, 72]];
+const SAVANNA = [[124, 130, 54], [174, 168, 76]];
+const PODZOL = [[82, 68, 42], [126, 94, 56]];
+const PERMAFROST = [[86, 90, 98], [134, 146, 162]];
+const TUNDRA = [[88, 110, 82], [136, 152, 122]];
 
 // 轨道贴图和地形代理都使用同一地表颜色与高度。颜色值采用 sRGB。
 export function sampleVisibleTerrain(terrain, x, z, sample = {}) {
@@ -29,11 +35,13 @@ export function sampleVisibleTerrain(terrain, x, z, sample = {}) {
   sample.top = BLOCK.STONE;
   sample.treeChance = 0;
   const waterfallTop = terrain.waterSurfaceAt?.(x, z) ?? null;
+  let waterTint = null;
   if (waterfallTop !== null) {
     palette = WATER;
     blend = 0.9;
     sample.y = waterfallTop + 0.88;
     sample.top = BLOCK.WATER;
+    waterTint = terrain.waterColorAt?.(x, z, elevation) ?? null;
   } else if (elevation < seaLevel) {
     if (type === 'scorched') {
       palette = LAVA;
@@ -43,6 +51,7 @@ export function sampleVisibleTerrain(terrain, x, z, sample = {}) {
       palette = WATER;
       blend = 1 - (seaLevel - elevation) / 12;
       sample.top = BLOCK.WATER;
+      waterTint = terrain.waterColorAt?.(x, z, elevation) ?? null;
     }
     sample.y = seaLevel + 0.88;
   } else {
@@ -53,8 +62,26 @@ export function sampleVisibleTerrain(terrain, x, z, sample = {}) {
       palette = PLANTS;
       blend = (elevation - seaLevel) / 23;
     } else if (surface.top === BLOCK.SAND) {
-      palette = type === 'desert' ? DUNES : BEACH;
-      blend = type === 'desert' ? (elevation - 11) / 23 : (elevation - seaLevel) / 5;
+      palette = type === 'desert' || surface.label === '热带沙漠' ? DUNES : BEACH;
+      blend = type === 'desert' ? (elevation - 11) / 23 : (elevation - seaLevel) / 14;
+    } else if (surface.top === BLOCK.RED_SAND) {
+      palette = RED_SAND;
+      blend = (elevation - seaLevel) / 18;
+    } else if (surface.top === BLOCK.SAVANNA_GRASS) {
+      palette = SAVANNA;
+      blend = (elevation - seaLevel) / 22;
+    } else if (surface.top === BLOCK.MUD) {
+      palette = MUD;
+      blend = (elevation - seaLevel) / 8;
+    } else if (surface.top === BLOCK.PODZOL) {
+      palette = PODZOL;
+      blend = (elevation - seaLevel) / 20;
+    } else if (surface.top === BLOCK.PERMAFROST) {
+      palette = PERMAFROST;
+      blend = (elevation - seaLevel) / 22;
+    } else if (surface.top === BLOCK.TUNDRA_MOSS) {
+      palette = TUNDRA;
+      blend = (elevation - seaLevel) / 22;
     } else if (surface.top === BLOCK.DIRT) {
       palette = SOIL;
       blend = (elevation - seaLevel) / 10;
@@ -80,6 +107,13 @@ export function sampleVisibleTerrain(terrain, x, z, sample = {}) {
     }
   }
   const shade = Math.max(0, Math.min(blend, 1));
+  if (waterTint) {
+    const depth = 0.58 + 0.42 * shade;
+    sample.r = Math.round(Math.min(255, waterTint[0] * 196 * depth));
+    sample.g = Math.round(Math.min(255, waterTint[1] * 228 * depth));
+    sample.b = Math.round(Math.min(255, waterTint[2] * 242 * depth));
+    return sample;
+  }
   sample.r = Math.round(palette[0][0] * (1 - shade) + palette[1][0] * shade);
   sample.g = Math.round(palette[0][1] * (1 - shade) + palette[1][1] * shade);
   sample.b = Math.round(palette[0][2] * (1 - shade) + palette[1][2] * shade);

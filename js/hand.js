@@ -5,6 +5,7 @@
 import * as THREE from 'three';
 import {
   BLOCKS, ITEMS, TILE, COLS, atlasCanvas, getItemIcon,
+  LEAF_CELL, LEAF_COLS, LEAF_INNER, LEAF_PAD, LEAF_TILE_INDEX, leafAtlasCanvas,
 } from './blocks.js';
 import { getToolGeometry } from './tool-model.js';
 
@@ -64,6 +65,30 @@ function tileTexture(ti) {
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.userData.shared = true;
   _tileTex.set(ti, tex);
+  return tex;
+}
+
+const _leafTileTex = new Map();
+function leafTileTexture(id) {
+  if (_leafTileTex.has(id)) return _leafTileTex.get(id);
+  const slot = LEAF_TILE_INDEX[id] ?? 0;
+  const col = slot % LEAF_COLS, row = (slot / LEAF_COLS) | 0;
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = LEAF_INNER;
+  const c = cv.getContext('2d');
+  c.imageSmoothingEnabled = true;
+  c.drawImage(
+    leafAtlasCanvas,
+    col * LEAF_CELL + LEAF_PAD, row * LEAF_CELL + LEAF_PAD, LEAF_INNER, LEAF_INNER,
+    0, 0, LEAF_INNER, LEAF_INNER,
+  );
+  const tex = new THREE.CanvasTexture(cv);
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.userData.shared = true;
+  _leafTileTex.set(id, tex);
   return tex;
 }
 
@@ -202,16 +227,23 @@ export class Hand {
   _makeBlock(id) {
     const def = BLOCKS[id];
     if (!def || !def.tiles) return null;
-    const sideTi = def.tiles.side ?? def.tiles.top;
-    const topTi = def.tiles.top ?? sideTi;
-    const botTi = def.tiles.bottom ?? topTi;
-    const side = new THREE.MeshLambertMaterial({ map: tileTexture(sideTi) });
-    const top = new THREE.MeshLambertMaterial({ map: tileTexture(topTi) });
-    const bottom = new THREE.MeshLambertMaterial({ map: tileTexture(botTi) });
+    let mats;
+    if (def.foliage) {
+      const m = new THREE.MeshLambertMaterial({ map: leafTileTexture(id) });
+      mats = [m, m, m, m, m, m];
+    } else {
+      const sideTi = def.tiles.side ?? def.tiles.top;
+      const topTi = def.tiles.top ?? sideTi;
+      const botTi = def.tiles.bottom ?? topTi;
+      const side = new THREE.MeshLambertMaterial({ map: tileTexture(sideTi) });
+      const top = new THREE.MeshLambertMaterial({ map: tileTexture(topTi) });
+      const bottom = new THREE.MeshLambertMaterial({ map: tileTexture(botTi) });
+      mats = [side, side, top, bottom, side, side];
+    }
     // BoxGeometry 材质顺序：+X, -X, +Y, -Y, +Z, -Z
     const mesh = new THREE.Mesh(
       new THREE.BoxGeometry(0.24 * ITEM_SCALE, 0.24 * ITEM_SCALE, 0.24 * ITEM_SCALE),
-      [side, side, top, bottom, side, side],
+      mats,
     );
     mesh.position.set(0, 0.06, -0.04);
     mesh.rotation.set(0.08, 0.35, 0.08);

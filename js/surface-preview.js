@@ -5,7 +5,7 @@ import { PlanetTerrain } from './planets.js';
 import { SURFACE_DATUM, surfaceFrame, surfaceScale } from './planet-frame.js';
 import { sampleVisibleTerrain } from './space-terrain.js';
 import { nearestSurfacePoint } from './surface-topology.js';
-import { CHUNK } from './terrain-common.js';
+import { CHUNK, TREE_SPECIES } from './terrain-common.js';
 
 const PROJECT_DECLARATIONS = /* glsl */ `
 uniform vec2 uPlanetAnchor;
@@ -184,7 +184,11 @@ function readTerrainAtlasColors() {
   const pixels = atlasCanvas.getContext('2d').getImageData(0, 0, width, height).data;
   const colors = [];
   for (const id of [BLOCK.GRASS, BLOCK.DIRT, BLOCK.SAND, BLOCK.STONE, BLOCK.GRAVEL, BLOCK.WATER, BLOCK.LEAVES, BLOCK.SNOW, BLOCK.ICE,
-    BLOCK.LAVA, BLOCK.MAGMA_BLOCK, BLOCK.BLACKSTONE, BLOCK.BASALT, BLOCK.GRANITE]) {
+    BLOCK.LAVA, BLOCK.MAGMA_BLOCK, BLOCK.BLACKSTONE, BLOCK.BASALT, BLOCK.GRANITE,
+    BLOCK.MUD, BLOCK.RED_SAND, BLOCK.SAVANNA_GRASS, BLOCK.PODZOL, BLOCK.PERMAFROST, BLOCK.TUNDRA_MOSS,
+    BLOCK.JUNGLE_LEAVES, BLOCK.ACACIA_LEAVES, BLOCK.MANGROVE_LEAVES, BLOCK.DARK_OAK_LEAVES,
+    BLOCK.POPLAR_LEAVES, BLOCK.POPLAR_LEAVES_GOLD, BLOCK.POPLAR_LEAVES_AMBER,
+    BLOCK.BIRCH_LEAVES, BLOCK.SPRUCE_LEAVES, BLOCK.PINE_LEAVES]) {
     const tile = BLOCKS[id].tiles.top;
     const ox = tile % COLS * TILE, oy = Math.floor(tile / COLS) * TILE;
     let r = 0, g = 0, b = 0, weight = 0;
@@ -205,12 +209,17 @@ function readTerrainAtlasColors() {
 const TERRAIN_COLORS = readTerrainAtlasColors();
 
 // 两层冠幅采用体素树的真实边界。高处俯视时，冠顶和侧面的色差仍能辨认树形。
-function appendCrown(positions, colors, indices, x, z, { height, trunk }, leaf) {
+function appendCrown(positions, colors, indices, x, z, { height, trunk, species, giant, flipZ }, leaf) {
   const first = positions.length / 3;
-  const base = height + trunk - 0.4;
-  const top = height + trunk + 2.7;
-  positions.push(x - 2.4, base, z - 2.4, x + 2.4, base, z - 2.4, x + 2.4, base, z + 2.4, x - 2.4, base, z + 2.4);
-  positions.push(x - 1.35, top, z - 1.35, x + 1.35, top, z - 1.35, x + 1.35, top, z + 1.35, x - 1.35, top, z + 1.35);
+  const def = TREE_SPECIES[species];
+  const radius = (giant ? def?.giantCrownRadius : def?.crownRadius) ?? 2.4;
+  const topRadius = radius * 0.56;
+  const cx = giant ? x + 0.5 : x;
+  const cz = giant ? z + (flipZ ? -0.5 : 0.5) : z;
+  const base = height + trunk - (giant ? 2.2 : 0.4);
+  const top = height + trunk + (giant ? 4.2 : 2.7);
+  positions.push(cx - radius, base, cz - radius, cx + radius, base, cz - radius, cx + radius, base, cz + radius, cx - radius, base, cz + radius);
+  positions.push(cx - topRadius, top, cz - topRadius, cx + topRadius, top, cz - topRadius, cx + topRadius, top, cz + topRadius, cx - topRadius, top, cz + topRadius);
   for (let i = 0; i < 8; i++) {
     const shade = i < 4 ? 0.64 : 0.97;
     colors.push(leaf[0] * shade, leaf[1] * shade, leaf[2] * shade);
@@ -420,7 +429,10 @@ export class SurfacePreview {
       for (let x = xMin; x < xMax; x++) {
         const distance = (x - anchorX) ** 2 + (z - anchorZ) ** 2;
         if (distance > edge ** 2 || (distance > 176 ** 2 && ((x ^ z) & 1))) continue;
-        if (this.terrain.treeAt(x, z, tree)) appendCrown(positions, colors, indices, x + 0.5, z + 0.5, tree, leaf);
+        if (this.terrain.treeAt(x, z, tree)) {
+          const treeLeaf = TERRAIN_COLORS[tree.leaves] ?? leaf;
+          appendCrown(positions, colors, indices, x + 0.5, z + 0.5, tree, treeLeaf);
+        }
       }
       yield;
     }

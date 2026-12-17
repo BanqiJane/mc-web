@@ -14,6 +14,53 @@ export class LegacyTerrain {
 
   regionAt(x, z) { return BIOME_NAMES[this.biomeAt(x, z)]; }
 
+  availableRegions() {
+    return Object.freeze([Object.freeze({ group: '经典世界', labels: Object.freeze([...BIOME_NAMES]) })]);
+  }
+
+  findNearestRegion(originX, originZ, targetRegion) {
+    if (!BIOME_NAMES.includes(targetRegion)) return null;
+    const ox = Math.floor(originX);
+    const oz = Math.floor(originZ);
+    const inTarget = this.regionAt(ox, oz) === targetRegion;
+    const isSamePatch = (tx, tz) => {
+      if (!inTarget) return false;
+      const dx = tx - ox, dz = tz - oz;
+      const dist = Math.hypot(dx, dz);
+      if (dist < 12) return true;
+      const steps = Math.min(48, Math.max(8, Math.ceil(dist / 8)));
+      for (let i = 1; i < steps; i++) {
+        const t = i / steps;
+        if (this.regionAt(Math.round(ox + dx * t), Math.round(oz + dz * t)) !== targetRegion) return false;
+      }
+      return true;
+    };
+    let best = null;
+    const consider = (x, z) => {
+      const distSq = (x - ox) ** 2 + (z - oz) ** 2;
+      if (distSq === 0 || (best && distSq >= best.distSq)) return;
+      if (this.regionAt(x, z) !== targetRegion) return;
+      if (inTarget && isSamePatch(x, z)) return;
+      best = { x, z, distSq };
+    };
+    for (const [maxR, step] of [[256, 8], [1024, 24], [4096, 64]]) {
+      for (let r = step; r <= maxR; r += step) {
+        if (best && r * r >= best.distSq) break;
+        for (let d = -r; d <= r; d += step) {
+          consider(ox + d, oz - r);
+          consider(ox + d, oz + r);
+          if (d > -r && d < r) {
+            consider(ox - r, oz + d);
+            consider(ox + r, oz + d);
+          }
+        }
+      }
+      if (best && maxR * maxR >= best.distSq) break;
+    }
+    if (!best) return null;
+    return { x: best.x, z: best.z, region: targetRegion, distance: Math.round(Math.sqrt(best.distSq)) };
+  }
+
   spawnColumn() {
     let x = 8, z = 8;
     for (let i = 0; i < 80; i++, x += 11, z += 7) {

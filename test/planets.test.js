@@ -1,20 +1,24 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
-import { BLOCK } from '../js/block-ids.js';
+import {
+  BLOCK, LEAVES_BLOCKS, LEAVES_TO_SAPLING, LOG_BLOCKS, PLANT_BLOCKS,
+  SAPLING_BLOCKS, SAPLING_TO_SPECIES, isGrassLikeBlock, isLeavesBlock,
+} from '../js/block-ids.js';
 import { createGalaxy } from '../js/galaxy.js';
 import { LegacyTerrain } from '../js/legacy-terrain.js';
 import { atmosphereStrength, createPlanet, PlanetTerrain } from '../js/planets.js';
 import { surfaceBlock } from '../js/surface-topology.js';
 import { buildOrbitalSurfaceMap, sampleVisibleTerrain } from '../js/space-terrain.js';
-import { CHUNK, HEIGHT } from '../js/terrain-common.js';
+import { CHUNK, HEIGHT, TREE_SPECIES, findGiantSaplingOrigin, growSaplingAt } from '../js/terrain-common.js';
+import { LEAF_TILE_INDEX, LEAF_TILE_UV } from '../js/leaf-textures.js';
 
 const seed = 12345;
 const planetTypes = ['life', 'mineral', 'ocean', 'desert', 'ice', 'scorched'];
 const columnsPerChunk = CHUNK * CHUNK;
 const ores = [BLOCK.COAL_ORE, BLOCK.IRON_ORE, BLOCK.GOLD_ORE, BLOCK.DIAMOND_ORE];
-const groundPlants = [BLOCK.TALL_GRASS, BLOCK.FLOWER_YELLOW, BLOCK.FLOWER_RED];
-const plants = [BLOCK.LOG, BLOCK.LEAVES, BLOCK.CACTUS, ...groundPlants];
+const groundPlants = [...PLANT_BLOCKS];
+const plants = [...LOG_BLOCKS, ...LEAVES_BLOCKS, BLOCK.MANGROVE_ROOTS, BLOCK.CACTUS, ...groundPlants];
 
 function generate(terrain, cx, cz) {
   const data = new Uint8Array(columnsPerChunk * HEIGHT);
@@ -54,9 +58,9 @@ test('生命星球默认普通旺盛度，树木和植被随旺盛度增加', ()
   const [sparse, normal, lush] = ['sparse', 'normal', 'lush'].map((richness) =>
     survey(new PlanetTerrain(seed, createPlanet('life', richness)), 0, 0, 3).blocks,
   );
-  assert.ok(normal[BLOCK.GRASS] > 0);
-  assert.ok(normal[BLOCK.LOG] > sparse[BLOCK.LOG]);
-  assert.ok(lush[BLOCK.LOG] > normal[BLOCK.LOG]);
+  assert.ok(normal[BLOCK.GRASS] + normal[BLOCK.SAVANNA_GRASS] > 0);
+  assert.ok(count(normal, LOG_BLOCKS) > count(sparse, LOG_BLOCKS));
+  assert.ok(count(lush, LOG_BLOCKS) > count(normal, LOG_BLOCKS));
   assert.ok(count(normal, groundPlants) > count(sparse, groundPlants));
   assert.ok(count(lush, groundPlants) > count(normal, groundPlants));
 });
@@ -473,9 +477,17 @@ test('树冠在同一棵树上的经向接缝两边都生长', () => {
   assert.deepEqual(onEast, root);
   const east = generate(terrain, half / CHUNK - 1, Math.floor(z / CHUNK));
   const west = generate(terrain, -half / CHUNK, Math.floor(z / CHUNK));
-  const row = (root.height + root.trunk + 1) * columnsPerChunk + (z % CHUNK) * CHUNK;
-  assert.equal(east[row + CHUNK - 1], BLOCK.LEAVES);
-  assert.equal(west[row], BLOCK.LEAVES);
+  const expectedLeaf = root.leaves ?? BLOCK.LEAVES;
+  let eastHasLeaf = false;
+  let westHasLeaf = false;
+  for (let y = root.height + 1; y <= root.height + root.trunk + 3; y++) {
+    for (let dz = -2; dz <= 2; dz++) {
+      const lz = ((z + dz) % CHUNK + CHUNK) % CHUNK;
+      if (east[y * columnsPerChunk + lz * CHUNK + CHUNK - 1] === expectedLeaf) eastHasLeaf = true;
+      if (west[y * columnsPerChunk + lz * CHUNK] === expectedLeaf) westHasLeaf = true;
+    }
+  }
+  assert.ok(eastHasLeaf && westHasLeaf, `树种 ${root.species} 的树冠应在经向接缝两侧均生长`);
 });
 
 test('过去两极继续同一块地表，球面贴图的极点各自收拢', () => {
@@ -772,7 +784,7 @@ test('瀑布从山涧、落崖到深潭水体连续，水柱底部有支撑且�
         assert.notEqual(at(column.bottom - 1), BLOCK.AIR,
           `水柱底部必须有实体或水体支撑，不能悬空 (seed=${s}, x=${wx}, z=${wz})`);
         const above = at(column.top + 1);
-        assert.ok(above === BLOCK.AIR || above === BLOCK.LEAVES,
+        assert.ok(above === BLOCK.AIR || isLeavesBlock(above),
           `瀑布顶面不应被其他方块掩埋 (seed=${s}, x=${wx}, z=${wz}, above=${above})`);
         if (column.surface.label === '瀑布崖') {
           cliffColumns++;
@@ -809,7 +821,7 @@ test('轨道贴图与近地预览把瀑布采样为水面高度', () => {
   const sample = sampleVisibleTerrain(terrain, site.x, site.z);
   assert.equal(sample.top, BLOCK.WATER);
   assert.equal(sample.y, terrain.waterSurfaceAt(site.x, site.z) + 0.88);
-  assert.ok(sample.b > sample.g && sample.g > sample.r, '瀑布像素应呈蓝色水面');
+  assert.ok(sample.g > sample.r && sample.b > sample.r && sample.g > sample.b, '瀑布与山涧像素应呈清绿色水面');
   const pool = [...terrain.waterfallColumns.entries()]
     .find(([key, column]) => column.surface.label === '瀑布深潭' && column.top === site.bottom
       && Math.hypot(Number(key.split(',')[0]) - site.x, Number(key.split(',')[1]) - site.z) < 30);
@@ -921,7 +933,8 @@ test('生命星球两极为平缓的极地雪原与冰封海洋，不再形成�
           const wz = edgeCz * CHUNK + lz;
           const h = terrain.heightAt(wx, wz);
           const col = lz * CHUNK + lx;
-          if (data[h * columnsPerChunk + col] === BLOCK.GRASS
+          const topId = data[h * columnsPerChunk + col];
+          if ((isGrassLikeBlock(topId) || topId === BLOCK.PERMAFROST)
             && data[(h + 1) * columnsPerChunk + col] === BLOCK.SNOW_LAYER) {
             subPolarSnowGrass++;
           }
@@ -992,4 +1005,334 @@ test('全部星球类型的两极均平滑贴合当地基准地貌，无人工�
 
   assert.ok(sawScorchedLavaPole && sawScorchedBasaltPole,
     '炙热星球应能根据极圈当地海拔动态形成熔岩海极冠或平缓玄武岩极盖');
+});
+
+test('生命星球按纬度分布热带、温带、寒带，各气候带生成对应地貌与树木', () => {
+  const size = 3072, half = size / 2;
+  const terrain = new PlanetTerrain(seed, createPlanet('life', 'lush'), size);
+
+  // 1) 校验南北半球均按 赤道(热带) -> 中纬(温带) -> 高纬(寒带) 分布
+  assert.equal(terrain.climateZoneAt(0, 0), 'tropical');
+  assert.equal(terrain.climateZoneAt(0, Math.round(half * 0.48)), 'temperate');
+  assert.equal(terrain.climateZoneAt(0, -Math.round(half * 0.48)), 'temperate');
+  assert.equal(terrain.climateZoneAt(0, Math.round(half * 0.78)), 'frigid');
+  assert.equal(terrain.climateZoneAt(0, -Math.round(half * 0.78)), 'frigid');
+
+  // 2) 按三个气候带采样地貌名称与树种
+  const regionsByZone = { tropical: new Set(), temperate: new Set(), frigid: new Set() };
+  const speciesByZone = { tropical: new Set(), temperate: new Set(), frigid: new Set() };
+  const treeSamples = new Map();
+
+  for (let z = -half + 24; z < half - 24; z += 12) {
+    for (let x = -half; x < half; x += 12) {
+      const zone = terrain.climateZoneAt(x, z);
+      const region = terrain.regionAt(x, z);
+      regionsByZone[zone].add(region);
+      const tree = terrain.treeAt(x, z);
+      if (tree) {
+        speciesByZone[zone].add(tree.species);
+        if (!treeSamples.has(tree.species)) treeSamples.set(tree.species, { ...tree });
+      }
+    }
+  }
+
+  for (const label of ['热带沙漠', '热带红漠', '热带草原', '热带雨林', '热带季雨林', '热带沼泽']) {
+    assert.ok(regionsByZone.tropical.has(label), `热带应生成地貌：${label}`);
+  }
+  for (const label of ['温带沼泽', '温带阔叶林', '黑森林', '白桦林', '杨树林', '温带草原', '温带荒原']) {
+    assert.ok(regionsByZone.temperate.has(label), `温带应生成地貌：${label}`);
+  }
+  for (const label of ['冻土层', '寒带草原', '寒带苔原', '针叶林', '雪原']) {
+    assert.ok(regionsByZone.frigid.has(label), `寒带应生成地貌：${label}`);
+  }
+
+  for (const sp of ['jungle', 'acacia', 'mangrove']) {
+    assert.ok(speciesByZone.tropical.has(sp), `热带应生成树种：${sp}`);
+  }
+  for (const sp of ['oak', 'dark_oak', 'poplar', 'birch']) {
+    assert.ok(speciesByZone.temperate.has(sp), `温带应生成树种：${sp}`);
+  }
+  for (const sp of ['spruce', 'pine']) {
+    assert.ok(speciesByZone.frigid.has(sp), `寒带应生成树种：${sp}`);
+  }
+
+  // 3) 对全部 9 种树种的真实区块进行生成核验，确认原木与树叶（及红树根）均实际写入
+  const expectedBlocks = {
+    jungle: [BLOCK.JUNGLE_LOG, BLOCK.JUNGLE_LEAVES],
+    acacia: [BLOCK.ACACIA_LOG, BLOCK.ACACIA_LEAVES],
+    mangrove: [BLOCK.MANGROVE_LOG, BLOCK.MANGROVE_LEAVES, BLOCK.MANGROVE_ROOTS],
+    oak: [BLOCK.LOG, BLOCK.LEAVES],
+    dark_oak: [BLOCK.DARK_OAK_LOG, BLOCK.DARK_OAK_LEAVES],
+    poplar: [BLOCK.POPLAR_LOG, [BLOCK.POPLAR_LEAVES, BLOCK.POPLAR_LEAVES_GOLD, BLOCK.POPLAR_LEAVES_AMBER]],
+    birch: [BLOCK.BIRCH_LOG, BLOCK.BIRCH_LEAVES],
+    spruce: [BLOCK.SPRUCE_LOG, BLOCK.SPRUCE_LEAVES],
+    pine: [BLOCK.PINE_LOG, BLOCK.PINE_LEAVES],
+  };
+  for (const [sp, ids] of Object.entries(expectedBlocks)) {
+    const sample = treeSamples.get(sp);
+    assert.ok(sample, `应采样到树种 ${sp}`);
+    const cx = Math.floor(sample.x / CHUNK);
+    const cz = Math.floor(sample.z / CHUNK);
+    const blocks = survey(terrain, cx, cz, 1).blocks;
+    for (const id of ids) {
+      if (Array.isArray(id)) {
+        assert.ok(id.some(v => blocks[v] > 0), `树种 ${sp} 所在区块应实际生成方块 ${id.join('/')}`);
+      } else {
+        assert.ok(blocks[id] > 0, `树种 ${sp} 所在区块应实际生成方块 ${id}`);
+      }
+    }
+  }
+});
+
+test('地貌传送可列出星球全部地貌、定位最近目标，且已在目标地貌内时跳至下一个独立区域', () => {
+  const size = 3072;
+  const terrain = new PlanetTerrain(seed, createPlanet('life', 'lush'), size);
+
+  // 1) 校验可用地貌清单覆盖三大气候带核心地貌
+  const allLabels = terrain.availableRegions().flatMap(g => g.labels);
+  for (const label of [
+    '热带雨林', '热带草原', '热带沙漠', '热带沼泽',
+    '温带阔叶林', '黑森林', '白桦林', '杨树林', '温带沼泽',
+    '针叶林', '寒带草原', '寒带苔原', '冻土层', '雪原',
+  ]) {
+    assert.ok(allLabels.includes(label), `生命星球地貌传送列表应包含：${label}`);
+  }
+
+  // 2) 从出生点传送到不同气候带目标地貌（温带白桦林、寒带苔原、热带沙漠、瀑布深潭）
+  for (const target of ['热带沙漠', '热带草原', '白桦林', '黑森林', '寒带苔原', '冻土层', '瀑布深潭']) {
+    const dest = terrain.findNearestRegion(8, 8, target);
+    assert.ok(dest, `应能从出生点定位到最近「${target}」`);
+    assert.equal(terrain.regionAt(dest.x, dest.z), target);
+    assert.ok(dest.distance > 0);
+  }
+
+  // 3) 当前已站在目标地貌内时，应跳过当前连通区域，传送到被其他地貌隔开的下一个独立区域
+  const firstDesert = terrain.findNearestRegion(8, 8, '热带沙漠');
+  assert.ok(firstDesert);
+  const nextDesert = terrain.findNearestRegion(firstDesert.x, firstDesert.z, '热带沙漠');
+  assert.ok(nextDesert, '位于热带沙漠内时应能找到下一个独立热带沙漠区域');
+  assert.equal(terrain.regionAt(nextDesert.x, nextDesert.z), '热带沙漠');
+  assert.ok(Math.hypot(nextDesert.x - firstDesert.x, nextDesert.z - firstDesert.z) >= 16);
+  // 校验两者连线上存在非目标地貌间隔（确认不是同一片连续区域）
+  let sawGap = false;
+  for (let i = 1; i < 40; i++) {
+    const t = i / 40;
+    const mx = Math.round(firstDesert.x + (nextDesert.x - firstDesert.x) * t);
+    const mz = Math.round(firstDesert.z + (nextDesert.z - firstDesert.z) * t);
+    if (terrain.regionAt(mx, mz) !== '热带沙漠') { sawGap = true; break; }
+  }
+  assert.ok(sawGap, '二次传送应跨越其他地貌落到新的独立区域，而非停留在同一片区');
+
+  // 4) 超大 50x 尺度星球（153600 格）也能快速跨气候带找到寒带地貌
+  const huge = new PlanetTerrain(seed, createPlanet('life', 'normal'), 153600);
+  const t0 = performance.now();
+  const tundra = huge.findNearestRegion(8, 8, '寒带苔原');
+  const elapsed = performance.now() - t0;
+  assert.ok(tundra, '153600 格大星球应能跨气候带定位寒带苔原');
+  assert.equal(huge.regionAt(tundra.x, tundra.z), '寒带苔原');
+  assert.ok(elapsed < 250, `跨气候带查找应保持高性能 (elapsed=${elapsed.toFixed(1)}ms)`);
+});
+
+test('杨树具备绿/金黄/橙红三种叶色，沼泽与河流呈现各自独特的水体颜色', () => {
+  const size = 3072, half = size / 2;
+  const terrain = new PlanetTerrain(seed, createPlanet('life', 'lush'), size);
+
+  // 1) 在温带采样杨树，验证三种叶色均能生成并写入真实区块
+  const poplarLeafSamples = new Map();
+  for (let z = Math.round(half * 0.34); z < Math.round(half * 0.65); z += 6) {
+    for (let x = -half; x < half; x += 6) {
+      const tree = terrain.treeAt(x, z);
+      if (tree && tree.species === 'poplar' && !poplarLeafSamples.has(tree.leaves)) {
+        poplarLeafSamples.set(tree.leaves, { ...tree });
+      }
+    }
+    if (poplarLeafSamples.size === 3) break;
+  }
+  for (const leafId of [BLOCK.POPLAR_LEAVES, BLOCK.POPLAR_LEAVES_GOLD, BLOCK.POPLAR_LEAVES_AMBER]) {
+    const sample = poplarLeafSamples.get(leafId);
+    assert.ok(sample, `杨树应生成叶色方块 ${leafId}`);
+    const blocks = survey(terrain, Math.floor(sample.x / CHUNK), Math.floor(sample.z / CHUNK), 1).blocks;
+    assert.ok(blocks[leafId] > 0, `杨树所在区块应实际写入叶色方块 ${leafId}`);
+  }
+
+  // 2) 校验海洋（蓝）、内陆河流（清绿）、温带沼泽（原版浑浊绿褐）、热带沼泽（原版红树林浑浊青绿）水色
+  const { seaLevel } = terrain.planet;
+  let oceanColor = null, riverColor = null, tempSwampColor = null, tropSwampColor = null;
+  for (let z = -half + 64; z < half - 64; z += 16) {
+    for (let x = -half; x < half; x += 16) {
+      const h = terrain.heightAt(x, z);
+      const region = terrain.regionAt(x, z);
+      if (!oceanColor && h < seaLevel - 8 && (region === '浅海' || region === '砾石海床')) {
+        const c = terrain.waterColorAt(x, z, h);
+        if (c[2] > 0.75) oceanColor = c;
+      } else if (!riverColor && h < seaLevel && (region === '泥质河床' || region === '岩石河床' || region === '砾石河床')) {
+        const c = terrain.waterColorAt(x, z, h);
+        if (c[1] > c[2] && c[1] > 0.65) riverColor = c;
+      } else if (!tempSwampColor && region === '温带沼泽') {
+        tempSwampColor = terrain.waterColorAt(x, z, seaLevel - 1);
+      } else if (!tropSwampColor && region === '热带沼泽') {
+        tropSwampColor = terrain.waterColorAt(x, z, seaLevel - 1);
+      }
+    }
+  }
+  assert.ok(oceanColor, '应采样到海洋水色');
+  assert.ok(riverColor, '应采样到内陆河流清绿水色');
+  assert.ok(tempSwampColor, '应采样到温带沼泽水色');
+  assert.ok(tropSwampColor, '应采样到热带沼泽水色');
+
+  assert.ok(oceanColor[2] > oceanColor[1] && oceanColor[1] > oceanColor[0], '海洋水体应呈蓝色');
+  assert.ok(riverColor[1] > riverColor[2] && riverColor[1] > oceanColor[1] + 0.15, '河流水体应呈明亮清绿色');
+  assert.ok(tempSwampColor[1] > tempSwampColor[2] && tempSwampColor[0] > oceanColor[0] + 0.10, '温带沼泽水体应呈原版浑浊绿褐色');
+  assert.ok(tropSwampColor[1] > tropSwampColor[0] && tropSwampColor[2] < oceanColor[2] - 0.30, '热带沼泽水体应呈原版红树林浑浊青绿色');
+});
+
+test('除红树外，其余树种小概率自然生成 2×2 高大巨树并写入完整四格树干', () => {
+  const size = 3072, half = size / 2;
+  const terrain = new PlanetTerrain(seed, createPlanet('life', 'lush'), size);
+  let totalEligible = 0, giantEligible = 0;
+  let mangroveTotal = 0, mangroveGiant = 0;
+  const giantSamples = new Map();
+
+  for (let z = -half + 64; z < half - 64; z += 4) {
+    for (let x = -half; x < half; x += 4) {
+      const tree = terrain.treeAt(x, z);
+      if (!tree) continue;
+      if (tree.species === 'mangrove') {
+        mangroveTotal++;
+        if (tree.giant) mangroveGiant++;
+      } else {
+        totalEligible++;
+        if (tree.giant) {
+          giantEligible++;
+          if (!giantSamples.has(tree.species)) giantSamples.set(tree.species, { ...tree });
+        }
+      }
+    }
+  }
+
+  assert.ok(totalEligible > 200, '应采样到充足的非红树树木');
+  assert.ok(giantEligible > 0, '应小概率自然生成 2×2 高大巨树');
+  const ratio = giantEligible / totalEligible;
+  assert.ok(ratio > 0.01 && ratio < 0.20, `巨树生成比例应为小概率，当前为 ${(ratio * 100).toFixed(2)}%`);
+  assert.ok(mangroveTotal > 0, '应采样到红树林');
+  assert.equal(mangroveGiant, 0, '红树林不应生成 2×2 高大巨树');
+
+  // 对多种自然生成的 2×2 巨树逐一校验真实区块中的 2×2 原木柱与树干高度
+  assert.ok(giantSamples.size >= 6, `应覆盖多数可巨型化树种（当前 ${giantSamples.size} 种）`);
+  for (const [species, sample] of giantSamples.entries()) {
+    const def = TREE_SPECIES[species];
+    assert.ok(sample.trunk >= def.giantMinTrunk && sample.trunk <= def.giantMaxTrunk,
+      `巨型 ${species} 树干高度 ${sample.trunk} 应在 [${def.giantMinTrunk}, ${def.giantMaxTrunk}] 内`);
+    const baseY = sample.height + 1;
+    const chunkCache = new Map();
+    const blockAt = (wx, wy, wz) => {
+      const cx = Math.floor(wx / CHUNK), cz = Math.floor(wz / CHUNK);
+      const key = `${cx},${cz}`;
+      let data = chunkCache.get(key);
+      if (!data) {
+        data = generate(terrain, cx, cz);
+        chunkCache.set(key, data);
+      }
+      const lx = ((wx % CHUNK) + CHUNK) % CHUNK;
+      const lz = ((wz % CHUNK) + CHUNK) % CHUNK;
+      return data[(wy * CHUNK + lz) * CHUNK + lx];
+    };
+    for (let dx = 0; dx <= 1; dx++) {
+      for (let dz = 0; dz <= 1; dz++) {
+        assert.equal(blockAt(sample.x + dx, baseY + 1, sample.z + dz), def.log,
+          `巨型 ${species} 在 (${sample.x + dx}, ${baseY + 1}, ${sample.z + dz}) 应为 2×2 原木树干`);
+      }
+    }
+  }
+});
+
+test('种植 2×2 四株同种树苗长成高大巨树，单株长普通树，红树不触发 2×2 巨树规则', () => {
+  // 校验全部 11 种树叶均映射到对应树苗，全部 9 种树苗均映射到树种
+  for (const leafId of LEAVES_BLOCKS) {
+    assert.ok(SAPLING_BLOCKS.includes(LEAVES_TO_SAPLING[leafId]), `树叶 ${leafId} 应映射有效树苗`);
+  }
+  assert.equal(SAPLING_BLOCKS.length, 9);
+
+  const makeMockWorld = () => {
+    const map = new Map();
+    return {
+      contains: () => true,
+      getBlock: (x, y, z) => {
+        if (y === 40) return BLOCK.GRASS;
+        return map.get(`${x},${y},${z}`) ?? BLOCK.AIR;
+      },
+      setBlock: (x, y, z, id) => {
+        if (id === BLOCK.AIR) map.delete(`${x},${y},${z}`);
+        else map.set(`${x},${y},${z}`, id);
+      },
+      countBlock: (id) => {
+        let n = 0;
+        for (const v of map.values()) if (v === id) n++;
+        return n;
+      },
+    };
+  };
+
+  for (const saplingId of SAPLING_BLOCKS) {
+    const species = SAPLING_TO_SPECIES[saplingId];
+    const def = TREE_SPECIES[species];
+
+    // 1) 单株种植 -> 普通树
+    const wSingle = makeMockWorld();
+    wSingle.setBlock(0, 41, 0, saplingId);
+    const single = growSaplingAt(wSingle, 0, 41, 0, () => 0.5);
+    assert.ok(single && single.grown, `单株 ${species} 树苗应成功生长`);
+    assert.equal(single.giant, false, `单株 ${species} 不应长成巨树`);
+    assert.ok(wSingle.countBlock(def.log) > 0, `单株 ${species} 应生成对应原木`);
+    assert.ok(wSingle.countBlock(single.leaves) > 0, `单株 ${species} 应生成对应树叶`);
+
+    // 2) 2×2 四株同种种植（从东南角 (1, 41, 1) 触发）
+    const wQuad = makeMockWorld();
+    for (let dx = 0; dx <= 1; dx++) {
+      for (let dz = 0; dz <= 1; dz++) {
+        wQuad.setBlock(dx, 41, dz, saplingId);
+      }
+    }
+    if (species === 'mangrove') {
+      assert.equal(findGiantSaplingOrigin(wQuad, 1, 41, 1, saplingId), null, '红树不应识别为 2×2 巨树方阵');
+      const res = growSaplingAt(wQuad, 1, 41, 1, () => 0.5);
+      assert.ok(res && res.grown && !res.giant, '红树四格种植仍按普通红树生长');
+      assert.ok(wQuad.countBlock(BLOCK.MANGROVE_ROOTS) > 0, '红树应生成红树根');
+    } else {
+      assert.deepEqual(findGiantSaplingOrigin(wQuad, 1, 41, 1, saplingId), { x: 0, z: 0 },
+        `${species} 2×2 树苗方阵应定位到原点 (0, 0)`);
+      // 若上方被方块遮挡，2×2 巨树应等待而不退化为单株小树
+      wQuad.setBlock(0, 45, 0, BLOCK.STONE);
+      assert.equal(growSaplingAt(wQuad, 1, 41, 1, () => 0.5), null, `${species} 巨树空间受阻时应暂不生长`);
+      assert.equal(wQuad.getBlock(1, 41, 1), saplingId, '空间受阻时树苗应保持原状');
+      wQuad.setBlock(0, 45, 0, BLOCK.AIR);
+
+      const res = growSaplingAt(wQuad, 1, 41, 1, () => 0.5);
+      assert.ok(res && res.grown && res.giant, `2×2 四株 ${species} 树苗应长成高大巨树`);
+      assert.ok(res.trunkHeight >= def.giantMinTrunk && res.trunkHeight <= def.giantMaxTrunk);
+      assert.equal(wQuad.countBlock(saplingId), 0, `巨型 ${species} 生长后四株树苗均应消耗`);
+      for (let dx = 0; dx <= 1; dx++) {
+        for (let dz = 0; dz <= 1; dz++) {
+          assert.equal(wQuad.getBlock(dx, 41, dz), def.log, `巨型 ${species} 基部 (${dx}, 41, ${dz}) 应为原木`);
+          assert.equal(wQuad.getBlock(dx, 44, dz), def.log, `巨型 ${species} 树干 (${dx}, 44, ${dz}) 应为 2×2 原木`);
+        }
+      }
+      assert.ok(wQuad.countBlock(res.leaves) > 40, `巨型 ${species} 应具备充沛巨型树冠`);
+    }
+  }
+});
+
+test('高清树叶图集槽位与 UV 完整覆盖全部 11 种树叶方块且互不重叠', () => {
+  const seenSlots = new Set();
+  for (const leafId of LEAVES_BLOCKS) {
+    const slot = LEAF_TILE_INDEX[leafId];
+    assert.equal(typeof slot, 'number', `树叶方块 ${leafId} 应映射高清图集槽位`);
+    assert.ok(!seenSlots.has(slot), `树叶槽位 ${slot} 不应重复`);
+    seenSlots.add(slot);
+    const uv = LEAF_TILE_UV[slot];
+    assert.ok(uv, `槽位 ${slot} 应具有 UV 范围`);
+    assert.ok(uv.u0 >= 0 && uv.u0 < uv.u1 && uv.u1 <= 1, `槽位 ${slot} 的 U 范围应有效`);
+    assert.ok(uv.v0 >= 0 && uv.v0 < uv.v1 && uv.v1 <= 1, `槽位 ${slot} 的 V 范围应有效`);
+  }
+  assert.equal(seenSlots.size, 11);
 });
