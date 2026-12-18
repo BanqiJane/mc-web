@@ -1036,13 +1036,13 @@ test('生命星球按纬度分布热带、温带、寒带，各气候带生成�
     }
   }
 
-  for (const label of ['热带沙漠', '热带红漠', '热带草原', '热带雨林', '热带季雨林', '热带沼泽']) {
+  for (const label of ['热带沙漠', '热带红漠', '热带草原', '热带雨林', '热带季雨林', '热带沼泽', '热带海洋']) {
     assert.ok(regionsByZone.tropical.has(label), `热带应生成地貌：${label}`);
   }
-  for (const label of ['温带沼泽', '温带阔叶林', '黑森林', '白桦林', '杨树林', '温带草原', '温带荒原']) {
+  for (const label of ['温带沼泽', '温带阔叶林', '黑森林', '白桦林', '杨树林', '温带草原', '温带荒原', '温带海洋']) {
     assert.ok(regionsByZone.temperate.has(label), `温带应生成地貌：${label}`);
   }
-  for (const label of ['冻土层', '寒带草原', '寒带苔原', '针叶林', '雪原']) {
+  for (const label of ['冻土层', '寒带草原', '寒带苔原', '针叶林', '雪原', '冰封海洋']) {
     assert.ok(regionsByZone.frigid.has(label), `寒带应生成地貌：${label}`);
   }
 
@@ -1084,26 +1084,140 @@ test('生命星球按纬度分布热带、温带、寒带，各气候带生成�
   }
 });
 
+test('生命星球按气候带生成大面积海洋，冰封海洋为连续海冰并保留冰下深水', () => {
+  const size = 3072, half = size / 2;
+  const planet = createPlanet('life', 'lush');
+  const terrain = new PlanetTerrain(seed, planet, size);
+  const { seaLevel } = planet;
+  const oceanLabels = ['热带海洋', '温带海洋', '冰封海洋'];
+  const expectedClimate = ['tropical', 'temperate', 'frigid'];
+
+  // 1) 地貌分组列表：海洋按所属气候带归档
+  const groups = Object.fromEntries(terrain.availableRegions().map(({ group, labels }) => [group, labels]));
+  assert.ok(groups['热带'].includes('热带海洋'));
+  assert.ok(groups['温带'].includes('温带海洋'));
+  assert.ok(groups['寒带'].includes('冰封海洋'));
+
+  // 2) 全星球网格采样：海洋应占据足够大的面积，且三带海洋均有实际深度
+  const step = 16;
+  const nx = size / step;
+  const cells = new Int8Array(nx * nx).fill(-1);
+  const stats = oceanLabels.map(() => ({ count: 0, depthSum: 0, deep: 0, maxDepth: 0 }));
+  let oceanTotal = 0;
+  for (let iz = 0; iz < nx; iz++) {
+    const z = -half + iz * step + step / 2;
+    for (let ix = 0; ix < nx; ix++) {
+      const x = -half + ix * step + step / 2;
+      const label = terrain.regionAt(x, z);
+      const index = oceanLabels.indexOf(label);
+      if (index < 0) continue;
+      cells[iz * nx + ix] = index;
+      assert.equal(terrain.climateZoneAt(x, z), expectedClimate[index]);
+      const bed = label === '冰封海洋'
+        ? terrain.lifePolarUnfrozenHeightAt(x, z)
+        : terrain.heightAt(x, z);
+      const depth = seaLevel - bed;
+      stats[index].count++;
+      stats[index].depthSum += depth;
+      if (depth >= 6) stats[index].deep++;
+      if (depth > stats[index].maxDepth) stats[index].maxDepth = depth;
+      oceanTotal++;
+    }
+  }
+  const total = nx * nx;
+  assert.ok(oceanTotal >= total * 0.14, `生命星球应拥有大面积海洋 (${(oceanTotal / total * 100).toFixed(1)}%)`);
+  for (const [index, label] of oceanLabels.entries()) {
+    const s = stats[index];
+    assert.ok(s.count >= total * 0.02, `${label}应形成稳定的大片海域 (samples=${s.count})`);
+    const avgDepth = s.depthSum / s.count;
+    assert.ok(avgDepth >= 5, `${label}应具备实际深度 (avgDepth=${avgDepth.toFixed(1)})`);
+    assert.ok(s.deep / s.count >= 0.4, `${label}应保留大片深水区 (deep=${s.deep}/${s.count})`);
+    assert.ok(s.maxDepth >= 12, `${label}应存在深海区域 (maxDepth=${s.maxDepth})`);
+  }
+
+  // 3) 冰封海洋最大连通片区应远超河道尺度，体现为真正的大片冰封海域
+  const frozenIndex = oceanLabels.indexOf('冰封海洋');
+  const seen = new Uint8Array(nx * nx);
+  const stack = [];
+  let largestFrozen = 0;
+  for (let start = 0; start < cells.length; start++) {
+    if (cells[start] !== frozenIndex || seen[start]) continue;
+    seen[start] = 1;
+    stack.push(start);
+    let count = 0;
+    while (stack.length) {
+      const cell = stack.pop();
+      count++;
+      const cx = cell % nx, cz = Math.floor(cell / nx);
+      for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const nx2 = cx + dx, nz2 = cz + dz;
+        if (nx2 < 0 || nx2 >= nx || nz2 < 0 || nz2 >= nx) continue;
+        const next = nz2 * nx + nx2;
+        if (cells[next] !== frozenIndex || seen[next]) continue;
+        seen[next] = 1;
+        stack.push(next);
+      }
+    }
+    if (count > largestFrozen) largestFrozen = count;
+  }
+  assert.ok(largestFrozen >= 400, `冰封海洋应连成大片海域 (largestCells=${largestFrozen})`);
+
+  // 4) 出生点保持陆地，冰封海洋传送落点位于开阔深水区，实际区块冰盖下充满液态海水
+  assert.ok(terrain.heightAt(8, 8) >= seaLevel, '出生点应保持陆地');
+  const seaDest = terrain.findNearestRegion(8, 8, '冰封海洋');
+  assert.ok(seaDest, '应能定位冰封海洋');
+  assert.equal(terrain.regionAt(seaDest.x, seaDest.z), '冰封海洋');
+  const seaBed = terrain.lifePolarUnfrozenHeightAt(seaDest.x, seaDest.z);
+  assert.ok(seaLevel - seaBed >= 6, `冰封海洋传送点应位于深水区 (depth=${seaLevel - seaBed})`);
+  for (const [dx, dz] of [[40, 0], [-40, 0], [0, 40], [0, -40]]) {
+    assert.equal(terrain.regionAt(seaDest.x + dx, seaDest.z + dz), '冰封海洋');
+  }
+  const seaCx = Math.floor(seaDest.x / CHUNK), seaCz = Math.floor(seaDest.z / CHUNK);
+  const seaData = generate(terrain, seaCx, seaCz);
+  const seaCol = ((seaDest.z & (CHUNK - 1)) * CHUNK) + (seaDest.x & (CHUNK - 1));
+  const seaTop = terrain.heightAt(seaDest.x, seaDest.z);
+  assert.equal(seaTop, seaLevel);
+  assert.equal(seaData[seaTop * columnsPerChunk + seaCol], BLOCK.ICE);
+  let waterBelow = 0;
+  for (let y = 1; y < seaTop; y++) {
+    if (seaData[y * columnsPerChunk + seaCol] === BLOCK.WATER) waterBelow++;
+  }
+  assert.ok(waterBelow >= 5, `冰下应保留充足液态海水 (waterBelow=${waterBelow})`);
+});
+
 test('地貌传送可列出星球全部地貌、定位最近目标，且已在目标地貌内时跳至下一个独立区域', () => {
   const size = 3072;
   const terrain = new PlanetTerrain(seed, createPlanet('life', 'lush'), size);
 
-  // 1) 校验可用地貌清单覆盖三大气候带核心地貌
+  // 1) 校验可用地貌清单覆盖三大气候带核心地貌与海洋地貌
   const allLabels = terrain.availableRegions().flatMap(g => g.labels);
   for (const label of [
-    '热带雨林', '热带草原', '热带沙漠', '热带沼泽',
-    '温带阔叶林', '黑森林', '白桦林', '杨树林', '温带沼泽',
-    '针叶林', '寒带草原', '寒带苔原', '冻土层', '雪原',
+    '热带雨林', '热带草原', '热带沙漠', '热带沼泽', '热带海洋',
+    '温带阔叶林', '黑森林', '白桦林', '杨树林', '温带沼泽', '温带海洋',
+    '针叶林', '寒带草原', '寒带苔原', '冻土层', '雪原', '冰封海洋',
   ]) {
     assert.ok(allLabels.includes(label), `生命星球地貌传送列表应包含：${label}`);
   }
 
-  // 2) 从出生点传送到不同气候带目标地貌（温带白桦林、寒带苔原、热带沙漠、瀑布深潭）
-  for (const target of ['热带沙漠', '热带草原', '白桦林', '黑森林', '寒带苔原', '冻土层', '瀑布深潭']) {
+  // 2) 从出生点传送到不同气候带目标地貌（含三大气候带海洋）
+  const oceanLabels = new Set(['热带海洋', '温带海洋', '冰封海洋']);
+  for (const target of [
+    '热带沙漠', '热带草原', '白桦林', '黑森林', '寒带苔原', '冻土层', '瀑布深潭',
+    '热带海洋', '温带海洋', '冰封海洋',
+  ]) {
     const dest = terrain.findNearestRegion(8, 8, target);
     assert.ok(dest, `应能从出生点定位到最近「${target}」`);
     assert.equal(terrain.regionAt(dest.x, dest.z), target);
     assert.ok(dest.distance > 0);
+    if (oceanLabels.has(target)) {
+      const bed = target === '冰封海洋'
+        ? terrain.lifePolarUnfrozenHeightAt(dest.x, dest.z)
+        : terrain.heightAt(dest.x, dest.z);
+      assert.ok(terrain.planet.seaLevel - bed >= 6, `「${target}」传送点应位于深水区`);
+      for (const [dx, dz] of [[40, 0], [-40, 0], [0, 40], [0, -40]]) {
+        assert.equal(terrain.regionAt(dest.x + dx, dest.z + dz), target, `「${target}」传送点应位于开阔海域`);
+      }
+    }
   }
 
   // 3) 当前已站在目标地貌内时，应跳过当前连通区域，传送到被其他地貌隔开的下一个独立区域
@@ -1123,7 +1237,7 @@ test('地貌传送可列出星球全部地貌、定位最近目标，且已在�
   }
   assert.ok(sawGap, '二次传送应跨越其他地貌落到新的独立区域，而非停留在同一片区');
 
-  // 4) 超大 50x 尺度星球（153600 格）也能快速跨气候带找到寒带地貌
+  // 4) 超大 50x 尺度星球（153600 格）也能快速跨气候带找到寒带地貌与冰封海洋
   const huge = new PlanetTerrain(seed, createPlanet('life', 'normal'), 153600);
   const t0 = performance.now();
   const tundra = huge.findNearestRegion(8, 8, '寒带苔原');
@@ -1131,6 +1245,15 @@ test('地貌传送可列出星球全部地貌、定位最近目标，且已在�
   assert.ok(tundra, '153600 格大星球应能跨气候带定位寒带苔原');
   assert.equal(huge.regionAt(tundra.x, tundra.z), '寒带苔原');
   assert.ok(elapsed < 250, `跨气候带查找应保持高性能 (elapsed=${elapsed.toFixed(1)}ms)`);
+
+  const t1 = performance.now();
+  const frozenSea = huge.findNearestRegion(8, 8, '冰封海洋');
+  const seaElapsed = performance.now() - t1;
+  assert.ok(frozenSea, '153600 格大星球应能定位冰封海洋');
+  assert.equal(huge.regionAt(frozenSea.x, frozenSea.z), '冰封海洋');
+  assert.ok(huge.planet.seaLevel - huge.lifePolarUnfrozenHeightAt(frozenSea.x, frozenSea.z) >= 6,
+    '大星球冰封海洋传送点应具有足够水深');
+  assert.ok(seaElapsed < 500, `大星球冰封海洋查找应保持高性能 (elapsed=${seaElapsed.toFixed(1)}ms)`);
 });
 
 test('杨树具备绿/金黄/橙红三种叶色，沼泽与河流呈现各自独特的水体颜色', () => {
@@ -1162,7 +1285,8 @@ test('杨树具备绿/金黄/橙红三种叶色，沼泽与河流呈现各自独
     for (let x = -half; x < half; x += 16) {
       const h = terrain.heightAt(x, z);
       const region = terrain.regionAt(x, z);
-      if (!oceanColor && h < seaLevel - 8 && (region === '浅海' || region === '砾石海床')) {
+      const openOcean = region === '热带海洋' || region === '温带海洋';
+      if (!oceanColor && openOcean && h < seaLevel - 8) {
         const c = terrain.waterColorAt(x, z, h);
         if (c[2] > 0.75) oceanColor = c;
       } else if (!riverColor && h < seaLevel && (region === '泥质河床' || region === '岩石河床' || region === '砾石河床')) {

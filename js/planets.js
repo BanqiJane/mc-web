@@ -199,6 +199,14 @@ const ROCK_SHORE = { label: '乱石岸', top: BLOCK.STONE, soil: BLOCK.STONE, de
 const MUD_BED = { label: '泥质河床', top: BLOCK.DIRT, soil: BLOCK.DIRT, depth: 3 };
 const ROCK_BED = { label: '岩石河床', top: BLOCK.STONE, soil: BLOCK.STONE, depth: 2 };
 const GRAVEL_BED = { label: '砾石河床', top: BLOCK.GRAVEL, soil: BLOCK.STONE, depth: 3 };
+const SAND_BED = { label: '沙质河床', top: BLOCK.SAND, soil: BLOCK.SAND, depth: 3 };
+// 生命星球按气候带划分的海洋地貌：浅海与深海统一归入所属气候带，冰封海洋由海冰覆盖。
+const TROPICAL_OCEAN = { label: '热带海洋', top: BLOCK.SAND, soil: BLOCK.SAND, depth: 3 };
+const TROPICAL_OCEAN_GRAVEL = { ...TROPICAL_OCEAN, top: BLOCK.GRAVEL, soil: BLOCK.STONE };
+const TROPICAL_OCEAN_ROCK = { ...TROPICAL_OCEAN, top: BLOCK.STONE, soil: BLOCK.STONE, depth: 2 };
+const TEMPERATE_OCEAN = { label: '温带海洋', top: BLOCK.GRAVEL, soil: BLOCK.STONE, depth: 3 };
+const TEMPERATE_OCEAN_SAND = { ...TEMPERATE_OCEAN, top: BLOCK.SAND, soil: BLOCK.SAND };
+const TEMPERATE_OCEAN_ROCK = { ...TEMPERATE_OCEAN, top: BLOCK.STONE, soil: BLOCK.STONE, depth: 2 };
 const DUNES = { ...COAST, label: '沙丘', depth: 5 };
 const DUNE_VALLEY = { ...DUNES, label: '沙丘谷地' };
 const RIDGE = { label: '岩岭', top: BLOCK.STONE, soil: BLOCK.STONE, depth: 1 };
@@ -230,10 +238,10 @@ const WATERFALL_CLIFF = { label: '瀑布崖', top: BLOCK.STONE, soil: BLOCK.STON
 
 const PLANET_REGION_GROUPS = Object.freeze({
   life: Object.freeze([
-    Object.freeze({ group: '热带', labels: Object.freeze(['热带雨林', '热带季雨林', '热带草原', '热带沼泽', '热带沙漠', '热带红漠']) }),
-    Object.freeze({ group: '温带', labels: Object.freeze(['温带阔叶林', '黑森林', '白桦林', '杨树林', '温带草原', '温带荒原', '温带沼泽']) }),
+    Object.freeze({ group: '热带', labels: Object.freeze(['热带雨林', '热带季雨林', '热带草原', '热带沼泽', '热带沙漠', '热带红漠', '热带海洋']) }),
+    Object.freeze({ group: '温带', labels: Object.freeze(['温带阔叶林', '黑森林', '白桦林', '杨树林', '温带草原', '温带荒原', '温带沼泽', '温带海洋']) }),
     Object.freeze({ group: '寒带', labels: Object.freeze(['针叶林', '寒带草原', '寒带苔原', '冻土层', '雪原', '冰封海洋']) }),
-    Object.freeze({ group: '山地与水域', labels: Object.freeze(['雪岭', '岩岭', '砾石山顶', '山涧', '瀑布崖', '瀑布深潭', '沙岸', '泥岸', '乱石岸', '浅海', '砾石海床']) }),
+    Object.freeze({ group: '山地与水域', labels: Object.freeze(['雪岭', '岩岭', '砾石山顶', '山涧', '瀑布崖', '瀑布深潭', '沙岸', '泥岸', '乱石岸']) }),
   ]),
   mineral: Object.freeze([
     Object.freeze({ group: '矿藏星球', labels: Object.freeze(['砾石荒原', '断崖台地', '岩石平原', '岩石山']) }),
@@ -254,15 +262,18 @@ const PLANET_REGION_GROUPS = Object.freeze({
 
 const LIFE_REGION_BANDS = Object.freeze({
   热带雨林: [0, 0.31], 热带季雨林: [0, 0.31], 热带草原: [0, 0.31],
-  热带沼泽: [0, 0.31], 热带沙漠: [0, 0.31], 热带红漠: [0, 0.31],
+  热带沼泽: [0, 0.31], 热带沙漠: [0, 0.31], 热带红漠: [0, 0.31], 热带海洋: [0, 0.31],
   温带阔叶林: [0.29, 0.69], 黑森林: [0.29, 0.69], 白桦林: [0.29, 0.69],
   杨树林: [0.29, 0.69], 温带草原: [0.29, 0.69], 温带荒原: [0.29, 0.69], 温带沼泽: [0.29, 0.69],
+  温带海洋: [0.29, 0.69],
   针叶林: [0.67, 0.94], 寒带草原: [0.67, 0.94], 寒带苔原: [0.67, 0.95], 冻土层: [0.67, 0.96],
-  雪原: [0.88, 1.0], 冰封海洋: [0.88, 1.0],
+  雪原: [0.88, 1.0], 冰封海洋: [0.65, 1.0],
 });
+const LIFE_OCEAN_LABELS = new Set(['热带海洋', '温带海洋', '冰封海洋']);
 const WATERFALL_LABELS = new Set(['山涧', '瀑布崖', '瀑布深潭']);
 
 const WATER_TINT_OCEAN = Object.freeze([0.25, 0.48, 0.88]);
+const WATER_TINT_TROPICAL = Object.freeze([0.20, 0.54, 0.86]);
 const WATER_TINT_FRIGID = Object.freeze([0.21, 0.40, 0.78]);
 const WATER_TINT_RIVER = Object.freeze([0.20, 0.76, 0.56]);
 const WATER_TINT_TEMP_SWAMP = Object.freeze([0.43, 0.51, 0.37]);
@@ -402,13 +413,6 @@ function polarUndulationAt(x, z, seed) {
   return swell * 12.5 + drift * 4.2;
 }
 
-/** 极地海冰外缘的浮冰斑块 */
-function polarFloeNoiseAt(x, z, seed) {
-  const pack = fbm2D(x * 0.028 - 61, z * 0.028 + 29, seed ^ 0x5b39, 2);
-  const detail = fbm2D(x * 0.075 + 17, z * 0.075 - 43, seed ^ 0x91d2, 2);
-  return pack * 0.72 + detail * 0.28;
-}
-
 export class PlanetTerrain {
   constructor(seed, planet, surfaceSize = null) {
     this.seed = seed | 0;
@@ -445,10 +449,11 @@ export class PlanetTerrain {
       const distance = Math.min(z + this.halfSize, this.halfSize - 1 - z);
       if (distance < this.polarClimateWidth) {
         height = this.shapePolarHeight(x, z, height);
-        if (this.planet.type === 'life' && height < this.planet.seaLevel && this.isLifePolarFrozenSeaAt(x, z)) {
-          height = this.planet.seaLevel;
-        }
       }
+    }
+    // 生命星球的寒带海域整体冻结为海冰：海面与海平面齐平，冰盖下保留真实海床与液态海水。
+    if (this.planet.type === 'life' && height < this.planet.seaLevel && this.isLifeFrigidAt(x, z)) {
+      height = this.planet.seaLevel;
     }
     const softStart = HEIGHT - 34;
     const maxHeight = HEIGHT - 10;
@@ -957,7 +962,7 @@ export class PlanetTerrain {
 
   /**
    * 生物群系水体着色（0..1 RGB，乘在亮中性水贴图上）：
-   * - 海洋：深邃蓝 / 寒带冷蓝
+   * - 海洋：热带明亮蓝、温带深邃蓝、寒带冷蓝
    * - 内陆河流与瀑布：现实清绿色
    * - 温带沼泽 / 热带红树林沼泽：原版风格浑浊绿褐 / 浑浊青绿
    */
@@ -969,7 +974,9 @@ export class PlanetTerrain {
     const h = height ?? this.heightAt(x, z);
     const climate = this.climateZoneAt(x, z);
     const continent = this.sampleAcrossLongitude(x, z, continentAt);
-    const base = climate === 'frigid' ? WATER_TINT_FRIGID : WATER_TINT_OCEAN;
+    const base = climate === 'frigid'
+      ? WATER_TINT_FRIGID
+      : climate === 'tropical' ? WATER_TINT_TROPICAL : WATER_TINT_OCEAN;
     const riverW = smooth01((continent - 0.36) / 0.06);
     let r = mix(base[0], WATER_TINT_RIVER[0], riverW);
     let g = mix(base[1], WATER_TINT_RIVER[1], riverW);
@@ -1000,11 +1007,13 @@ export class PlanetTerrain {
    * 查找离 (originX, originZ) 最近的指定地貌。
    * 若当前正处于该地貌中，则跳过当前连通地貌区域，返回下一个最近的不同区域。
    */
-  findNearestRegion(originX, originZ, targetRegion) {
+  findNearestRegion(originX, originZ, targetRegion, allowOceanFallback = true) {
     if (!targetRegion) return null;
     const ox = Math.floor(originX);
     const oz = Math.floor(originZ);
     const inTarget = this.regionAt(ox, oz) === targetRegion;
+    // 生命星球海洋地貌传送时尽量落在远离海岸、具有足够水深的开阔海域。
+    const oceanTarget = allowOceanFallback && this.planet.type === 'life' && LIFE_OCEAN_LABELS.has(targetRegion);
 
     // 瀑布地貌面积很小但坐标已知，直接精确查找。
     if (this.waterfalls.length && WATERFALL_LABELS.has(targetRegion)) {
@@ -1076,12 +1085,25 @@ export class PlanetTerrain {
       return true;
     };
 
+    const seaLevel = this.planet.seaLevel;
+    const isOceanInterior = (x, z) => {
+      if (targetRegion === '冰封海洋') {
+        if (this.lifePolarUnfrozenHeightAt(x, z) > seaLevel - 6) return false;
+      } else if (this.heightAt(x, z) > seaLevel - 6) return false;
+      const reach = 40;
+      return this.regionAt(x + reach, z) === targetRegion
+        && this.regionAt(x - reach, z) === targetRegion
+        && this.regionAt(x, z + reach) === targetRegion
+        && this.regionAt(x, z - reach) === targetRegion;
+    };
+
     let best = null;
     const consider = (x, z) => {
       const dx = x - ox, dz = z - oz;
       const distSq = dx * dx + dz * dz;
       if (distSq === 0 || (best && distSq >= best.distSq)) return false;
       if (this.regionAt(x, z) !== targetRegion) return false;
+      if (oceanTarget && !isOceanInterior(x, z)) return false;
       if (inTarget && isSamePatch(x, z)) return false;
       best = { x, z, distSq };
       return true;
@@ -1119,7 +1141,7 @@ export class PlanetTerrain {
         const [latMin, latMax] = band;
         const zLo = Math.floor(latMin * half);
         const zHi = Math.min(half - 1, Math.ceil(latMax * half));
-        const isPolarTarget = targetRegion === '雪原' || targetRegion === '冰封海洋';
+        const isPolarTarget = targetRegion === '雪原';
         const bandMinZ = isPolarTarget ? Math.max(0, half - this.polarClimateWidth) : zLo;
         const bandSpan = Math.max(1, zHi - bandMinZ);
         const zStep = Math.max(16, Math.min(256, Math.floor(bandSpan / 18)));
@@ -1162,7 +1184,10 @@ export class PlanetTerrain {
       }
     }
 
-    if (!best) return null;
+    if (!best) {
+      if (oceanTarget) return this.findNearestRegion(originX, originZ, targetRegion, false);
+      return null;
+    }
 
     // 阶段 3：在最佳命中点附近逐级细化，贴近真实最近边界并保持落在目标地貌内
     for (const [rad, step] of [[48, 8], [12, 2]]) {
@@ -1264,14 +1289,6 @@ export class PlanetTerrain {
     return u >= 0.25 ? 1 : smooth01(u / 0.25);
   }
 
-  /** 生命星球极地海域是否在当前经纬冻结成海冰（外缘呈破碎浮冰，向极核过渡为连续冰盖） */
-  isLifePolarFrozenSeaAt(x, z, polar = this.polarClimateAt(x, z)) {
-    if (polar >= 0.46) return true;
-    if (polar < 0.34) return false;
-    const floe = this.sampleAcrossLongitude(x, z, polarFloeNoiseAt);
-    return floe < (polar - 0.34) / 0.12;
-  }
-
   /** 全星球通用极地地势平滑化：宽域二维蜿蜒削减陡峰/岛链，贴合当地基准面并在极点单行收拢 */
   shapePolarHeight(x, z, rawHeight) {
     const distance = Math.min(z + this.halfSize, this.halfSize - 1 - z);
@@ -1335,7 +1352,7 @@ export class PlanetTerrain {
     return mix(cap + undulation * amp, rawHeight, reliefKeep);
   }
 
-  /** 生命星球极地海冰下方的真实海床高度，用于保留冰盖下的液态海水深度 */
+  /** 生命星球冰封海洋冰盖下方的真实海床高度，用于保留高纬与极地冰盖下的海水深度 */
   lifePolarUnfrozenHeightAt(x, z) {
     if (this.outsideChart(x, z)) ({ x, z } = surfaceBlock(x, z, this.surfaceSize));
     const seam = this.longitudeBlend(x);
@@ -1350,11 +1367,24 @@ export class PlanetTerrain {
     if (this.surfaceSize === null) return 'tropical';
     if (this.outsideChart(x, z)) ({ x, z } = surfaceBlock(x, z, this.surfaceSize));
     const rawLat = Math.abs(z + 0.5) / this.halfSize;
+    // 等温线扰动最多 ±0.0225 纬度，远离过渡带时直接返回，避免逐列生成时的噪声开销。
+    if (rawLat < 0.27) return 'tropical';
+    if (rawLat >= 0.705) return 'frigid';
     const edgeFade = rawLat <= 0.22 ? 0 : smooth01((rawLat - 0.22) / 0.08) * this.polarMaterialWeightAt(x, z);
     const effLat = rawLat + this.sampleAcrossLongitude(x, z, climateEdgeNoiseAt) * 0.045 * edgeFade;
     if (effLat < 0.30) return 'tropical';
     if (effLat < 0.68) return 'temperate';
     return 'frigid';
+  }
+
+  /** 快速判断生命星球坐标是否属于寒带，用于海洋冻结判定 */
+  isLifeFrigidAt(x, z) {
+    if (this.planet.type !== 'life' || this.surfaceSize === null) return false;
+    if (this.outsideChart(x, z)) ({ x, z } = surfaceBlock(x, z, this.surfaceSize));
+    const rawLat = Math.abs(z + 0.5) / this.halfSize;
+    if (rawLat < 0.65) return false;
+    if (rawLat >= 0.705) return true;
+    return this.climateZoneAt(x, z) === 'frigid';
   }
 
   /** 局部雪线高度：随气候带与噪声参差起伏，向两极随纬度收拢压低 */
@@ -1492,9 +1522,11 @@ export class PlanetTerrain {
       if (height < seaLevel) return gravel >= 0.66 ? GRAVEL_FLOOR : SHALLOWS;
       return height <= seaLevel + 3 ? COAST : ISLAND;
     }
+    // 寒带海面覆盖海冰，冰盖与海平面齐平；冰下仍按真实海床填充海水。
+    if (height === seaLevel && this.isLifeFrigidAt(x, z)
+      && this.lifePolarUnfrozenHeightAt(x, z) < seaLevel) return FROZEN_SEA;
     if (this.polarClimateWidth) {
       const polar = this.polarClimateAt(x, z);
-      if (height === seaLevel && this.isLifePolarFrozenSeaAt(x, z, polar)) return FROZEN_SEA;
       if (polar >= 0.46 && height > seaLevel) {
         return height >= this.snowLineAt(x, z) ? SNOW_RIDGE : SNOW_FIELD;
       }
@@ -1515,12 +1547,20 @@ export class PlanetTerrain {
           if (patch >= 0.63 || (patch >= 0.56 && rock > 0.64)) return ROCK_BED;
           if (patch >= 0.48) return GRAVEL_BED;
           if (patch < 0.42) return MUD_BED;
-          return SHALLOWS;
+          return SAND_BED;
         }
-        if (patch >= 0.74) return ROCK_BED;
-        if (patch >= 0.52) return GRAVEL_FLOOR;
-        if (patch < 0.22) return MUD_BED;
-        return SHALLOWS;
+        const oceanClimate = this.climateZoneAt(x, z);
+        if (oceanClimate === 'tropical') {
+          if (patch >= 0.76) return TROPICAL_OCEAN_ROCK;
+          if (patch >= 0.52) return TROPICAL_OCEAN_GRAVEL;
+          return TROPICAL_OCEAN;
+        }
+        if (oceanClimate === 'temperate') {
+          if (patch >= 0.78) return TEMPERATE_OCEAN_ROCK;
+          if (patch < 0.32) return TEMPERATE_OCEAN_SAND;
+          return TEMPERATE_OCEAN;
+        }
+        return FROZEN_SEA;
       }
       if (!inlandWater) {
         if (patch >= 0.72 || (height <= seaLevel + 2 && rock > 0.74)) return ROCK_SHORE;
