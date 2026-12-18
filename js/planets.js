@@ -124,11 +124,11 @@ const WOODLAND = { ...GRASSLAND, label: '林地' };
 // 热带地貌
 const TROPICAL_RAINFOREST = {
   label: '热带雨林', top: BLOCK.GRASS, soil: BLOCK.DIRT, depth: 4,
-  climate: 'tropical', treeDensity: 1.35, trees: ['jungle'], plantMode: 'rainforest', snowable: true,
+  climate: 'tropical', treeDensity: 1.35, trees: ['jungle'], plantMode: 'rainforest',
 };
 const TROPICAL_SEASONAL = {
   label: '热带季雨林', top: BLOCK.GRASS, soil: BLOCK.DIRT, depth: 4,
-  climate: 'tropical', treeDensity: 0.9, trees: ['jungle', 'acacia'], plantMode: 'rainforest', snowable: true,
+  climate: 'tropical', treeDensity: 0.9, trees: ['jungle', 'acacia'], plantMode: 'rainforest',
 };
 const TROPICAL_SWAMP = {
   label: '热带沼泽', top: BLOCK.MUD, soil: BLOCK.MUD, depth: 3,
@@ -268,6 +268,7 @@ const LIFE_REGION_BANDS = Object.freeze({
   温带海洋: [0.29, 0.69],
   针叶林: [0.67, 0.94], 寒带草原: [0.67, 0.94], 寒带苔原: [0.67, 0.95], 冻土层: [0.67, 0.96],
   雪原: [0.88, 1.0], 冰封海洋: [0.65, 1.0],
+  雪岭: [0.32, 1.0],
 });
 const LIFE_OCEAN_LABELS = new Set(['热带海洋', '温带海洋', '冰封海洋']);
 const WATERFALL_LABELS = new Set(['山涧', '瀑布崖', '瀑布深潭']);
@@ -373,17 +374,17 @@ function mineralRockAt(x, z, seed) {
 
 /** 炙热星球的大尺度岩性分区：黑石、玄武岩、花岗岩与砾石原 */
 function scorchedRockAt(x, z, seed) {
-  return fbm2D(x * 0.0052 + 29, z * 0.0052 - 73, seed ^ 0x7c4f, 3);
+  return fbm2D(x * 0.0032 + 29, z * 0.0032 - 73, seed ^ 0x7c4f, 2);
 }
 
-/** 炙热星球上花岗岩与砾石的中尺度斑块 */
+/** 炙热星球上花岗岩与砾石的中尺度成片分区 */
 function scorchedPatchAt(x, z, seed) {
-  return fbm2D(x * 0.019 - 47, z * 0.019 + 61, seed ^ 0x2d9b, 2);
+  return fbm2D(x * 0.009 - 47, z * 0.009 + 61, seed ^ 0x2d9b, 2);
 }
 
 /** 岩浆喷口与岩浆块富集区 */
 function scorchedVentAt(x, z, seed) {
-  return fbm2D(x * 0.034 + 83, z * 0.034 - 31, seed ^ 0x9e27, 2);
+  return fbm2D(x * 0.015 + 83, z * 0.015 - 31, seed ^ 0x9e27, 2);
 }
 
 /** 生命星球极圈边界的低频蜿蜒扰动 */
@@ -391,19 +392,33 @@ function polarEdgeNoiseAt(x, z, seed) {
   return fbm2D(x * 0.0085 + 31, z * 0.0085 - 57, seed ^ 0x4e91, 3) - 0.5;
 }
 
-/** 生命星球气候带（热带/温带/寒带）的蜿蜒等温线扰动 */
+/** 生命星球气候带（热带/温带/寒带）的蜿蜒等温线扰动（大尺度平滑起伏，避免切出孤立小气候斑块） */
 function climateEdgeNoiseAt(x, z, seed) {
-  return fbm2D(x * 0.0045 - 37, z * 0.0045 + 71, seed ^ 0x5d1b, 3) - 0.5;
+  return fbm2D(x * 0.0020 - 37, z * 0.0020 + 71, seed ^ 0x5d1b, 2) - 0.5;
 }
 
-/** 生命星球湿度分区（决定沙漠/草原/森林/雨林/沼泽分布） */
+/** 生命星球大尺度生物群系域扭曲：弯曲群系边界呈现自然轮廓，同时避免高频噪声把群系切碎成多段小斑块 */
+function lifeBiomeWarpAt(x, z, seed) {
+  const wx = (fbm2D(x * 0.0020 + 41, z * 0.0020 - 67, seed ^ 0x4a7d, 2) - 0.5) * 180;
+  const wz = (fbm2D(x * 0.0020 - 59, z * 0.0020 + 29, seed ^ 0x91c3, 2) - 0.5) * 180;
+  return [x + wx, z + wz];
+}
+
+/** 将 2 八度分形噪声柔和拉伸到 [0, 1]，让干湿/亚群系两端的地貌拥有真实充足的面积 */
+function stretchBiomeNoise(value) {
+  return smooth01((value - 0.17) / 0.66);
+}
+
+/** 生命星球大尺度湿度分区（决定沙漠/草原/森林/雨林/沼泽的连片分布） */
 function lifeMoistureAt(x, z, seed) {
-  return fbm2D(x * 0.0062 + 113, z * 0.0062 - 145, seed ^ 0xbd27, 3);
+  const [wx, wz] = lifeBiomeWarpAt(x, z, seed);
+  return stretchBiomeNoise(fbm2D(wx * 0.00145 + 113, wz * 0.00145 - 145, seed ^ 0xbd27, 2));
 }
 
-/** 生命星球亚生物群系变化噪声（区分橡树/白桦/杨树/黑森林、红漠/沙漠等） */
+/** 生命星球大尺度亚生物群系变化噪声（区分阔叶林/白桦/杨树/黑森林、红漠/沙漠、沼泽流域等） */
 function lifeVariantAt(x, z, seed) {
-  return fbm2D(x * 0.0078 - 83, z * 0.0078 + 47, seed ^ 0x2e6f, 3);
+  const [wx, wz] = lifeBiomeWarpAt(x, z, seed ^ 0x1357);
+  return stretchBiomeNoise(fbm2D(wx * 0.00165 - 83, wz * 0.00165 + 47, seed ^ 0x2e6f, 2));
 }
 
 /** 极地平缓雪原的柔和微起伏（零均值，避免沿纬线形成笔直阶梯堤坝） */
@@ -445,6 +460,13 @@ export class PlanetTerrain {
     const seam = this.longitudeBlend(x);
     let height = this.rawHeightAt(x, z);
     if (seam) height = mix(height, this.rawHeightAt(x - this.surfaceSize, z), seam);
+    // 生命星球热带以低地、盆地与丘陵为主，大幅收缓高山隆起，避免热带遍布高耸雪山/岩岭。
+    if (this.planet.type === 'life' && this.surfaceSize !== null && height > 64) {
+      const tropical = this.tropicalReliefWeightAt(x, z);
+      if (tropical > 0) {
+        height = 64 + (height - 64) * mix(1, 0.44, tropical);
+      }
+    }
     if (this.polarClimateWidth) {
       const distance = Math.min(z + this.halfSize, this.halfSize - 1 - z);
       if (distance < this.polarClimateWidth) {
@@ -977,17 +999,17 @@ export class PlanetTerrain {
     const base = climate === 'frigid'
       ? WATER_TINT_FRIGID
       : climate === 'tropical' ? WATER_TINT_TROPICAL : WATER_TINT_OCEAN;
-    const riverW = smooth01((continent - 0.36) / 0.06);
+    const riverW = smooth01((continent - 0.38) / 0.04);
     let r = mix(base[0], WATER_TINT_RIVER[0], riverW);
     let g = mix(base[1], WATER_TINT_RIVER[1], riverW);
     let b = mix(base[2], WATER_TINT_RIVER[2], riverW);
     if (climate === 'tropical' || climate === 'temperate') {
-      const moisture = this.sampleAcrossLongitude(x, z, lifeMoistureAt);
+      const moisture = this.lifeEffectiveMoistureAt(x, z, climate, continent);
       const variant = this.sampleAcrossLongitude(x, z, lifeVariantAt);
-      const shallowW = smooth01((h - (seaLevel - 7)) / 4) * smooth01((seaLevel + 7 - h) / 4);
+      const shallowW = smooth01((h - (seaLevel - 7)) / 4) * smooth01((seaLevel + 9 - h) / 4);
       const swampW = climate === 'tropical'
-        ? smooth01((moisture - 0.47) / 0.06) * smooth01((0.59 - variant) / 0.06) * shallowW
-        : smooth01((moisture - 0.49) / 0.06) * smooth01((0.55 - variant) / 0.06) * shallowW;
+        ? smooth01((moisture - 0.58) / 0.08) * smooth01((0.48 - variant) / 0.08) * shallowW
+        : smooth01((moisture - 0.58) / 0.08) * smooth01((0.45 - variant) / 0.08) * shallowW;
       if (swampW > 0.001) {
         const swamp = climate === 'tropical' ? WATER_TINT_TROP_SWAMP : WATER_TINT_TEMP_SWAMP;
         r = mix(r, swamp[0], swampW);
@@ -1040,13 +1062,13 @@ export class PlanetTerrain {
     }
 
     // 若当前已在目标地貌内，先用粗网格 BFS 标记当前连通区域，再结合直线间隔检查排除同一片区。
-    const CELL = 8;
-    const PATCH_CELL_RADIUS = 30; // 覆盖半径 240 格
+    const CELL = 16;
+    const PATCH_CELL_RADIUS = 32; // 覆盖半径 512 格，适配大尺度连片地貌
     const samePatch = inTarget ? new Set() : null;
     if (inTarget) {
       const queue = [[0, 0]];
       samePatch.add('0,0');
-      for (let head = 0; head < queue.length && samePatch.size < 1600; head++) {
+      for (let head = 0; head < queue.length && samePatch.size < 2000; head++) {
         const [gx, gz] = queue[head];
         for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
           const nx = gx + dx, nz = gz + dz;
@@ -1361,6 +1383,27 @@ export class PlanetTerrain {
     return Math.max(2, Math.floor(this.shapePolarHeight(x, z, raw)));
   }
 
+  /** 生命星球等效纬度（0 为赤道，1 为极点），含跨经线连续的蜿蜒等温线扰动 */
+  effectiveLatitudeAt(x, z) {
+    if (this.surfaceSize === null) return 0;
+    if (this.outsideChart(x, z)) ({ x, z } = surfaceBlock(x, z, this.surfaceSize));
+    const rawLat = Math.abs(z + 0.5) / this.halfSize;
+    const edgeFade = rawLat <= 0.20 ? 0 : smooth01((rawLat - 0.20) / 0.08) * this.polarMaterialWeightAt(x, z);
+    return edgeFade === 0
+      ? rawLat
+      : Math.max(0, Math.min(1, rawLat + this.sampleAcrossLongitude(x, z, climateEdgeNoiseAt) * 0.045 * edgeFade));
+  }
+
+  /** 生命星球热带地形收缓权重（1 为热带核心，0 为温带/寒带），用于减少热带高山并抬高裸岩线 */
+  tropicalReliefWeightAt(x, z) {
+    if (this.planet.type !== 'life' || this.surfaceSize === null) return 0;
+    if (this.outsideChart(x, z)) ({ x, z } = surfaceBlock(x, z, this.surfaceSize));
+    const rawLat = Math.abs(z + 0.5) / this.halfSize;
+    if (rawLat <= 0.21) return 1;
+    if (rawLat >= 0.40) return 0;
+    return 1 - smooth01((this.effectiveLatitudeAt(x, z) - 0.24) / 0.13);
+  }
+
   /** 生命星球气候带：按纬度自赤道向两极依次为热带、温带、寒带，带自然蜿蜒等温线 */
   climateZoneAt(x, z) {
     if (this.planet.type !== 'life') return null;
@@ -1370,11 +1413,24 @@ export class PlanetTerrain {
     // 等温线扰动最多 ±0.0225 纬度，远离过渡带时直接返回，避免逐列生成时的噪声开销。
     if (rawLat < 0.27) return 'tropical';
     if (rawLat >= 0.705) return 'frigid';
-    const edgeFade = rawLat <= 0.22 ? 0 : smooth01((rawLat - 0.22) / 0.08) * this.polarMaterialWeightAt(x, z);
-    const effLat = rawLat + this.sampleAcrossLongitude(x, z, climateEdgeNoiseAt) * 0.045 * edgeFade;
+    const effLat = this.effectiveLatitudeAt(x, z);
     if (effLat < 0.30) return 'tropical';
     if (effLat < 0.68) return 'temperate';
     return 'frigid';
+  }
+
+  /** 生命星球综合湿度：结合大尺度湿度场、大尺度大陆性（内陆偏干/沿海偏湿）与热带信风带干湿梯度 */
+  lifeEffectiveMoistureAt(x, z, climate, continent = null) {
+    let moisture = this.sampleAcrossLongitude(x, z, lifeMoistureAt);
+    const cont = continent ?? this.sampleAcrossLongitude(x, z, continentAt);
+    // 海陆效应保持柔和，避免把中尺度的海岸起伏直接刻成碎片化的群系斑块
+    moisture -= (cont - 0.48) * 0.16;
+    // 热带内哈德莱环流微调：赤道附近略湿润（雨林/季雨林），副热带边缘略干燥（草原/沙漠）
+    if (climate === 'tropical' && this.surfaceSize !== null) {
+      const rawLat = Math.abs(z + 0.5) / this.halfSize;
+      moisture += (0.14 - rawLat) * 0.24;
+    }
+    return Math.max(0, Math.min(1, moisture));
   }
 
   /** 快速判断生命星球坐标是否属于寒带，用于海洋冻结判定 */
@@ -1387,14 +1443,21 @@ export class PlanetTerrain {
     return this.climateZoneAt(x, z) === 'frigid';
   }
 
-  /** 局部雪线高度：随气候带与噪声参差起伏，向两极随纬度收拢压低 */
+  /** 局部雪线高度：热带完全不生成雪顶高山；温带亚热带边缘向高纬平滑压低，两极进一步收拢 */
   snowLineAt(x, z) {
     if (this.outsideChart(x, z)) ({ x, z } = surfaceBlock(x, z, this.surfaceSize));
     let base = this.planet.type === 'ice' ? 76 : 86;
     if (this.planet.type === 'life' && this.surfaceSize !== null) {
-      const climate = this.climateZoneAt(x, z);
-      if (climate === 'temperate') base = 84;
-      else if (climate === 'frigid') base = 72;
+      const effLat = this.effectiveLatitudeAt(x, z);
+      if (effLat < 0.30) return Infinity;
+      if (effLat < 0.38) {
+        // 温带紧邻热带的暖亚热带边缘雪线极高，再平滑过渡到温带主雪线，避免气候带边界出现雪线断崖。
+        base = mix(142, 85, smooth01((effLat - 0.30) / 0.08));
+      } else if (effLat < 0.68) {
+        base = mix(85, 82, smooth01((effLat - 0.38) / 0.30));
+      } else {
+        base = mix(82, 72, smooth01((effLat - 0.68) / 0.06));
+      }
     }
     const pw = this.polarMaterialWeightAt(x, z);
     const line = pw === 0 ? base : base + this.sampleAcrossLongitude(x, z, snowLineOffsetAt) * pw;
@@ -1425,6 +1488,9 @@ export class PlanetTerrain {
    * - 冰封雪原生成 2~3 格积雪覆于冰层之上，并带风吹薄雪层
    */
   snowColumnAt(wx, wz, height, surface) {
+    if (this.planet.type === 'life' && this.surfaceSize !== null && this.climateZoneAt(wx, wz) === 'tropical') {
+      return null;
+    }
     if (surface === SNOW_RIDGE) {
       const slope = this.slopeAt(wx, wz, height);
       if (slope >= 3) return { snowBlocks: 0, snowCap: false, bareRock: true };
@@ -1532,13 +1598,27 @@ export class PlanetTerrain {
       }
     }
     if (height >= this.snowLineAt(x, z)) return SNOW_RIDGE;
-    if (height >= 70) {
-      if (height >= 74 && this.polarClimateAt(x, z) === 0
+    // 热带林线更高，仅少数较高山峰裸露岩石；温带与寒带保持原有岩岭海拔。
+    const rockLine = mix(70, 82, this.tropicalReliefWeightAt(x, z));
+    if (height >= rockLine) {
+      if (height >= rockLine + 4 && this.polarClimateAt(x, z) === 0
         && this.sampleAcrossLongitude(x, z, mountainGravelAt) >= 0.64) return GRAVEL_PEAK;
       return RIDGE;
     }
+    const continent = this.sampleAcrossLongitude(x, z, continentAt);
+    const climate = this.climateZoneAt(x, z);
+    let moisture = this.lifeEffectiveMoistureAt(x, z, climate, continent);
+    const variant = this.sampleAcrossLongitude(x, z, lifeVariantAt);
+    const spawnDist = Math.hypot(x - HOME_X, z - HOME_Z);
+    if (spawnDist < 64) {
+      const safe = smooth01(1 - spawnDist / 64);
+      moisture = mix(moisture, Math.max(0.56, Math.min(0.76, moisture)), safe);
+    }
+    const lowWet = height >= seaLevel && height <= seaLevel + 7;
+    const isTropicalSwamp = climate === 'tropical' && lowWet && spawnDist >= 56 && moisture >= 0.62 && variant < 0.44;
+    const isTemperateSwamp = climate === 'temperate' && lowWet && moisture >= 0.62 && variant < 0.41;
+
     if (height <= seaLevel + 3) {
-      const continent = this.sampleAcrossLongitude(x, z, continentAt);
       const patch = this.sampleAcrossLongitude(x, z, shorePatchAt);
       const rock = this.sampleAcrossLongitude(x, z, shoreRockAt);
       const inlandWater = continent >= 0.39;
@@ -1549,19 +1629,21 @@ export class PlanetTerrain {
           if (patch < 0.42) return MUD_BED;
           return SAND_BED;
         }
-        const oceanClimate = this.climateZoneAt(x, z);
-        if (oceanClimate === 'tropical') {
+        if (climate === 'tropical') {
           if (patch >= 0.76) return TROPICAL_OCEAN_ROCK;
           if (patch >= 0.52) return TROPICAL_OCEAN_GRAVEL;
           return TROPICAL_OCEAN;
         }
-        if (oceanClimate === 'temperate') {
+        if (climate === 'temperate') {
           if (patch >= 0.78) return TEMPERATE_OCEAN_ROCK;
           if (patch < 0.32) return TEMPERATE_OCEAN_SAND;
           return TEMPERATE_OCEAN;
         }
         return FROZEN_SEA;
       }
+      // 沼泽低地直接衔接水岸，不再被沙岸/乱石岸切分成零碎细带
+      if (isTropicalSwamp) return TROPICAL_SWAMP;
+      if (isTemperateSwamp) return TEMPERATE_SWAMP;
       if (!inlandWater) {
         if (patch >= 0.72 || (height <= seaLevel + 2 && rock > 0.74)) return ROCK_SHORE;
         if (height <= seaLevel + 1 && patch < 0.22) return MUD_BANK;
@@ -1572,42 +1654,33 @@ export class PlanetTerrain {
         if (height <= seaLevel + 1 && patch >= 0.39 && patch < 0.57) return COAST;
       }
     }
-    const climate = this.climateZoneAt(x, z);
-    let moisture = this.sampleAcrossLongitude(x, z, lifeMoistureAt);
-    const variant = this.sampleAcrossLongitude(x, z, lifeVariantAt);
-    const spawnDist = Math.hypot(x - HOME_X, z - HOME_Z);
-    if (spawnDist < 64) {
-      const safe = smooth01(1 - spawnDist / 64);
-      moisture = mix(moisture, Math.max(0.50, Math.min(0.68, moisture)), safe);
-    }
-    const lowWet = height <= seaLevel + 5;
 
     if (climate === 'tropical') {
-      if (lowWet && spawnDist >= 56 && moisture >= 0.50 && variant < 0.56) return TROPICAL_SWAMP;
+      if (isTropicalSwamp) return TROPICAL_SWAMP;
       if (moisture < 0.34) {
-        return moisture < 0.25 && variant >= 0.52 ? TROPICAL_RED_DESERT : TROPICAL_DESERT;
+        return variant >= 0.62 ? TROPICAL_RED_DESERT : TROPICAL_DESERT;
       }
-      if (moisture < 0.50) return TROPICAL_SAVANNA;
-      if (moisture < 0.57) return TROPICAL_SEASONAL;
+      if (moisture < 0.54) return TROPICAL_SAVANNA;
+      if (moisture < 0.70) return TROPICAL_SEASONAL;
       return TROPICAL_RAINFOREST;
     }
 
     if (climate === 'temperate') {
-      if (lowWet && moisture >= 0.52 && variant < 0.52) return TEMPERATE_SWAMP;
-      if (moisture < 0.30) return TEMPERATE_STEPPE;
+      if (isTemperateSwamp) return TEMPERATE_SWAMP;
+      if (moisture < 0.21) return TEMPERATE_STEPPE;
       if (moisture < 0.45) return TEMPERATE_PLAINS;
-      if (variant >= 0.72) return DARK_FOREST;
+      if (variant >= 0.76) return DARK_FOREST;
       if (variant >= 0.54) return POPLAR_GROVE;
-      if (variant >= 0.36) return BIRCH_FOREST;
+      if (variant >= 0.30) return BIRCH_FOREST;
       return TEMPERATE_FOREST;
     }
 
-    // 寒带（frigid）：针叶林、寒带草原、寒带苔原、冻土层
+    // 寒带（frigid）：随纬度自低向高自然过渡为针叶林/寒带草原 -> 寒带苔原 -> 冻土层 -> 极地雪原
     const polarLat = this.surfaceSize === null ? 0.75 : Math.abs(z + 0.5) / this.halfSize;
-    if (polarLat >= 0.85 && moisture < 0.32) return PERMAFROST_PLAIN;
-    if (moisture < 0.27) return variant < 0.58 ? PERMAFROST_PLAIN : TUNDRA;
-    if (moisture < 0.44) return variant < 0.45 ? TUNDRA : COLD_STEPPE;
-    if (moisture < 0.58 && variant >= 0.46) return COLD_STEPPE;
+    const coldLat = smooth01((polarLat - 0.68) / 0.24);
+    if ((coldLat >= 0.68 && moisture < 0.46) || moisture < 0.19) return PERMAFROST_PLAIN;
+    if ((coldLat >= 0.48 && moisture < 0.64) || moisture < 0.34) return TUNDRA;
+    if (moisture < 0.57) return COLD_STEPPE;
     return TAIGA;
   }
 

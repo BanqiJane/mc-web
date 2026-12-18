@@ -1084,6 +1084,128 @@ test('生命星球按纬度分布热带、温带、寒带，各气候带生成�
   }
 });
 
+test('生命星球热带完全不生成雪顶高山与积雪，高山比例显著低于温带和寒带', () => {
+  const size = 3072, half = size / 2;
+  const terrain = new PlanetTerrain(seed, createPlanet('life', 'lush'), size);
+  let tropicalCount = 0;
+  let tropicalHighPeak = 0;
+  let temperateCount = 0;
+  let temperateHighPeak = 0;
+  let temperateSnow = 0;
+  let highestTropical = { x: 0, z: 0, h: 0 };
+
+  for (let z = -half + 24; z < half - 24; z += 8) {
+    for (let x = -half; x < half; x += 8) {
+      const zone = terrain.climateZoneAt(x, z);
+      const h = terrain.heightAt(x, z);
+      const region = terrain.regionAt(x, z);
+      if (zone === 'tropical') {
+        tropicalCount++;
+        assert.notEqual(region, '雪岭', `热带不应生成雪岭 (${x},${z}, h=${h})`);
+        assert.notEqual(region, '雪原', `热带不应生成雪原 (${x},${z}, h=${h})`);
+        if (region === '岩岭' || region === '砾石山顶') tropicalHighPeak++;
+        if (h > highestTropical.h) highestTropical = { x, z, h };
+      } else if (zone === 'temperate') {
+        temperateCount++;
+        if (region === '雪岭') temperateSnow++;
+        if (region === '岩岭' || region === '砾石山顶' || region === '雪岭') temperateHighPeak++;
+      }
+    }
+  }
+
+  assert.ok(tropicalCount > 0 && temperateCount > 0);
+  assert.ok(temperateSnow > 100, `温带应继续正常生成雪顶高山 (temperateSnow=${temperateSnow})`);
+  assert.ok(
+    tropicalHighPeak / tropicalCount < (temperateHighPeak / temperateCount) * 0.4,
+    `热带高山裸岩占比应显著低于温带 (${(tropicalHighPeak / tropicalCount * 100).toFixed(2)}% vs ${(temperateHighPeak / temperateCount * 100).toFixed(2)}%)`,
+  );
+
+  // 核实热带最高峰所在区块中完全不含雪块与顶层雪
+  const pcx = Math.floor(highestTropical.x / CHUNK);
+  const pcz = Math.floor(highestTropical.z / CHUNK);
+  const peakBlocks = survey(terrain, pcx, pcz, 1).blocks;
+  assert.equal(peakBlocks[BLOCK.SNOW], 0, '热带最高峰周边区块不应生成雪块');
+  assert.equal(peakBlocks[BLOCK.SNOW_LAYER], 0, '热带最高峰周边区块不应生成顶层雪');
+
+  // 从热带出生点传送至雪岭时应跨气候带定位到温带/寒带雪山
+  const snowDest = terrain.findNearestRegion(8, 8, '雪岭');
+  assert.ok(snowDest, '应能定位到温带或寒带的雪岭');
+  assert.equal(terrain.regionAt(snowDest.x, snowDest.z), '雪岭');
+  assert.notEqual(terrain.climateZoneAt(snowDest.x, snowDest.z), 'tropical');
+});
+
+test('生命星球各大陆生物群系成片生成，具备大尺度面积且不再被高频噪声切碎', () => {
+  const size = 153600;
+  const terrain = new PlanetTerrain(seed, createPlanet('life', 'lush'), size);
+  const measureWindow = (zCenter) => {
+    const step = 16;
+    const radius = 2560;
+    const nx = (radius * 2) / step;
+    const grid = new Array(nx * nx);
+    for (let iz = 0; iz < nx; iz++) {
+      const z = zCenter - radius + iz * step + step / 2;
+      for (let ix = 0; ix < nx; ix++) {
+        const x = -radius + ix * step + step / 2;
+        grid[iz * nx + ix] = terrain.regionAt(x, z);
+      }
+    }
+    const seen = new Uint8Array(nx * nx);
+    const maxDiam = new Map();
+    for (let i = 0; i < grid.length; i++) {
+      if (seen[i]) continue;
+      const label = grid[i];
+      seen[i] = 1;
+      const stack = [i];
+      let cells = 0;
+      while (stack.length) {
+        const cur = stack.pop();
+        cells++;
+        const cx = cur % nx;
+        const cz = (cur / nx) | 0;
+        for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const x2 = cx + dx;
+          const z2 = cz + dz;
+          if (x2 < 0 || x2 >= nx || z2 < 0 || z2 >= nx) continue;
+          const next = z2 * nx + x2;
+          if (!seen[next] && grid[next] === label) {
+            seen[next] = 1;
+            stack.push(next);
+          }
+        }
+      }
+      const diam = Math.round(Math.sqrt(cells * step * step * 4 / Math.PI));
+      if (diam > (maxDiam.get(label) ?? 0)) maxDiam.set(label, diam);
+    }
+    return maxDiam;
+  };
+
+  const tropical = measureWindow(8000);
+  for (const [label, minDiam] of [
+    ['热带沙漠', 320], ['热带红漠', 260], ['热带草原', 280],
+    ['热带雨林', 300], ['热带季雨林', 220], ['热带沼泽', 140],
+  ]) {
+    assert.ok((tropical.get(label) ?? 0) >= minDiam,
+      `${label} 最大连片等效直径应不小于 ${minDiam} 格（当前 ${tropical.get(label) ?? 0}）`);
+  }
+
+  const temperate = measureWindow(38000);
+  for (const [label, minDiam] of [
+    ['温带阔叶林', 220], ['黑森林', 240], ['白桦林', 220],
+    ['杨树林', 220], ['温带草原', 280], ['温带荒原', 300], ['温带沼泽', 160],
+  ]) {
+    assert.ok((temperate.get(label) ?? 0) >= minDiam,
+      `${label} 最大连片等效直径应不小于 ${minDiam} 格（当前 ${temperate.get(label) ?? 0}）`);
+  }
+
+  const frigid = measureWindow(60000);
+  for (const [label, minDiam] of [
+    ['针叶林', 360], ['寒带草原', 240], ['寒带苔原', 280], ['冻土层', 280],
+  ]) {
+    assert.ok((frigid.get(label) ?? 0) >= minDiam,
+      `${label} 最大连片等效直径应不小于 ${minDiam} 格（当前 ${frigid.get(label) ?? 0}）`);
+  }
+});
+
 test('生命星球按气候带生成大面积海洋，冰封海洋为连续海冰并保留冰下深水', () => {
   const size = 3072, half = size / 2;
   const planet = createPlanet('life', 'lush');
