@@ -2,7 +2,7 @@
 // main.js — 入口：场景、渲染、HUD、物品栏、主循环
 // ============================================================
 import * as THREE from 'three';
-import { World, HEIGHT, CHUNK, isRandomTickable } from './world.js';
+import { World, HEIGHT, CHUNK, DEPTH, isRandomTickable } from './world.js';
 import { openVoyage, surfaceUrl, spaceUrl, archiveUrl } from './voyage.js';
 import { StarMap, SpaceHUD } from './star-map.js';
 import { SpaceFlight } from './space-flight.js';
@@ -1990,7 +1990,7 @@ function renderMiniMap() {
       const k = (j * MAP_PX + i) * 4;
       if (col) {
         // 高度明暗（越高越亮）
-        const sh = Math.min(1.15, Math.max(0.72, 0.85 + (sy - 44) * 0.003));
+        const sh = Math.min(1.15, Math.max(0.72, 0.85 + (sy - 44 - DEPTH) * 0.003));
         d[k] = col[0] * sh; d[k + 1] = col[1] * sh;
         d[k + 2] = col[2] * sh; d[k + 3] = 255;
       } else {

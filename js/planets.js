@@ -1,31 +1,31 @@
 import { BLOCK } from './block-ids.js';
 import { fbm2D, hash2, hash3, makeColumnNoise3D, valueNoise3D } from './noise.js';
 import { nearestSurfacePoint, surfaceBlock } from './surface-topology.js';
-import { CHUNK, HEIGHT, TREE_SPECIES, canSpeciesGrowGiant, pickPoplarLeaves, writeTree } from './terrain-common.js';
+import { CHUNK, DEPTH, HEIGHT, TREE_SPECIES, canSpeciesGrowGiant, pickPoplarLeaves, writeTree } from './terrain-common.js';
 
 const PLANETS = {
   life: {
-    label: '生命星球', seaLevel: 44,
+    label: '生命星球', seaLevel: 44 + DEPTH,
     atmosphere: Object.freeze({ tier: 'thick', hasAtmosphere: true, hasClouds: true, thickness: 1, density: 1.55, scaleHeight: 42, skyColor: '#87ceeb', airColor: '#78c8ee', cloudCover: 0.8 }),
   },
   mineral: {
-    label: '矿藏星球', seaLevel: -1,
+    label: '矿藏星球', seaLevel: -1 + DEPTH,
     atmosphere: Object.freeze({ tier: 'none', hasAtmosphere: false, hasClouds: false, thickness: 0, density: 0, scaleHeight: 0, skyColor: '#02050d', airColor: '#000000', cloudCover: 0 }),
   },
   ocean: {
-    label: '海洋星球', seaLevel: 58,
+    label: '海洋星球', seaLevel: 58 + DEPTH,
     atmosphere: Object.freeze({ tier: 'thick', hasAtmosphere: true, hasClouds: true, thickness: 1, density: 1.7, scaleHeight: 46, skyColor: '#87ceeb', airColor: '#7dcbff', cloudCover: 0.6 }),
   },
   desert: {
-    label: '沙漠星球', seaLevel: -1,
+    label: '沙漠星球', seaLevel: -1 + DEPTH,
     atmosphere: Object.freeze({ tier: 'none', hasAtmosphere: false, hasClouds: false, thickness: 0, density: 0, scaleHeight: 0, skyColor: '#02050d', airColor: '#000000', cloudCover: 0 }),
   },
   ice: {
-    label: '冰封星球', seaLevel: -1,
+    label: '冰封星球', seaLevel: -1 + DEPTH,
     atmosphere: Object.freeze({ tier: 'thick', hasAtmosphere: true, hasClouds: true, thickness: 0.9, density: 0.95, scaleHeight: 34, skyColor: '#aacbea', airColor: '#b5dff5', cloudCover: 0.33 }),
   },
   scorched: {
-    label: '炙热星球', seaLevel: 52,
+    label: '炙热星球', seaLevel: 52 + DEPTH,
     atmosphere: Object.freeze({ tier: 'none', hasAtmosphere: false, hasClouds: false, thickness: 0, density: 0, scaleHeight: 0, skyColor: '#1b0a07', airColor: '#000000', cloudCover: 0 }),
   },
 };
@@ -291,19 +291,74 @@ const WATERFALL_DIRECTIONS = Object.freeze(Array.from({ length: 8 }, (_, index) 
   const angle = index * Math.PI / 4;
   return Object.freeze([Math.cos(angle), Math.sin(angle)]);
 }));
-const FROZEN_SEA_HEIGHT = 46;
-export const DEEPSLATE_TOP = 28;
-const LAVA_LEVEL = 9;
-const POLAR_HEIGHT = { life: 48, mineral: 68, ocean: 36, desert: 52, ice: 78, scorched: 58 };
-// 沙漠、冰封和海洋星球同样拥有地下矿道与成脉矿藏。
+const FROZEN_SEA_HEIGHT = 46 + DEPTH;
+export const DEEPSLATE_TOP = 28 + DEPTH;
+const LAVA_LEVEL = 9 + DEPTH;
+const POLAR_HEIGHT = {
+  life: 48 + DEPTH, mineral: 68 + DEPTH, ocean: 36 + DEPTH,
+  desert: 52 + DEPTH, ice: 78 + DEPTH, scorched: 58 + DEPTH,
+};
+// 所有星球的地底都生成自然矿道；沙漠、冰封和海洋星球另外生成沿矿道壁延伸的连续矿脉。
 const MINE_TYPES = new Set(['desert', 'ice', 'ocean']);
+
+/**
+ * 矿脉配置。count 已按“矿脉只贴着矿道壁生长、总量下调”的新规则收紧；
+ * maxY 随地下整体加深同步下移。
+ */
 const ORE_VEINS = Object.freeze([
-  Object.freeze({ regular: BLOCK.COAL_ORE, deepslate: BLOCK.DEEPSLATE_COAL_ORE, count: 15, maxY: 72, minSize: 5, maxSize: 9 }),
-  Object.freeze({ regular: BLOCK.IRON_ORE, deepslate: BLOCK.DEEPSLATE_IRON_ORE, count: 11, maxY: 60, minSize: 4, maxSize: 8 }),
-  Object.freeze({ regular: BLOCK.GOLD_ORE, deepslate: BLOCK.DEEPSLATE_GOLD_ORE, count: 4, maxY: 46, minSize: 3, maxSize: 6 }),
-  Object.freeze({ regular: BLOCK.DIAMOND_ORE, deepslate: BLOCK.DEEPSLATE_DIAMOND_ORE, count: 1, chance: 0.8, maxY: 22, minSize: 3, maxSize: 5 }),
+  Object.freeze({ regular: BLOCK.COAL_ORE, deepslate: BLOCK.DEEPSLATE_COAL_ORE, count: 8, maxY: 72 + DEPTH, minSize: 5, maxSize: 9 }),
+  Object.freeze({ regular: BLOCK.IRON_ORE, deepslate: BLOCK.DEEPSLATE_IRON_ORE, count: 6, maxY: 60 + DEPTH, minSize: 4, maxSize: 8 }),
+  Object.freeze({ regular: BLOCK.GOLD_ORE, deepslate: BLOCK.DEEPSLATE_GOLD_ORE, count: 2, maxY: 46 + DEPTH, minSize: 3, maxSize: 6 }),
+  Object.freeze({ regular: BLOCK.DIAMOND_ORE, deepslate: BLOCK.DEEPSLATE_DIAMOND_ORE, count: 1, chance: 0.6, maxY: 22 + DEPTH, minSize: 3, maxSize: 5 }),
 ]);
-const MINE_TUNNEL_BAND = 0.032;
+
+/**
+ * 自然地底矿道：三组不同尺度的“双噪声带相交”管道。
+ * - 细管道（两组同尺度、不同种子）：数量多，彼此交叉形成连通节点；
+ * - 粗长管道（低频）：单条更长，贯穿大片岩层，把细管道串成网络。
+ * 三组之间两两相交，因此矿道彼此连通；band 决定管径，scale 决定长度。
+ */
+const TUNNEL_SETS = Object.freeze([
+  Object.freeze({
+    scale: 0.045, yScale: 0.075, band: 0.036,
+    a: Object.freeze({ x: 11, y: -7, z: 23, seed: 0x2c4a }),
+    b: Object.freeze({ x: -31, y: 17, z: -13, seed: 0x9f13 }),
+  }),
+  Object.freeze({
+    scale: 0.045, yScale: 0.075, band: 0.036,
+    a: Object.freeze({ x: -73, y: 29, z: 61, seed: 0x4b8e }),
+    b: Object.freeze({ x: 47, y: -43, z: -89, seed: 0xd61f }),
+  }),
+  Object.freeze({
+    scale: 0.022, yScale: 0.038, band: 0.019,
+    a: Object.freeze({ x: -57, y: 41, z: 77, seed: 0x51d3 }),
+    b: Object.freeze({ x: 93, y: -19, z: -47, seed: 0x7ac1 }),
+  }),
+]);
+// 归一化矿道距离：< 1 为矿道空腔，< TUNNEL_WALL 为紧贴矿道的岩壁壳层（矿物集中在这里）。
+const TUNNEL_WALL = 1.9;
+const TUNNEL_MIN_Y = 4;
+// 矿脉锚点最多尝试次数，以及离开岩壁壳层后允许的连续落空步数。
+const VEIN_ANCHOR_TRIES = 6;
+const VEIN_WALL_MISSES = 2;
+
+/**
+ * 矿物生成密度（每个矿脉单元的命中率）。
+ * - rock：实心岩石层，概率整体下调；
+ * - wall：矿道壁壳层，矿物集中但不至于挂满岩壁。
+ */
+const ORE_DENSITY = Object.freeze({
+  rock: Object.freeze({ mineral: 0.075, scorched: 0.07, life: 0.008, ocean: 0, desert: 0, ice: 0 }),
+  wall: Object.freeze({ mineral: 0.095, scorched: 0.09, life: 0.05, ocean: 0.075, desert: 0.075, ice: 0.075 }),
+});
+// 矿种比例（与密度无关的归一化阈值），保持各星球原有的煤/铁/金/钻石构成。
+const ORE_MIX = Object.freeze({
+  rich: Object.freeze({
+    mineral: Object.freeze({ deepDiamond: 0.075, deepGold: 0.2417, upperGold: 0.1083, iron: 0.625 }),
+    scorched: Object.freeze({ deepDiamond: 0.1, deepGold: 0.3182, upperGold: 0.1364, iron: 0.5455 }),
+  }),
+  plain: Object.freeze({ deepDiamond: 0.0789, deepGold: 0.2368, iron: 0.6842, upperGold: 0.0579, upperIron: 0.4737 }),
+});
 
 /** 小型确定性伪随机发生器：让每条矿脉的走向只取决于种子与锚点。 */
 function veinRandom(seed) {
@@ -461,10 +516,10 @@ export class PlanetTerrain {
     let height = this.rawHeightAt(x, z);
     if (seam) height = mix(height, this.rawHeightAt(x - this.surfaceSize, z), seam);
     // 生命星球热带以低地、盆地与丘陵为主，大幅收缓高山隆起，避免热带遍布高耸雪山/岩岭。
-    if (this.planet.type === 'life' && this.surfaceSize !== null && height > 64) {
+    if (this.planet.type === 'life' && this.surfaceSize !== null && height > 64 + DEPTH) {
       const tropical = this.tropicalReliefWeightAt(x, z);
       if (tropical > 0) {
-        height = 64 + (height - 64) * mix(1, 0.44, tropical);
+        height = 64 + DEPTH + (height - 64 - DEPTH) * mix(1, 0.44, tropical);
       }
     }
     if (this.polarClimateWidth) {
@@ -645,7 +700,7 @@ export class PlanetTerrain {
         if (finite && (Math.abs(x) > this.halfSize - 40 || Math.abs(z) > this.halfSize - 40)) continue;
         if (this.polarClimateWidth && this.polarClimateAt(x, z) >= 0.25) continue;
         const top = this.heightAt(x, z);
-        if (top < this.planet.seaLevel + 10 || top > 122) continue;
+        if (top < this.planet.seaLevel + 10 || top > 122 + DEPTH) continue;
         let low = top;
         let high = top;
         for (const [dx, dz] of WATERFALL_DIRECTIONS) {
@@ -682,7 +737,7 @@ export class PlanetTerrain {
           && (Math.abs(x) > this.halfSize - 40 || Math.abs(z) > this.halfSize - 40)) continue;
         if (this.polarClimateWidth && this.polarClimateAt(x, z) >= 0.25) continue;
         const top = this.heightAt(x, z);
-        if (top < minTop || top > 122) continue;
+        if (top < minTop || top > 122 + DEPTH) continue;
         for (const [dx, dz] of WATERFALL_DIRECTIONS) {
           const h2 = this.heightAt(Math.round(x + dx * 2), Math.round(z + dz * 2));
           if (top - h2 < minStepDrop) continue;
@@ -865,7 +920,7 @@ export class PlanetTerrain {
       const uplift = fbm2D((x + warpX) * 0.007 + 81, (z + warpZ) * 0.007 - 92, seed ^ 0xc538, 4);
       const fold = 1 - Math.abs(2 * fbm2D((x + warpX) * 0.015, (z + warpZ) * 0.014, seed ^ 0xb2f5, 3) - 1);
       const erosion = fbm2D(x * 0.048, z * 0.048, seed ^ 0xb58e, 2) - 0.5;
-      const rock = 34 + uplift * 44 + fold * fold * fold * 42;
+      const rock = 34 + DEPTH + uplift * 44 + fold * fold * fold * 42;
       const step = Math.floor(rock / 7) * 7;
       height = step + Math.max(0, rock - step - 2.5) * 1.55 + erosion * 6;
     } else if (type === 'scorched') {
@@ -877,7 +932,7 @@ export class PlanetTerrain {
       const ridge = 1 - Math.abs(2 * fbm2D(wx * 0.012 - 31, wz * 0.011 + 47, seed ^ 0xb7e3, 3) - 1);
       const flow = fbm2D(x * 0.027 + 17, z * 0.027 - 83, seed ^ 0x6a4d, 2) - 0.5;
       const crater = smooth01((fbm2D(x * 0.006 - 49, z * 0.006 + 29, seed ^ 0x3e71, 3) - 0.62) / 0.2);
-      height = 20 + basin * 36 + ridge ** 2.4 * 50 + flow * 8 - crater * 14;
+      height = 20 + DEPTH + basin * 36 + ridge ** 2.4 * 50 + flow * 8 - crater * 14;
 
       // 出生区抬高为黑石台地，避免第一次落地就掉进岩浆海。
       const distance = Math.hypot(x - HOME_X, z - HOME_Z);
@@ -894,7 +949,7 @@ export class PlanetTerrain {
 
       // 深海海盆与高耸火山岛链
       const islandWeight = Math.max(0, Math.min(1, (distance - 36) / 90));
-      height = 24 + basin * 24 + reef * 9 + Math.max(0, chain - 0.58) * (118 + peak * peak * 52) * islandWeight;
+      height = 24 + DEPTH + basin * 24 + reef * 9 + Math.max(0, chain - 0.58) * (118 + peak * peak * 52) * islandWeight;
       if (distance < 160) {
         const coast = fbm2D(x * 0.046 + 17, z * 0.046 - 37, seed ^ 0x31ad, 3) - 0.5;
         const island = seaLevel + 9 + reef * 8 - distance * 0.33;
@@ -908,7 +963,7 @@ export class PlanetTerrain {
       const phase = wind - Math.floor(wind);
       // 迎风坡平缓，背风坡陡，穿插风蚀台地（Mesa）
       const crest = phase < 0.68 ? phase / 0.68 : (1 - phase) / 0.32;
-      height = 36 + basin * 18 + crest * crest * (7 + basin * 20) + mesa * 24 + (warp - 0.5) * 6;
+      height = 36 + DEPTH + basin * 18 + crest * crest * (7 + basin * 20) + mesa * 24 + (warp - 0.5) * 6;
     } else if (type === 'ice') {
       // 海面以上取地形高度，海面以下用平坦冰盖做地表。
       height = FROZEN_SEA_HEIGHT + Math.max(0, frozenReliefAt(x, z, seed));
@@ -1265,24 +1320,24 @@ export class PlanetTerrain {
       }
       if (type === 'ice') {
         if (median <= FROZEN_SEA_HEIGHT + 1.5) return FROZEN_SEA_HEIGHT;
-        return Math.round(Math.max(FROZEN_SEA_HEIGHT + 2, Math.min(58, regional)));
+        return Math.round(Math.max(FROZEN_SEA_HEIGHT + 2, Math.min(58 + DEPTH, regional)));
       }
       if (type === 'ocean') {
         const seabed = trimmedMean(samples.map(h => Math.min(seaLevel - 10, h)).sort((a, b) => a - b));
-        return Math.round(Math.max(24, Math.min(seaLevel - 14, seabed)));
+        return Math.round(Math.max(24 + DEPTH, Math.min(seaLevel - 14, seabed)));
       }
       if (type === 'scorched') {
         if (median < seaLevel) {
           const lavaBed = trimmedMean(samples.map(h => Math.min(seaLevel - 3, h)).sort((a, b) => a - b));
-          return Math.round(Math.max(26, Math.min(seaLevel - 5, lavaBed)));
+          return Math.round(Math.max(26 + DEPTH, Math.min(seaLevel - 5, lavaBed)));
         }
-        return Math.round(Math.max(seaLevel + 5, Math.min(68, regional)));
+        return Math.round(Math.max(seaLevel + 5, Math.min(68 + DEPTH, regional)));
       }
       if (type === 'mineral') {
-        return Math.round(Math.max(40, Math.min(67, regional)));
+        return Math.round(Math.max(40 + DEPTH, Math.min(67 + DEPTH, regional)));
       }
       // desert
-      return Math.round(Math.max(38, Math.min(56, regional)));
+      return Math.round(Math.max(38 + DEPTH, Math.min(56 + DEPTH, regional)));
     });
   }
 
@@ -1446,24 +1501,24 @@ export class PlanetTerrain {
   /** 局部雪线高度：热带完全不生成雪顶高山；温带亚热带边缘向高纬平滑压低，两极进一步收拢 */
   snowLineAt(x, z) {
     if (this.outsideChart(x, z)) ({ x, z } = surfaceBlock(x, z, this.surfaceSize));
-    let base = this.planet.type === 'ice' ? 76 : 86;
+    let base = (this.planet.type === 'ice' ? 76 : 86) + DEPTH;
     if (this.planet.type === 'life' && this.surfaceSize !== null) {
       const effLat = this.effectiveLatitudeAt(x, z);
       if (effLat < 0.30) return Infinity;
       if (effLat < 0.38) {
         // 温带紧邻热带的暖亚热带边缘雪线极高，再平滑过渡到温带主雪线，避免气候带边界出现雪线断崖。
-        base = mix(142, 85, smooth01((effLat - 0.30) / 0.08));
+        base = mix(142 + DEPTH, 85 + DEPTH, smooth01((effLat - 0.30) / 0.08));
       } else if (effLat < 0.68) {
-        base = mix(85, 82, smooth01((effLat - 0.38) / 0.30));
+        base = mix(85 + DEPTH, 82 + DEPTH, smooth01((effLat - 0.38) / 0.30));
       } else {
-        base = mix(82, 72, smooth01((effLat - 0.68) / 0.06));
+        base = mix(82 + DEPTH, 72 + DEPTH, smooth01((effLat - 0.68) / 0.06));
       }
     }
     const pw = this.polarMaterialWeightAt(x, z);
     const line = pw === 0 ? base : base + this.sampleAcrossLongitude(x, z, snowLineOffsetAt) * pw;
     if (!this.polarClimateWidth || this.planet.type !== 'life') return line;
     const polar = this.polarClimateAt(x, z);
-    return polar > 0 ? mix(line, 62, smooth01(polar / 0.46)) : line;
+    return polar > 0 ? mix(line, 62 + DEPTH, smooth01(polar / 0.46)) : line;
   }
 
   canonicalHeightAt(x, z) {
@@ -1560,7 +1615,7 @@ export class PlanetTerrain {
       if (height < seaLevel) return SCORCHED_BED;
       if (height <= seaLevel + 2 && vent > 0.34) return MAGMA_SHORE;
       if (vent >= 0.76) return MAGMA_FIELD;
-      if (height >= 72) return rock >= 0.56 ? GRANITE_RIDGE : BASALT_RIDGE;
+      if (height >= 72 + DEPTH) return rock >= 0.56 ? GRANITE_RIDGE : BASALT_RIDGE;
       if (patch >= 0.76) return GRANITE_PLAIN;
       if (patch <= 0.24) return GRAVEL_FIELD;
       return rock >= 0.44 ? BASALT_FIELD : BLACKSTONE_PLAIN;
@@ -1568,14 +1623,14 @@ export class PlanetTerrain {
     if (type === 'mineral') {
       // 极核收拢为统一砾石盖，避免贴图最外圈颜色随经度跳变。
       const rocky = mix(0.5, this.sampleAcrossLongitude(x, z, mineralRockAt), this.polarMaterialWeightAt(x, z));
-      if (height >= 68) return rocky >= 0.72 ? ROCK_MOUNTAIN : GRAVEL_PLATEAU;
+      if (height >= 68 + DEPTH) return rocky >= 0.72 ? ROCK_MOUNTAIN : GRAVEL_PLATEAU;
       return rocky >= 0.72 ? ROCK_PLAIN : GRAVEL_PLAIN;
     }
-    if (type === 'desert') return height >= 48 ? DUNES : DUNE_VALLEY;
+    if (type === 'desert') return height >= 48 + DEPTH ? DUNES : DUNE_VALLEY;
     if (type === 'ice') {
       if (height <= FROZEN_SEA_HEIGHT) return FROZEN_SEA;
       if (height >= this.snowLineAt(x, z)) return SNOW_RIDGE;
-      if (height >= 62) return GLACIER;
+      if (height >= 62 + DEPTH) return GLACIER;
       // 用噪声的等值线在沿海低地找到蜿蜒的河道；极核内部收拢为连续雪原。
       if (height <= FROZEN_SEA_HEIGHT + 7 && this.polarClimateAt(x, z) < 0.65) {
         if (Math.abs(this.sampleAcrossLongitude(x, z, frozenRiverOffsetAt)) < 0.044) return FROZEN_RIVER;
@@ -1599,7 +1654,7 @@ export class PlanetTerrain {
     }
     if (height >= this.snowLineAt(x, z)) return SNOW_RIDGE;
     // 热带林线更高，仅少数较高山峰裸露岩石；温带与寒带保持原有岩岭海拔。
-    const rockLine = mix(70, 82, this.tropicalReliefWeightAt(x, z));
+    const rockLine = mix(70 + DEPTH, 82 + DEPTH, this.tropicalReliefWeightAt(x, z));
     if (height >= rockLine) {
       if (height >= rockLine + 4 && this.polarClimateAt(x, z) === 0
         && this.sampleAcrossLongitude(x, z, mountainGravelAt) >= 0.64) return GRAVEL_PEAK;
@@ -1782,52 +1837,76 @@ export class PlanetTerrain {
     return hash3(x >> 2, y >> 2, z >> 2, this.seed ^ 0x9a27) < 0.42;
   }
 
-  oreAt(x, y, z, type, deepslate = false) {
+  /**
+   * 分散矿物：实心岩石层概率下调（rock），紧贴矿道的岩壁壳层更集中（wall）。
+   * 矿种构成用归一化阈值决定，与密度无关，因此各星球的煤/铁/金/钻石比例保持不变。
+   */
+  oreAt(x, y, z, type, deepslate = false, inTunnelWall = false) {
     const mineral = type === 'mineral';
     const scorched = type === 'scorched';
+    const table = inTunnelWall ? ORE_DENSITY.wall : ORE_DENSITY.rock;
+    const vein = table[type] ?? table.life;
+    if (vein <= 0) return BLOCK.AIR;
     const scale = mineral ? 3 : 2;
-    const vein = mineral ? 0.24 : scorched ? 0.22 : 0.038;
     const r = hash3(Math.floor(x / scale), y >> 1, Math.floor(z / scale), this.seed ^ 0x6957);
     if (r >= vein) return BLOCK.AIR;
     if (hash3(x, y, z, this.seed ^ 0xb97e) >= 0.83) return BLOCK.AIR;
+    const u = r / vein;
 
     if (mineral || scorched) {
       // 钻石仅在深层生成；黄金在深层拥有更高的生成概率。
       // 炙热星球整体略富集钻石与黄金，但仍低于旧版矿藏星球的概率。
-      if (deepslate && r < (scorched ? 0.022 : 0.018)) return BLOCK.DEEPSLATE_DIAMOND_ORE;
-      if (deepslate && r < (scorched ? 0.070 : 0.058)) return BLOCK.DEEPSLATE_GOLD_ORE;
-      if (!deepslate && y <= 54 && r < (scorched ? 0.030 : 0.026)) return BLOCK.GOLD_ORE;
-      if (r < (scorched ? 0.12 : 0.15)) return deepslate ? BLOCK.DEEPSLATE_IRON_ORE : BLOCK.IRON_ORE;
+      const mix_ = ORE_MIX.rich[scorched ? 'scorched' : 'mineral'];
+      if (deepslate && u < mix_.deepDiamond) return BLOCK.DEEPSLATE_DIAMOND_ORE;
+      if (deepslate && u < mix_.deepGold) return BLOCK.DEEPSLATE_GOLD_ORE;
+      if (!deepslate && y <= 54 + DEPTH && u < mix_.upperGold) return BLOCK.GOLD_ORE;
+      if (u < mix_.iron) return deepslate ? BLOCK.DEEPSLATE_IRON_ORE : BLOCK.IRON_ORE;
       return deepslate ? BLOCK.DEEPSLATE_COAL_ORE : BLOCK.COAL_ORE;
     }
+    const mix_ = ORE_MIX.plain;
     if (deepslate) {
-      if (r < 0.0030) return BLOCK.DEEPSLATE_DIAMOND_ORE;
-      if (r < 0.0090) return BLOCK.DEEPSLATE_GOLD_ORE;
-      if (r < 0.026) return BLOCK.DEEPSLATE_IRON_ORE;
+      if (u < mix_.deepDiamond) return BLOCK.DEEPSLATE_DIAMOND_ORE;
+      if (u < mix_.deepGold) return BLOCK.DEEPSLATE_GOLD_ORE;
+      if (u < mix_.iron) return BLOCK.DEEPSLATE_IRON_ORE;
       return BLOCK.DEEPSLATE_COAL_ORE;
     }
-    if (y <= 48 && r < 0.0022) return BLOCK.GOLD_ORE;
-    if (y <= 64 && r < 0.018) return BLOCK.IRON_ORE;
+    if (y <= 48 + DEPTH && u < mix_.upperGold) return BLOCK.GOLD_ORE;
+    if (y <= 64 + DEPTH && u < mix_.upperIron) return BLOCK.IRON_ORE;
     return BLOCK.COAL_ORE;
   }
 
-  /** 地下矿道：两组细带噪声相交，形成蜿蜒连通的管状通道。 */
-  mineTunnelAt(wx, y, wz, blend, wrapWx) {
-    const s = this.seed;
-    const ay = y * 0.075;
-    const x = wx * 0.045;
-    const z = wz * 0.045;
-    let a = valueNoise3D(x + 11, ay - 7, z + 23, s ^ 0x2c4a);
-    let b = valueNoise3D(x - 31, ay + 17, z - 13, s ^ 0x9f13);
-    if (blend) {
-      const wrapX = wrapWx * 0.045;
-      a = mix(a, valueNoise3D(wrapX + 11, ay - 7, z + 23, s ^ 0x2c4a), blend);
-      b = mix(b, valueNoise3D(wrapX - 31, ay + 17, z - 13, s ^ 0x9f13), blend);
+  /**
+   * 自然地底矿道的归一化距离（纯函数，跨区块一致）：
+   * < 1 为矿道空腔，< TUNNEL_WALL 为紧贴矿道的岩壁壳层，其余为实心岩石。
+   * 命中任意一组管道即提前返回，避免在远离矿道的岩石里多算噪声。
+   */
+  inTunnelWallAt(wx, y, wz) {
+    if (y < TUNNEL_MIN_Y) return false;
+    const blend = this.longitudeBlend(wx);
+    const wrapWx = blend ? wx - this.surfaceSize : 0;
+    for (const set of TUNNEL_SETS) {
+      const a = this.tunnelSample(set, set.a, wx, y, wz, blend, wrapWx);
+      if (Math.abs(a - 0.5) >= set.band * TUNNEL_WALL) continue;
+      const b = this.tunnelSample(set, set.b, wx, y, wz, blend, wrapWx);
+      if (Math.abs(b - 0.5) < set.band * TUNNEL_WALL) return true;
     }
-    return Math.abs(a - 0.5) < MINE_TUNNEL_BAND && Math.abs(b - 0.5) < MINE_TUNNEL_BAND;
+    return false;
   }
 
-  /** 在沙漠、冰封和海洋星球地下生成成脉延伸的自然矿藏。 */
+  tunnelSample(set, field, wx, y, wz, blend, wrapWx) {
+    const seed = this.seed ^ field.seed;
+    const ay = y * set.yScale + field.y;
+    const z = wz * set.scale + field.z;
+    const value = valueNoise3D(wx * set.scale + field.x, ay, z, seed);
+    if (!blend) return value;
+    return mix(value, valueNoise3D(wrapWx * set.scale + field.x, ay, z, seed), blend);
+  }
+
+  /**
+   * 在沙漠、冰封和海洋星球地下生成成脉延伸的自然矿藏。
+   * 矿脉只从矿道壁壳层里发芽，并沿着岩壁生长；离开岩壁即停止，
+   * 因此矿物集中在矿道壁上，实心岩石层里几乎不再出现矿脉。
+   */
   placeOreVeins(data, bx, bz) {
     const chunks = this.surfaceSize === null ? 0 : Math.max(1, Math.round(this.surfaceSize / CHUNK));
     let tcx = Math.round(bx / CHUNK), tcz = Math.round(bz / CHUNK);
@@ -1840,6 +1919,7 @@ export class PlanetTerrain {
     const place = (wx, y, wz, regular, deepslate) => {
       const lx = wx - tx, lz = wz - tz;
       if (lx < 0 || lx >= CHUNK || lz < 0 || lz >= CHUNK || y < 2 || y >= HEIGHT) return;
+      if (!this.inTunnelWallAt(wx, y, wz)) return;
       const i = lz * CHUNK + lx + y * LAYER;
       const cur = data[i];
       if (cur === BLOCK.DEEPSLATE) data[i] = deepslate;
@@ -1850,26 +1930,43 @@ export class PlanetTerrain {
         const scx = tcx + ox, scz = tcz + oz;
         const rng = veinRandom((hash2(scx, scz, this.seed ^ 0x4d17) * 4294967296) >>> 0);
         const sbx = scx * CHUNK, sbz = scz * CHUNK;
-        const ground = this.heightAt(sbx + CHUNK / 2, sbz + CHUNK / 2);
+        // 矿脉只在地表覆盖层与水层之下的岩层里生长：取区块内最低地表再下探，保证落在矿道可能出现的深度。
+        let ground = Infinity;
+        for (let gz = 0; gz <= CHUNK; gz += 4) {
+          for (let gx = 0; gx <= CHUNK; gx += 4) {
+            ground = Math.min(ground, this.heightAt(sbx + gx, sbz + gz));
+          }
+        }
         for (const kind of ORE_VEINS) {
           const count = kind.chance ? (rng() < kind.chance ? 1 : 0) : kind.count;
           for (let n = 0; n < count; n++) {
-            const topY = Math.min(kind.maxY, Math.max(6, ground - 6));
-            let x = sbx + rng() * CHUNK;
-            let z = sbz + rng() * CHUNK;
-            let y = 5 + rng() * Math.max(1, topY - 5);
+            const topY = Math.min(kind.maxY, Math.max(6, ground - 24));
+            const steps = kind.minSize + Math.floor(rng() * (kind.maxSize - kind.minSize + 1));
             let dx = rng() * 2 - 1, dy = (rng() * 2 - 1) * 0.6, dz = rng() * 2 - 1;
             const len = Math.hypot(dx, dy, dz) || 1;
             dx /= len; dy /= len; dz /= len;
-            const steps = kind.minSize + Math.floor(rng() * (kind.maxSize - kind.minSize + 1));
+            // 锚点必须落在矿道壁壳层里，最多尝试若干次，找不到就放弃这条矿脉。
+            let x = 0, y = 0, z = 0, anchored = false;
+            for (let attempt = 0; attempt < VEIN_ANCHOR_TRIES && !anchored; attempt++) {
+              x = sbx + rng() * CHUNK;
+              z = sbz + rng() * CHUNK;
+              y = 5 + rng() * Math.max(1, topY - 5);
+              anchored = this.inTunnelWallAt(Math.floor(x), Math.floor(y), Math.floor(z));
+            }
+            if (!anchored) continue;
             let px = Math.floor(x), py = Math.floor(y), pz = Math.floor(z);
-            for (let step = 0; step < steps; step++) {
-              place(px, py, pz, kind.regular, kind.deepslate);
-              if (rng() < 0.55) {
-                const axis = Math.floor(rng() * 3);
-                const sign = rng() < 0.5 ? -1 : 1;
-                place(px + (axis === 0 ? sign : 0), py + (axis === 1 ? sign : 0),
-                  pz + (axis === 2 ? sign : 0), kind.regular, kind.deepslate);
+            let misses = 0;
+            for (let step = 0; step < steps && misses < VEIN_WALL_MISSES; step++) {
+              const inWall = this.inTunnelWallAt(px, py, pz);
+              misses = inWall ? 0 : misses + 1;
+              if (inWall) {
+                place(px, py, pz, kind.regular, kind.deepslate);
+                if (rng() < 0.55) {
+                  const axis = Math.floor(rng() * 3);
+                  const sign = rng() < 0.5 ? -1 : 1;
+                  place(px + (axis === 0 ? sign : 0), py + (axis === 1 ? sign : 0),
+                    pz + (axis === 2 ? sign : 0), kind.regular, kind.deepslate);
+                }
               }
               dx += (rng() - 0.5) * 0.5;
               dy += (rng() - 0.5) * 0.32;
@@ -1918,7 +2015,7 @@ export class PlanetTerrain {
         const surface = this.surfaceAt(wx, wz, height);
         const checkSnow = frozen
           ? height >= FROZEN_SEA_HEIGHT + 1
-          : life && (surface === SNOW_RIDGE || surface === SNOW_FIELD || surface.climate === 'frigid' || height >= 74
+          : life && (surface === SNOW_RIDGE || surface === SNOW_FIELD || surface.climate === 'frigid' || height >= 74 + DEPTH
             || (this.polarClimateWidth > 0 && height > seaLevel + 1
               && Math.min(wz + this.halfSize, this.halfSize - 1 - wz) < this.polarClimateWidth));
         const snow = checkSnow
@@ -1950,27 +2047,39 @@ export class PlanetTerrain {
         const wrapCaveCol = caveSeam && caveTop >= 3 ? makeColumnNoise3D(wrapCaveX, caveZ, 0.085, 0, caveSeed) : null;
         const basaltCol = stoneTop > 2 ? makeColumnNoise3D(wx * 0.052 + 17, wz * 0.052 + 43, 0.043, -29, this.seed ^ 0x6b3f) : null;
         const gravelCol = stoneTop > 2 ? makeColumnNoise3D(wx * 0.08 + 13, wz * 0.08 + 29, 0.12, -7, this.seed ^ 0x5f2b) : null;
-        const tunnelA = mine && caveTop >= 4 ? makeColumnNoise3D(wx * 0.045 + 11, wz * 0.045 + 23, 0.075, -7, this.seed ^ 0x2c4a) : null;
-        const tunnelB = mine && caveTop >= 4 ? makeColumnNoise3D(wx * 0.045 - 31, wz * 0.045 - 13, 0.075, 17, this.seed ^ 0x9f13) : null;
-        const wrapTunnelA = caveSeam && tunnelA ? makeColumnNoise3D(wrapWx * 0.045 + 11, wz * 0.045 + 23, 0.075, -7, this.seed ^ 0x2c4a) : null;
-        const wrapTunnelB = caveSeam && tunnelB ? makeColumnNoise3D(wrapWx * 0.045 - 31, wz * 0.045 - 13, 0.075, 17, this.seed ^ 0x9f13) : null;
+        // 自然矿道：三组不同尺度的管道，所有星球的地底都会生成。
+        const tunnelCols = caveTop >= TUNNEL_MIN_Y ? TUNNEL_SETS.map((set) => {
+          const seed = this.seed;
+          return {
+            set,
+            a: makeColumnNoise3D(wx * set.scale + set.a.x, wz * set.scale + set.a.z, set.yScale, set.a.y, seed ^ set.a.seed),
+            b: makeColumnNoise3D(wx * set.scale + set.b.x, wz * set.scale + set.b.z, set.yScale, set.b.y, seed ^ set.b.seed),
+            wrapA: caveSeam ? makeColumnNoise3D(wrapWx * set.scale + set.a.x, wz * set.scale + set.a.z, set.yScale, set.a.y, seed ^ set.a.seed) : null,
+            wrapB: caveSeam ? makeColumnNoise3D(wrapWx * set.scale + set.b.x, wz * set.scale + set.b.z, set.yScale, set.b.y, seed ^ set.b.seed) : null,
+          };
+        }) : null;
         data[column] = BLOCK.BEDROCK;
 
         for (let y = 1; y <= stoneTop; y++) {
           const deepslate = this.isDeepslateAt(wx, y, wz);
+          // 矿道归一化距离：< 1 掏空成矿道，< TUNNEL_WALL 记为紧贴矿道的岩壁。
+          let tunnelMetric = Infinity;
+          if (tunnelCols && y >= TUNNEL_MIN_Y && y <= caveTop) {
+            for (const col of tunnelCols) {
+              const a = col.wrapA ? mix(col.a(y), col.wrapA(y), caveSeam) : col.a(y);
+              const da = Math.abs(a - 0.5) / col.set.band;
+              if (da >= TUNNEL_WALL) continue;
+              const b = col.wrapB ? mix(col.b(y), col.wrapB(y), caveSeam) : col.b(y);
+              const m = Math.max(da, Math.abs(b - 0.5) / col.set.band);
+              if (m < tunnelMetric) tunnelMetric = m;
+              if (m < 1) break;
+            }
+          }
           if (y >= 3 && y <= caveTop) {
             const density = caveCol(y);
             const joined = wrapCaveCol ? mix(density, wrapCaveCol(y), caveSeam) : density;
             const threshold = deepslate ? caveThreshold - 0.03 : caveThreshold;
-            let tunneled = false;
-            if (tunnelA && y >= 4) {
-              const a = wrapTunnelA ? mix(tunnelA(y), wrapTunnelA(y), caveSeam) : tunnelA(y);
-              if (Math.abs(a - 0.5) < MINE_TUNNEL_BAND) {
-                const b = wrapTunnelB ? mix(tunnelB(y), wrapTunnelB(y), caveSeam) : tunnelB(y);
-                tunneled = Math.abs(b - 0.5) < MINE_TUNNEL_BAND;
-              }
-            }
-            if (joined > threshold || tunneled) {
+            if (joined > threshold || tunnelMetric < 1) {
               if (y <= LAVA_LEVEL) data[column + y * LAYER] = BLOCK.LAVA;
               continue;
             }
@@ -1980,7 +2089,7 @@ export class PlanetTerrain {
               continue;
             }
           }
-          const ore = mine ? 0 : this.oreAt(wx, y, wz, type, deepslate);
+          const ore = this.oreAt(wx, y, wz, type, deepslate, tunnelMetric < TUNNEL_WALL);
           if (ore) {
             data[column + y * LAYER] = ore;
             continue;

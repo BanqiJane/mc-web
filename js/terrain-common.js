@@ -4,7 +4,9 @@ import {
 import { hash2 } from './noise.js';
 
 export const CHUNK = 16;
-export const HEIGHT = 192;
+// 地底在原有基础上整体加深 60 格：所有地形高度、海平面与地下分层同步下移。
+export const DEPTH = 60;
+export const HEIGHT = 192 + DEPTH;
 
 /**
  * 构建非均匀远景 LOD 采样轴（以区块坐标为单位）：

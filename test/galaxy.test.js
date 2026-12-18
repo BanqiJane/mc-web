@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { createGalaxy, findBody, GALAXY_CELL_SIZE, PLANET_SIZE_SCALE, planetMoons } from '../js/galaxy.js';
+import { createGalaxy, findBody, GALAXY_CELL_SIZE, MAX_PLANET_SIZE, PLANET_SIZE_SCALE, planetMoons } from '../js/galaxy.js';
 import { CHUNK } from '../js/terrain-common.js';
 
 test('恒星系、星图位置和行星地址由同一个种子稳定生成', () => {
@@ -9,7 +9,7 @@ test('恒星系、星图位置和行星地址由同一个种子稳定生成', ()
   assert.deepEqual(createGalaxy(12345), galaxy);
   assert.notDeepEqual(createGalaxy(12346).systems, galaxy.systems);
   assert.equal(galaxy.systems.length, 25);
-  // 未变为新增星球类型的行星，其地址、相对尺寸比例、轨道和地形种子继续沿用旧版数据。
+  // 未变为新增星球类型的行星，其地址、轨道和地形种子继续沿用旧版数据；尺寸按新的上限重新抽取。
   const existingSystems = galaxy.systems.map(({ moons: _moons, ...system }) => ({
     ...system,
     planets: system.planets
@@ -21,7 +21,7 @@ test('恒星系、星图位置和行星地址由同一个种子稳定生成', ()
       })),
   }));
   const fingerprint = createHash('sha256').update(JSON.stringify(existingSystems)).digest('hex');
-  assert.equal(fingerprint, 'fab1e233677e38522a1b59b7f1c2bdf23e732f2a1d5099ba7d15d0bd9190ae53');
+  assert.equal(fingerprint, '9f09e65a37c65035aff9cf17356e2e873a4dce96f73061159d2f0ce7df924be7');
   const systemIds = new Set(galaxy.systems.map(system => system.id));
   const systemNames = new Set(galaxy.systems.map(system => system.name));
   assert.equal(systemIds.size, galaxy.systems.length);
@@ -131,7 +131,7 @@ test('所有生命星球位于各自恒星的宜居带，轨道有序且地表�
           assert.equal(planet, planets.at(-1));
         }
         if (planet.config.type === 'scorched') assert.ok(planet.orbitAU < zone.inner);
-        assert.ok(planet.sizeBlocks >= 1024 * PLANET_SIZE_SCALE && planet.sizeBlocks <= 4096 * PLANET_SIZE_SCALE);
+        assert.ok(planet.sizeBlocks >= 1024 * PLANET_SIZE_SCALE && planet.sizeBlocks <= MAX_PLANET_SIZE);
         assert.equal(planet.sizeBlocks % (CHUNK * 2), 0);
         assert.ok(planet.angle >= 0 && planet.angle < Math.PI * 2);
       }

@@ -1,4 +1,4 @@
-import { findBody, planetMoons } from './galaxy.js';
+import { findBody, planetMoons, systemBodies } from './galaxy.js';
 import {
   bodyOrientation, moonOrbitBasis, orbitAngle, orbitAngularSpeed, planetOrbitBasis,
 } from './orbits.js';
@@ -21,7 +21,11 @@ export function spaceSystemPosition(system) {
 export function spaceSystemRadius(system) {
   const { luminosity, temperature } = system.star;
   // 恒星与行星按同一比例整体再放大 3 倍，始终明显大于行星，同时给内圈行星留出可飞行的日冕空间。
-  return (36 + 45 * Math.sqrt(luminosity) * (5772 / temperature) ** 2) * 3;
+  const base = (36 + 45 * Math.sqrt(luminosity) * (5772 / temperature) ** 2) * 3;
+  // 星球尺寸上限放大后，恒星仍需明显大于系内最大的天体，否则轨道视图会出现行星包住恒星。
+  const largest = systemBodies(system)
+    .reduce((max, body) => Math.max(max, spacePlanetEntryRadius(body)), 0);
+  return Math.max(base, largest * 1.6);
 }
 
 export function spaceMoonOrbit(system, moon) {

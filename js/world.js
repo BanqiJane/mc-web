@@ -9,13 +9,13 @@ import {
 } from './blocks.js';
 import { getShapeBoxes, getChestPair, mirrorBlockFacing, FACING_DIRS } from './shapes.js';
 import { waterCornerHeights, lavaCornerHeights } from './water.js';
-import { CHUNK, HEIGHT } from './terrain-common.js';
+import { CHUNK, DEPTH, HEIGHT } from './terrain-common.js';
 import { createPlanet, PlanetTerrain } from './planets.js';
 import { LegacyTerrain, LEGACY_PLANET } from './legacy-terrain.js';
 import { restoreSurface, restoreSurfaceSteps } from './surface-storage.js';
 import { nearestSurfacePoint, surfaceBlock, surfacePoint, wrapSurfaceX } from './surface-topology.js';
 
-export { CHUNK, HEIGHT };
+export { CHUNK, DEPTH, HEIGHT };
 
 /** 会响应随机刻的方块（未成熟作物 / 树苗 / 树叶凋零），用于按 16³ section 统计 */
 export function isRandomTickable(id) {

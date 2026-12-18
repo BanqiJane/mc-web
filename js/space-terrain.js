@@ -1,5 +1,6 @@
 import { BLOCK } from './block-ids.js';
 import { PlanetTerrain } from './planets.js';
+import { DEPTH } from './terrain-common.js';
 
 // 贴图在进入局部星系时生成，保留海岸轮廓即可。
 const MAP_WIDTH = 128;
@@ -30,7 +31,7 @@ export function sampleVisibleTerrain(terrain, x, z, sample = {}) {
   const { type, seaLevel } = terrain.planet;
   const elevation = terrain.heightAt(x, z);
   let palette = ROCK;
-  let blend = (elevation - 14) / 42;
+  let blend = (elevation - 14 - DEPTH) / 42;
   sample.y = elevation + 1;
   sample.top = BLOCK.STONE;
   sample.treeChance = 0;
@@ -63,7 +64,7 @@ export function sampleVisibleTerrain(terrain, x, z, sample = {}) {
       blend = (elevation - seaLevel) / 23;
     } else if (surface.top === BLOCK.SAND) {
       palette = type === 'desert' || surface.label === '热带沙漠' ? DUNES : BEACH;
-      blend = type === 'desert' ? (elevation - 11) / 23 : (elevation - seaLevel) / 14;
+      blend = type === 'desert' ? (elevation - 11 - DEPTH) / 23 : (elevation - seaLevel) / 14;
     } else if (surface.top === BLOCK.RED_SAND) {
       palette = RED_SAND;
       blend = (elevation - seaLevel) / 18;

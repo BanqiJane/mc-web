@@ -24,17 +24,27 @@ const ORBIT_NAMES = ['Ⅰ', 'Ⅱ', 'Ⅲ', 'Ⅳ', 'Ⅴ', 'Ⅵ', 'Ⅶ'];
 const MOON_NAMES = ['卫一', '卫二', '卫三', '卫四'];
 const HOME_NAMES = ['赤砂', '青屿', '远潮', '灰脊', '寒镜'];
 export const PLANET_SIZE_SCALE = 50;
+// 星球尺寸上限在原有基础上再放大十倍（程序生成的行星与卫星同比例）。
+// 家园星系是手工编排的起始星系，保持原有尺寸，避免改变青屿的轨道比例与日食天象。
+export const MAX_SIZE_SCALE = 10;
 const MIN_MOON_SIZE = 512 * PLANET_SIZE_SCALE;
-const MAX_MOON_SIZE = 1536 * PLANET_SIZE_SCALE;
+const MAX_MOON_SIZE = 1536 * PLANET_SIZE_SCALE * MAX_SIZE_SCALE;
+const HOME_MAX_MOON_SIZE = 1536 * PLANET_SIZE_SCALE;
+const MIN_PLANET_SIZE = 1024 * PLANET_SIZE_SCALE;
+export const MAX_PLANET_SIZE = 4096 * PLANET_SIZE_SCALE * MAX_SIZE_SCALE;
+const HOME_MAX_PLANET_SIZE = 4096 * PLANET_SIZE_SCALE;
 const HOME_TYPES = ['desert', 'life', 'ocean', 'mineral'];
-const SIZE_RANGES = {
+const BASE_SIZE_RANGES = Object.freeze({
   life: [2560 * PLANET_SIZE_SCALE, 4096 * PLANET_SIZE_SCALE],
   mineral: [1024 * PLANET_SIZE_SCALE, 2944 * PLANET_SIZE_SCALE],
   ocean: [2816 * PLANET_SIZE_SCALE, 4096 * PLANET_SIZE_SCALE],
   desert: [1536 * PLANET_SIZE_SCALE, 3328 * PLANET_SIZE_SCALE],
   ice: [2048 * PLANET_SIZE_SCALE, 3584 * PLANET_SIZE_SCALE],
   scorched: [1280 * PLANET_SIZE_SCALE, 3072 * PLANET_SIZE_SCALE],
-};
+});
+const SIZE_RANGES = Object.freeze(Object.fromEntries(
+  Object.entries(BASE_SIZE_RANGES).map(([type, [min, max]]) => [type, [min, max * MAX_SIZE_SCALE]]),
+));
 const TAU = Math.PI * 2;
 const SIZE_STEP = CHUNK * 2 * PLANET_SIZE_SCALE;
 const UINT32_RANGE = 2 ** 32;
@@ -81,14 +91,13 @@ function chooseMoonTerrain(inHabitableZone, roll) {
   return 'life';
 }
 
-function createMoons(seed, systemIndex, planet, orbitIndex, isHomePlanet, zone) {
+function createMoons(seed, systemIndex, planet, orbitIndex, isHomePlanet, zone, home = false) {
   const roll = (channel) => hash3(systemIndex, orbitIndex, channel, seed ^ 0x6a09e667);
-  const sizeNorm = Math.max(0, Math.min(1, (planet.sizeBlocks - 1024 * PLANET_SIZE_SCALE) / ((4096 - 1024) * PLANET_SIZE_SCALE)));
+  const maxPlanetSize = home ? HOME_MAX_PLANET_SIZE : MAX_PLANET_SIZE;
+  const sizeNorm = Math.max(0, Math.min(1, (planet.sizeBlocks - MIN_PLANET_SIZE) / (maxPlanetSize - MIN_PLANET_SIZE)));
   const hasMoonChance = 0.25 + 0.60 * sizeNorm;
   if (!isHomePlanet && roll(1) >= hasMoonChance) return [];
-  const maxMoons = planet.sizeBlocks < 1792 * PLANET_SIZE_SCALE ? 1
-    : planet.sizeBlocks < 2816 * PLANET_SIZE_SCALE ? 2
-    : planet.sizeBlocks < 3584 * PLANET_SIZE_SCALE ? 3 : 4;
+  const maxMoons = sizeNorm < 0.25 ? 1 : sizeNorm < 0.58 ? 2 : sizeNorm < 0.83 ? 3 : 4;
   let count = 1;
   for (let m = 1; m < maxMoons; m++) {
     if (roll(10 + m) < 0.22 + 0.44 * sizeNorm) count++;
@@ -96,7 +105,8 @@ function createMoons(seed, systemIndex, planet, orbitIndex, isHomePlanet, zone) 
   }
   const maxForHost = Math.max(
     MIN_MOON_SIZE,
-    Math.min(MAX_MOON_SIZE, Math.floor(planet.sizeBlocks * 0.45 / SIZE_STEP) * SIZE_STEP),
+    Math.min(home ? HOME_MAX_MOON_SIZE : MAX_MOON_SIZE,
+      Math.floor(planet.sizeBlocks * 0.45 / SIZE_STEP) * SIZE_STEP),
   );
   const steps = Math.floor((maxForHost - MIN_MOON_SIZE) / SIZE_STEP);
   const sizeExponent = 1.35 - 0.65 * sizeNorm;
@@ -216,7 +226,7 @@ function createSystem(seed, index, x, y, z, identity) {
       }
     }
     const isHomePlanet = home && type === 'life';
-    const [minSize, maxSize] = SIZE_RANGES[type];
+    const [minSize, maxSize] = (home ? BASE_SIZE_RANGES : SIZE_RANGES)[type];
     const sizeBlocks = isHomePlanet ? 3072 * PLANET_SIZE_SCALE
       : minSize + Math.floor(roll(3) * (1 + (maxSize - minSize) / SIZE_STEP)) * SIZE_STEP;
     return Object.freeze({
@@ -236,7 +246,7 @@ function createSystem(seed, index, x, y, z, identity) {
     });
   });
   const moons = planets.flatMap((planet, orbitIndex) =>
-    createMoons(seed, index, planet, orbitIndex, home && planet.config.type === 'life', zone),
+    createMoons(seed, index, planet, orbitIndex, home && planet.config.type === 'life', zone, home),
   );
   const id = identity?.id ?? (home ? 'home' : `s${index}`);
   return Object.freeze({

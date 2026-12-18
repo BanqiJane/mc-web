@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { BLOCK } from './block-ids.js';
-import { CHUNK, buildDistantAxis } from './terrain-common.js';
+import { CHUNK, DEPTH, buildDistantAxis } from './terrain-common.js';
 
 export { buildDistantAxis };
 
@@ -163,7 +163,7 @@ export class DistantTerrain {
         const b = base[2] + (LEAF_COLOR[2] - base[2]) * canopy;
         const altShade = waterfallTop !== null ? 0.94
           : liquid ? (lavaSea ? 1 : 0.94)
-            : Math.max(0.76, Math.min(1.12, 0.86 + (y - 44) * 0.004));
+            : Math.max(0.76, Math.min(1.12, 0.86 + (y - 44 - DEPTH) * 0.004));
         cols[idx] = Math.min(1, r * altShade);
         cols[idx + 1] = Math.min(1, g * altShade);
         cols[idx + 2] = Math.min(1, b * altShade);

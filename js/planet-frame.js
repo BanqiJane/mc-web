@@ -1,8 +1,8 @@
 import { nearestSurfacePoint, surfacePoint, wrapSurfaceX } from './surface-topology.js';
 import { rotateBodyVector, unrotateBodyVector } from './orbits.js';
-import { HEIGHT } from './terrain-common.js';
+import { HEIGHT, DEPTH } from './terrain-common.js';
 
-export const SURFACE_DATUM = 44;
+export const SURFACE_DATUM = 44 + DEPTH;
 export const SURFACE_EYE = 1.62;
 export const ROLL_LEVEL_ALTITUDE = HEIGHT - 16;
 export const HANDOFF_ALTITUDE = HEIGHT + 88;

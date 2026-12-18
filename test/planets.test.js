@@ -10,7 +10,7 @@ import { LegacyTerrain } from '../js/legacy-terrain.js';
 import { atmosphereStrength, createPlanet, PlanetTerrain } from '../js/planets.js';
 import { surfaceBlock } from '../js/surface-topology.js';
 import { buildOrbitalSurfaceMap, sampleVisibleTerrain } from '../js/space-terrain.js';
-import { CHUNK, HEIGHT, TREE_SPECIES, findGiantSaplingOrigin, growSaplingAt } from '../js/terrain-common.js';
+import { CHUNK, DEPTH, HEIGHT, TREE_SPECIES, findGiantSaplingOrigin, growSaplingAt } from '../js/terrain-common.js';
 import { LEAF_TILE_INDEX, LEAF_TILE_UV, LEAF_FROND_A_UV, LEAF_FROND_B_UV } from '../js/leaf-textures.js';
 
 const seed = 12345;
@@ -213,7 +213,7 @@ test('深层世界高度扩展，钻石仅在深层生成且黄金在深层概�
       }
     }
   }
-  assert.ok(maxH > 72, `山脉高度应显著提升 (maxH=${maxH})`);
+  assert.ok(maxH > 72 + DEPTH, `山脉高度应显著提升 (maxH=${maxH})`);
   assert.equal(upperDiamond, 0, '钻石不应在浅层生成');
   assert.ok(deepDiamond > 0, '深层应生成深层钻石矿石');
   assert.ok(deepGold / deepRock > upperGold / upperRock, '黄金在深层应拥有更高的生成概率');
@@ -280,7 +280,7 @@ test('沙漠、冰封和海洋星球地下自然生成连续矿脉与矿道，�
   ]);
   const radius = 1;
   const size = CHUNK * (2 * radius + 1);
-  const maxH = 100;
+  const maxH = HEIGHT;
 
   for (const type of ['desert', 'ice', 'ocean']) {
     for (const s of [seed, 7919]) {
@@ -289,6 +289,7 @@ test('沙漠、冰封和海洋星球地下自然生成连续矿脉与矿道，�
       const grid = new Uint8Array(size * size * maxH);
       let undergroundAir = 0;
       let oreBlocks = 0;
+      let oreOutsideWall = 0;
 
       for (let cz = -radius; cz <= radius; cz++) {
         for (let cx = -radius; cx <= radius; cx++) {
@@ -308,6 +309,7 @@ test('沙漠、冰封和海洋星球地下自然生成连续矿脉与矿道，�
                   const gz = wz + radius * CHUNK;
                   grid[(y * size + gz) * size + gx] = 1;
                   oreBlocks++;
+                  if (!terrain.inTunnelWallAt(wx, y, wz)) oreOutsideWall++;
                 }
                 if (y >= 3 && y <= height - 8 && (id === BLOCK.AIR || id === BLOCK.LAVA)) undergroundAir++;
               }
@@ -336,8 +338,9 @@ test('沙漠、冰封和海洋星球地下自然生成连续矿脉与矿道，�
         }
       }
 
-      assert.ok(undergroundAir > 2000, `${type}(${s}) 地下应有自然矿道与洞穴 (air=${undergroundAir})`);
+      assert.ok(undergroundAir > 12000, `${type}(${s}) 地下应有更多更长的自然矿道与洞穴 (air=${undergroundAir})`);
       assert.ok(oreBlocks > 1200, `${type}(${s}) 地下应有自然矿脉 (ore=${oreBlocks})`);
+      assert.equal(oreOutsideWall, 0, `${type}(${s}) 矿物应全部集中在矿道壁上，实心岩石层不再生成矿脉`);
 
       const seen = new Uint8Array(grid.length);
       let largest = 0;
@@ -364,7 +367,7 @@ test('沙漠、冰封和海洋星球地下自然生成连续矿脉与矿道，�
         if (count >= 5) largeClusters++;
       }
       assert.ok(largeClusters > 60, `${type}(${s}) 应形成多条连续矿脉`);
-      assert.ok(largest >= 20, `${type}(${s}) 应存在较长的主矿脉 (largest=${largest})`);
+      assert.ok(largest >= 15, `${type}(${s}) 应存在沿矿道壁延伸的主矿脉 (largest=${largest})`);
     }
   }
 });
@@ -532,8 +535,9 @@ test('旧存档使用的基础区块与原版生成器一致', () => {
   );
 });
 
-test('高山可自然突破 119 格且山顶不会被强行削平', () => {
-  for (const [type, testSeed, minPeak] of [['life', seed, 140], ['ice', 3, 135]]) {
+test('高山可自然突破旧上限且山顶不会被强行削平', () => {
+  const oldCap = 118 + DEPTH;
+  for (const [type, testSeed, minPeak] of [['life', seed, 140 + DEPTH], ['ice', 3, 135 + DEPTH]]) {
     const terrain = new PlanetTerrain(testSeed, createPlanet(type));
     let peak = { x: 0, z: 0, h: 0 };
     let countAt118 = 0;
@@ -541,13 +545,13 @@ test('高山可自然突破 119 格且山顶不会被强行削平', () => {
     for (let z = -1536; z < 1536; z += 8) {
       for (let x = -1536; x < 1536; x += 8) {
         const h = terrain.heightAt(x, z);
-        if (h === 118) countAt118++;
-        if (h > 118) countAbove118++;
+        if (h === oldCap) countAt118++;
+        if (h > oldCap) countAbove118++;
         if (h > peak.h) peak = { x, z, h };
       }
     }
     assert.ok(peak.h >= minPeak, `${type} 星球主峰高度应突破旧上限 (${peak.h} < ${minPeak})`);
-    assert.ok(countAbove118 > countAt118 * 4, `${type} 星球不应在 y=118 堆积截断平台`);
+    assert.ok(countAbove118 > countAt118 * 4, `${type} 星球不应在 y=${oldCap} 堆积截断平台`);
 
     const cx = Math.floor(peak.x / CHUNK);
     const cz = Math.floor(peak.z / CHUNK);
@@ -590,7 +594,7 @@ test('高山参照原版生成多格厚雪块、陡崖裸岩与雪线顶层雪',
           const h = terrain.heightAt(wx, wz);
           const snowLine = terrain.snowLineAt(wx, wz);
           const col = lz * CHUNK + lx;
-          if (h >= 70 && h < snowLine && terrain.surfaceAt(wx, wz, h).top === BLOCK.GRAVEL) gravelPeaks++;
+          if (h >= 70 + DEPTH && h < snowLine && terrain.surfaceAt(wx, wz, h).top === BLOCK.GRAVEL) gravelPeaks++;
           let snowCount = 0;
           for (let y = h; y > 0 && data[y * columnsPerChunk + col] === BLOCK.SNOW; y--) {
             snowCount++;
@@ -734,7 +738,7 @@ test('生命星球生成 3~4 处山间瀑布，其他星球没有瀑布', () => 
     for (const site of sites) {
       assert.ok(site.top - site.bottom >= 8, '瀑布落差应不少于 8 格');
       assert.ok(site.bottom >= terrain.planet.seaLevel + 2, '瀑底应高于海平面，避免倒灌进海');
-      assert.ok(site.top <= 122, '瀑布源头不应超出山顶高度上限');
+      assert.ok(site.top <= 122 + DEPTH, '瀑布源头不应超出山顶高度上限');
       for (const other of sites) {
         if (other === site) continue;
         assert.ok(Math.hypot(other.x - site.x, other.z - site.z) >= 150, '两处瀑布应保持足够间距');
@@ -967,8 +971,8 @@ test('全部星球类型的两极均平滑贴合当地基准地貌，无人工�
           else sawScorchedBasaltPole = true;
         }
         if (type === 'ice') {
-          assert.ok(poleHeight >= 46 && poleHeight <= 58,
-            `冰封星球极点不应再拔起 78 格高雪墙 (poleHeight=${poleHeight})`);
+          assert.ok(poleHeight >= 46 + DEPTH && poleHeight <= 58 + DEPTH,
+            `冰封星球极点不应再拔起高雪墙 (poleHeight=${poleHeight})`);
         }
         if (type === 'ocean') {
           assert.ok(poleHeight < seaLevel - 12, '海洋星球极点应保持深海海盆');
@@ -996,7 +1000,7 @@ test('全部星球类型的两极均平滑贴合当地基准地貌，无人工�
         }
 
         assert.ok(maxSlope <= 3, `${type} 星球 (seed=${s}) 极区坡度应平缓自然 (maxSlope=${maxSlope})`);
-        if (poleHeight > 46 || type !== 'ice') {
+        if (poleHeight > 46 + DEPTH || type !== 'ice') {
           assert.ok(variedNearPole > 8, `${type} 星球 (seed=${s}) 极线外围应呈二维自然起伏而非宽平顶直堤`);
         }
       }
@@ -1589,4 +1593,85 @@ test('高清树叶图集槽位与 UV 完整覆盖全部 11 种树叶方块且互
     }
   }
   assert.equal(seenSlots.size, 11);
+});
+
+test('所有星球的地底都生成相互连通、更长更多的自然矿道，矿物集中在矿道壁且实心岩层降概率', () => {
+  const oreIds = new Set([
+    BLOCK.COAL_ORE, BLOCK.IRON_ORE, BLOCK.GOLD_ORE, BLOCK.DIAMOND_ORE,
+    BLOCK.DEEPSLATE_COAL_ORE, BLOCK.DEEPSLATE_IRON_ORE,
+    BLOCK.DEEPSLATE_GOLD_ORE, BLOCK.DEEPSLATE_DIAMOND_ORE,
+  ]);
+  const radius = 1;
+  const size = CHUNK * (2 * radius + 1);
+
+  for (const type of planetTypes) {
+    const terrain = new PlanetTerrain(seed, createPlanet(type));
+    const grid = new Uint8Array(size * size * HEIGHT);
+    let undergroundAir = 0, wallOre = 0, rockOre = 0, wallRock = 0, solidRock = 0;
+
+    for (let cz = -radius; cz <= radius; cz++) {
+      for (let cx = -radius; cx <= radius; cx++) {
+        const chunk = generate(terrain, cx, cz);
+        for (let z = 0; z < CHUNK; z++) {
+          for (let x = 0; x < CHUNK; x++) {
+            const wx = cx * CHUNK + x;
+            const wz = cz * CHUNK + z;
+            const height = terrain.heightAt(wx, wz);
+            const column = z * CHUNK + x;
+            for (let y = 3; y <= height - 8; y++) {
+              const id = chunk[column + y * columnsPerChunk];
+              const inWall = terrain.inTunnelWallAt(wx, y, wz);
+              if (id === BLOCK.AIR || id === BLOCK.LAVA) {
+                undergroundAir++;
+                grid[(y * size + wz + radius * CHUNK) * size + wx + radius * CHUNK] = 1;
+              } else if (oreIds.has(id)) {
+                if (inWall) wallOre++; else rockOre++;
+              } else if (id === BLOCK.STONE || id === BLOCK.DEEPSLATE) {
+                if (inWall) wallRock++; else solidRock++;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // 地下空腔的最大连通网络：矿道彼此相连，而不是一堆互不相干的小洞。
+    const seen = new Uint8Array(grid.length);
+    let largest = 0;
+    for (let start = 0; start < grid.length; start++) {
+      if (!grid[start] || seen[start]) continue;
+      const stack = [start];
+      seen[start] = 1;
+      let count = 0;
+      while (stack.length) {
+        const j = stack.pop();
+        count++;
+        const gx = j % size;
+        const gz = Math.floor(j / size) % size;
+        const y = Math.floor(j / (size * size));
+        for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0], [0, -1, 0]]) {
+          const nx = gx + dx, ny = y + dy, nz = gz + dz;
+          if (nx < 0 || nx >= size || nz < 0 || nz >= size || ny < 0 || ny >= HEIGHT) continue;
+          const k = (ny * size + nz) * size + nx;
+          if (grid[k] && !seen[k]) { seen[k] = 1; stack.push(k); }
+        }
+      }
+      if (count > largest) largest = count;
+    }
+
+    assert.ok(undergroundAir > 15000, `${type} 星球地下应有更多更长的自然矿道 (air=${undergroundAir})`);
+    assert.ok(largest > 10000, `${type} 星球矿道应相互连通成网 (largest=${largest})`);
+
+    if (type === 'desert' || type === 'ice' || type === 'ocean') {
+      assert.equal(rockOre, 0, `${type} 星球实心岩石层不应再生成矿物`);
+    } else {
+      const rockDensity = rockOre / Math.max(1, solidRock);
+      const wallDensity = wallOre / Math.max(1, wallRock);
+      // 矿藏与炙热星球本来就是富矿星球，只要求实心岩层明显低于旧版（矿物星球约 27%、炙热星球约 24%）。
+      const rockLimit = type === 'mineral' || type === 'scorched' ? 0.12 : 0.02;
+      assert.ok(rockDensity < rockLimit, `${type} 星球实心岩石层的矿物概率应下调 (density=${rockDensity.toFixed(4)})`);
+      assert.ok(wallDensity > rockDensity, `${type} 星球矿物应集中在矿道壁 (wall=${wallDensity.toFixed(4)})`);
+      assert.ok(wallDensity < 0.1, `${type} 星球矿道壁不应挂满矿物 (wall=${wallDensity.toFixed(4)})`);
+    }
+  }
 });
