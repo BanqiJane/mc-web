@@ -5,7 +5,8 @@
 import * as THREE from 'three';
 import {
   BLOCKS, ITEMS, TILE, COLS, atlasCanvas, getItemIcon,
-  LEAF_CELL, LEAF_COLS, LEAF_INNER, LEAF_PAD, LEAF_TILE_INDEX, leafAtlasCanvas,
+  LEAF_CELL, LEAF_COLS, LEAF_INNER, LEAF_PAD, LEAF_TILE_INDEX, LEAF_ALPHA_TEST,
+  LEAF_FROND_A_UV, LEAF_FROND_B_UV, leafAtlasCanvas, leafTexture,
 } from './blocks.js';
 import { getToolGeometry } from './tool-model.js';
 
@@ -76,16 +77,16 @@ function leafTileTexture(id) {
   const cv = document.createElement('canvas');
   cv.width = cv.height = LEAF_INNER;
   const c = cv.getContext('2d');
-  c.imageSmoothingEnabled = true;
+  c.imageSmoothingEnabled = false;
   c.drawImage(
     leafAtlasCanvas,
     col * LEAF_CELL + LEAF_PAD, row * LEAF_CELL + LEAF_PAD, LEAF_INNER, LEAF_INNER,
     0, 0, LEAF_INNER, LEAF_INNER,
   );
   const tex = new THREE.CanvasTexture(cv);
-  tex.magFilter = THREE.LinearFilter;
-  tex.minFilter = THREE.LinearMipmapLinearFilter;
-  tex.generateMipmaps = true;
+  tex.magFilter = THREE.NearestFilter;
+  tex.minFilter = THREE.NearestFilter;
+  tex.generateMipmaps = false;
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.userData.shared = true;
   _leafTileTex.set(id, tex);
@@ -229,7 +230,9 @@ export class Hand {
     if (!def || !def.tiles) return null;
     let mats;
     if (def.foliage) {
-      const m = new THREE.MeshLambertMaterial({ map: leafTileTexture(id) });
+      const m = new THREE.MeshLambertMaterial({
+        map: leafTileTexture(id), alphaTest: LEAF_ALPHA_TEST, side: THREE.DoubleSide,
+      });
       mats = [m, m, m, m, m, m];
     } else {
       const sideTi = def.tiles.side ?? def.tiles.top;
@@ -241,13 +244,49 @@ export class Hand {
       mats = [side, side, top, bottom, side, side];
     }
     // BoxGeometry 材质顺序：+X, -X, +Y, -Y, +Z, -Z
+    const s = 0.24 * ITEM_SCALE;
     const mesh = new THREE.Mesh(
-      new THREE.BoxGeometry(0.24 * ITEM_SCALE, 0.24 * ITEM_SCALE, 0.24 * ITEM_SCALE),
+      new THREE.BoxGeometry(s, s, s),
       mats,
     );
+    mesh.frustumCulled = false;
+    if (def.foliage) {
+      const group = new THREE.Group();
+      group.add(mesh);
+      const slot = LEAF_TILE_INDEX[id] ?? 0;
+      const fronds = [
+        { angle: Math.PI * 0.25, uv: LEAF_FROND_A_UV[slot] },
+        { angle: Math.PI * 0.75, uv: LEAF_FROND_B_UV[slot] },
+      ];
+      const pos = [], uv = [], ind = [];
+      const yTop = 0.8125 * s;
+      const yBot = -0.6875 * s;
+      for (const fr of fronds) {
+        const ca = Math.cos(fr.angle) * s;
+        const sa = Math.sin(fr.angle) * s;
+        const n = pos.length / 3;
+        pos.push(-ca, yTop, -sa, -ca, yBot, -sa, ca, yTop, sa, ca, yBot, sa);
+        uv.push(fr.uv.u0, fr.uv.vTop, fr.uv.u0, fr.uv.vBotAir, fr.uv.u1, fr.uv.vTop, fr.uv.u1, fr.uv.vBotAir);
+        ind.push(n, n + 1, n + 2, n + 2, n + 1, n + 3);
+      }
+      const fGeo = new THREE.BufferGeometry();
+      fGeo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      fGeo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+      fGeo.setIndex(ind);
+      fGeo.computeVertexNormals();
+      const fMat = new THREE.MeshLambertMaterial({
+        map: leafTexture, alphaTest: LEAF_ALPHA_TEST, side: THREE.DoubleSide,
+      });
+      const fMesh = new THREE.Mesh(fGeo, fMat);
+      fMesh.frustumCulled = false;
+      group.add(fMesh);
+      group.position.set(0, 0.06, -0.04);
+      group.rotation.set(0.08, 0.35, 0.08);
+      group.frustumCulled = false;
+      return group;
+    }
     mesh.position.set(0, 0.06, -0.04);
     mesh.rotation.set(0.08, 0.35, 0.08);
-    mesh.frustumCulled = false;
     return mesh;
   }
 

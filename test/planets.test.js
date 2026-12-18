@@ -11,7 +11,7 @@ import { atmosphereStrength, createPlanet, PlanetTerrain } from '../js/planets.j
 import { surfaceBlock } from '../js/surface-topology.js';
 import { buildOrbitalSurfaceMap, sampleVisibleTerrain } from '../js/space-terrain.js';
 import { CHUNK, HEIGHT, TREE_SPECIES, findGiantSaplingOrigin, growSaplingAt } from '../js/terrain-common.js';
-import { LEAF_TILE_INDEX, LEAF_TILE_UV } from '../js/leaf-textures.js';
+import { LEAF_TILE_INDEX, LEAF_TILE_UV, LEAF_FROND_A_UV, LEAF_FROND_B_UV } from '../js/leaf-textures.js';
 
 const seed = 12345;
 const planetTypes = ['life', 'mineral', 'ocean', 'desert', 'ice', 'scorched'];
@@ -1457,6 +1457,14 @@ test('高清树叶图集槽位与 UV 完整覆盖全部 11 种树叶方块且互
     assert.ok(uv, `槽位 ${slot} 应具有 UV 范围`);
     assert.ok(uv.u0 >= 0 && uv.u0 < uv.u1 && uv.u1 <= 1, `槽位 ${slot} 的 U 范围应有效`);
     assert.ok(uv.v0 >= 0 && uv.v0 < uv.v1 && uv.v1 <= 1, `槽位 ${slot} 的 V 范围应有效`);
+    for (const frondUV of [LEAF_FROND_A_UV[slot], LEAF_FROND_B_UV[slot]]) {
+      assert.ok(frondUV, `槽位 ${slot} 应具有交叉叶簇 UV 范围`);
+      assert.ok(frondUV.u0 >= 0 && frondUV.u0 < frondUV.u1 && frondUV.u1 <= 1, `槽位 ${slot} 叶簇 U 范围应有效`);
+      assert.ok(
+        frondUV.vBotAir >= 0 && frondUV.vBotAir < frondUV.vBotFloor && frondUV.vBotFloor < frondUV.vTop && frondUV.vTop <= 1,
+        `槽位 ${slot} 叶簇 V 范围应有效`,
+      );
+    }
   }
   assert.equal(seenSlots.size, 11);
 });

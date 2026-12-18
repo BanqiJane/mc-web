@@ -2,7 +2,10 @@
 // drops.js — 方块掉落物：小方块实体，重力 / 落地 / 旋转 / 磁吸拾取
 // ============================================================
 import * as THREE from 'three';
-import { BLOCKS, TILE_UV, LEAF_TILE_INDEX, LEAF_TILE_UV, matOpaque, matTrans, matLeaves, ITEMS, getItemIcon } from './blocks.js';
+import {
+  BLOCKS, TILE_UV, LEAF_TILE_INDEX, LEAF_TILE_UV, LEAF_FROND_A_UV, LEAF_FROND_B_UV,
+  matOpaque, matTrans, matLeaves, ITEMS, getItemIcon,
+} from './blocks.js';
 import { getToolGeometry } from './tool-model.js';
 import { FACES } from './world.js';
 import { getCollisionBoxes } from './shapes.js';
@@ -29,6 +32,24 @@ function blockGeometry(id) {
       col.push(f.bright, f.bright, f.bright);
     }
     ind.push(n, n + 1, n + 2, n + 2, n + 1, n + 3);
+  }
+  if (def.foliage) {
+    const slot = LEAF_TILE_INDEX[id] ?? 0;
+    const fronds = [
+      { angle: Math.PI * 0.25, uv: LEAF_FROND_A_UV[slot] },
+      { angle: Math.PI * 0.75, uv: LEAF_FROND_B_UV[slot] },
+    ];
+    const yTop = 0.8125 * SIZE;
+    const yBot = -0.6875 * SIZE;
+    for (const fr of fronds) {
+      const ca = Math.cos(fr.angle) * SIZE;
+      const sa = Math.sin(fr.angle) * SIZE;
+      const n = pos.length / 3;
+      pos.push(-ca, yTop, -sa, -ca, yBot, -sa, ca, yTop, sa, ca, yBot, sa);
+      uv.push(fr.uv.u0, fr.uv.vTop, fr.uv.u0, fr.uv.vBotAir, fr.uv.u1, fr.uv.vTop, fr.uv.u1, fr.uv.vBotAir);
+      col.push(0.96, 0.96, 0.96, 0.84, 0.84, 0.84, 0.96, 0.96, 0.96, 0.84, 0.84, 0.84);
+      ind.push(n, n + 1, n + 2, n + 2, n + 1, n + 3);
+    }
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));

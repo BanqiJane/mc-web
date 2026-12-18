@@ -3,6 +3,7 @@
 // 以太阳方向把近处方块与实体渲染到深度贴图，供区块材质采样。
 // ============================================================
 import * as THREE from 'three';
+import { leafTexture, LEAF_ALPHA_TEST } from './blocks.js';
 
 const SHADOW_SIZE = 1024;
 const SHADOW_EXTENT = 72;
@@ -29,6 +30,30 @@ export class SunShadows {
     this.depthMaterial = new THREE.MeshDepthMaterial({
       depthPacking: THREE.RGBADepthPacking,
     });
+    // 阴影贴图约 7 纹素/方块，带 Mipmap 的叶片贴图会被平均成近乎全不透明，
+    // 导致叶洞无法透光；阴影专用副本关闭 Mipmap 并用最近邻采样以保留镂空。
+    this.leafShadowTexture = leafTexture.clone();
+    this.leafShadowTexture.minFilter = THREE.NearestFilter;
+    this.leafShadowTexture.magFilter = THREE.NearestFilter;
+    this.leafShadowTexture.generateMipmaps = false;
+    this.leafShadowTexture.needsUpdate = true;
+    // 树叶专用深度材质：采样叶片贴图并 alphaTest，让阳光穿过叶洞形成斑驳树影。
+    // 只让树冠外壳（aShell=1）参与投影，避免多层叶片把每个叶洞重新叠实。
+    this.leafDepthMaterial = new THREE.MeshDepthMaterial({
+      depthPacking: THREE.RGBADepthPacking,
+      map: this.leafShadowTexture,
+      alphaTest: LEAF_ALPHA_TEST,
+      side: THREE.DoubleSide,
+    });
+    this.leafDepthMaterial.onBeforeCompile = (shader) => {
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', '#include <common>\nattribute float aShell;\nvarying float vLeafShell;')
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvLeafShell = aShell;');
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', '#include <common>\nvarying float vLeafShell;')
+        .replace('#include <clipping_planes_fragment>', '#include <clipping_planes_fragment>\nif (vLeafShell < 0.5) discard;');
+    };
+    this.leafDepthMaterial.customProgramCacheKey = () => 'mineweb-leaf-shadow';
     this.camera = new THREE.OrthographicCamera(-extent, extent, extent, -extent, 1, SHADOW_DISTANCE * 2 + 16);
     this.camera.matrixAutoUpdate = true;
     this.matrix = new THREE.Matrix4();
@@ -92,11 +117,18 @@ export class SunShadows {
     const worldParent = worldScene.parent;
     const entityParent = entityScene?.parent ?? null;
     const hidden = [];
+    const leafMeshes = [];
     if (world) {
       for (const chunk of world.chunks.values()) {
         if (chunk.meshT?.visible) {
           chunk.meshT.visible = false;
           hidden.push(chunk.meshT);
+        }
+        // 树叶先跳过全不透明深度绘制，稍后单独用 alphaTest 深度材质绘制
+        if (chunk.meshL?.visible) {
+          chunk.meshL.visible = false;
+          hidden.push(chunk.meshL);
+          leafMeshes.push(chunk.meshL);
         }
       }
     }
@@ -116,6 +148,41 @@ export class SunShadows {
       renderer.setClearColor(0xffffff, 1);
       renderer.autoClear = true;
       renderer.render(this.scene, camera);
+
+      if (leafMeshes.length) {
+        // 第二遍：只保留树叶并关闭 overrideMaterial，颜色/深度缓冲沿用第一遍结果，
+        // 透过 alphaTest 的叶片写入深度，叶洞则保留后方原有的阴影深度。
+        const hiddenForLeaves = [];
+        if (world) {
+          for (const chunk of world.chunks.values()) {
+            if (chunk.mesh?.visible) {
+              chunk.mesh.visible = false;
+              hiddenForLeaves.push(chunk.mesh);
+            }
+          }
+        }
+        const swapped = [];
+        const entityVisible = entityScene?.visible ?? false;
+        if (addedEntities) entityScene.visible = false;
+        this.scene.overrideMaterial = null;
+        for (const mesh of leafMeshes) {
+          swapped.push([mesh, mesh.material]);
+          mesh.material = this.leafDepthMaterial;
+          mesh.visible = true;
+        }
+        renderer.autoClear = false;
+        try {
+          renderer.render(this.scene, camera);
+        } finally {
+          for (const [mesh, material] of swapped) {
+            mesh.material = material;
+            mesh.visible = false;
+          }
+          if (addedEntities) entityScene.visible = entityVisible;
+          for (const mesh of hiddenForLeaves) mesh.visible = true;
+          this.scene.overrideMaterial = this.depthMaterial;
+        }
+      }
       this.enabled = true;
       return true;
     } finally {
@@ -135,6 +202,8 @@ export class SunShadows {
   dispose() {
     this.target.dispose();
     this.depthMaterial.dispose();
+    this.leafDepthMaterial.dispose();
+    this.leafShadowTexture.dispose();
     this.scene.clear();
   }
 }

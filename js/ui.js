@@ -183,7 +183,7 @@ export function blockThumbURL(id) {
     const col = slot % LEAF_COLS, row = (slot / LEAF_COLS) | 0;
     c.width = c.height = 48;
     const ctx = c.getContext('2d');
-    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingEnabled = false;
     ctx.drawImage(
       leafAtlasCanvas,
       col * LEAF_CELL + LEAF_PAD, row * LEAF_CELL + LEAF_PAD, LEAF_INNER, LEAF_INNER,

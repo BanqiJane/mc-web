@@ -4,9 +4,14 @@
 import * as THREE from 'three';
 import { BLOCK, ITEM } from './block-ids.js';
 import {
-  LEAF_CELL, LEAF_COLS, LEAF_INNER, LEAF_PAD, LEAF_TILE_INDEX, LEAF_TILE_UV, buildLeafAtlas,
+  LEAF_CELL, LEAF_COLS, LEAF_INNER, LEAF_PAD, LEAF_TILE_INDEX, LEAF_TILE_UV,
+  LEAF_FROND_A_UV, LEAF_FROND_B_UV, LEAF_FROND_SIZE,
+  LEAF_ATLAS_SIZE, LEAF_ALPHA_TEST, buildLeafAtlas,
 } from './leaf-textures.js';
-export { BLOCK, ITEM, LEAF_CELL, LEAF_COLS, LEAF_INNER, LEAF_PAD, LEAF_TILE_INDEX, LEAF_TILE_UV };
+export {
+  BLOCK, ITEM, LEAF_CELL, LEAF_COLS, LEAF_INNER, LEAF_PAD, LEAF_TILE_INDEX, LEAF_TILE_UV,
+  LEAF_FROND_A_UV, LEAF_FROND_B_UV, LEAF_FROND_SIZE, LEAF_ALPHA_TEST,
+};
 
 /** 图集尺寸：12x12 个 16px 贴图 */
 export const TILE = 16;
@@ -1283,8 +1288,8 @@ drawTurfSide(T.TUNDRA_MOSS_SIDE, [106, 124, 92], [92, 90, 94], 638);
   drawSapling(T.PINE_SAPLING, [96, 62, 38], [[44, 98, 72], [62, 120, 88], [34, 78, 58]], 'pine');
 }
 
-/** 构建 512×512 高清植物学树叶图集，并同步降采样到主图集的 16×16 树叶槽位 */
-export const leafAtlasCanvas = buildLeafAtlas(g, tileOrigin, TILE, {
+/** 构建 512×512 镂空高清树叶图集，并同步降采样到主图集的 16×16 树叶槽位 */
+const leafAtlas = buildLeafAtlas(g, tileOrigin, TILE, {
   [BLOCK.LEAVES]: T.LEAVES,
   [BLOCK.JUNGLE_LEAVES]: T.JUNGLE_LEAVES,
   [BLOCK.ACACIA_LEAVES]: T.ACACIA_LEAVES,
@@ -1297,6 +1302,7 @@ export const leafAtlasCanvas = buildLeafAtlas(g, tileOrigin, TILE, {
   [BLOCK.SPRUCE_LEAVES]: T.SPRUCE_LEAVES,
   [BLOCK.PINE_LEAVES]: T.PINE_LEAVES,
 });
+export const leafAtlasCanvas = leafAtlas.canvas;
 
 /** 导出图集画布（HUD 缩略图用） */
 export const atlasCanvas = atlas;
@@ -1308,13 +1314,18 @@ texture.minFilter = THREE.NearestFilter;
 texture.generateMipmaps = false;
 texture.colorSpace = THREE.SRGBColorSpace;
 
-/** 高清树叶纹理（512×512 含 Mipmap 线性过滤，近景细腻柔和、远景平滑无闪烁） */
-export const leafTexture = new THREE.CanvasTexture(leafAtlasCanvas);
-leafTexture.magFilter = THREE.LinearFilter;
-leafTexture.minFilter = THREE.LinearMipmapLinearFilter;
-leafTexture.generateMipmaps = true;
-leafTexture.anisotropy = 2;
+/**
+ * Better Leaves 像素树叶纹理（256×256 最近邻锐利像素：16×16 方块面 + 32×32 蓬松交叉叶簇）。
+ */
+export const leafTexture = new THREE.DataTexture(
+  leafAtlas.textureData, LEAF_ATLAS_SIZE, LEAF_ATLAS_SIZE, THREE.RGBAFormat,
+);
+leafTexture.magFilter = THREE.NearestFilter;
+leafTexture.minFilter = THREE.NearestFilter;
+leafTexture.generateMipmaps = false;
 leafTexture.colorSpace = THREE.SRGBColorSpace;
+leafTexture.userData.shared = true;
+leafTexture.needsUpdate = true;
 
 // 每个贴图的 UV 范围（内缩 1/4 像素防渗色）
 const INSET = 0.25 / (COLS * TILE);
@@ -1336,9 +1347,9 @@ export const matTrans = new THREE.MeshBasicMaterial({
   transparent: true, depthWrite: false, side: THREE.DoubleSide,
 });
 
-/** 高清树叶材质（掉落物等不使用动态光照的物件，全不透明高性能） */
+/** 镂空蓬松像素树叶材质（掉落物 / 预览用，双面 + Alpha Test 硬裁切） */
 export const matLeaves = new THREE.MeshBasicMaterial({
-  map: leafTexture, vertexColors: true,
+  map: leafTexture, vertexColors: true, alphaTest: LEAF_ALPHA_TEST, side: THREE.DoubleSide,
 });
 
 // ---------- 动态光照材质（天空光 + 方块光） ----------
@@ -1376,6 +1387,7 @@ function makeChunkMaterial(kind) {
   const m = new THREE.MeshBasicMaterial({
     map: leaves ? leafTexture : texture,
     vertexColors: true,
+    ...(leaves ? { alphaTest: LEAF_ALPHA_TEST, side: THREE.DoubleSide } : {}),
     ...(transparent ? { transparent: true, depthWrite: false, side: THREE.DoubleSide } : {}),
   });
   m.onBeforeCompile = (shader) => {
@@ -1474,7 +1486,7 @@ export const matChunkOpaque = makeChunkMaterial('opaque');
 /** 半透明区块材质（带动态光照） */
 export const matChunkTrans = makeChunkMaterial('trans');
 
-/** 高清树叶区块材质（全不透明 Early-Z 高性能 + 柔和日光透叶光照） */
+/** 镂空树叶区块材质（不透明队列 Early-Z + Alpha Test 裁切 + 柔和日光透叶光照） */
 export const matChunkLeaves = makeChunkMaterial('leaves');
 
 // ---------- 方块注册表 ----------

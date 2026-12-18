@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { isLeavesBlock, isSaplingBlock } from './block-ids.js';
 import {
   BLOCK, BLOCKS, matChunkOpaque, matChunkTrans, matChunkLeaves, TILE_UV,
-  LEAF_TILE_INDEX, LEAF_TILE_UV, LIGHT_OPACITY, LIGHT_EMIT,
+  LEAF_TILE_INDEX, LEAF_TILE_UV, LEAF_FROND_A_UV, LEAF_FROND_B_UV, LIGHT_OPACITY, LIGHT_EMIT,
 } from './blocks.js';
 import { getShapeBoxes, getChestPair, mirrorBlockFacing, FACING_DIRS } from './shapes.js';
 import { waterCornerHeights, lavaCornerHeights } from './water.js';
@@ -126,7 +126,7 @@ class Chunk {
     this.meshRevision = 0; // 跨帧网格任务用来检测数据或光照变化
     this.mesh = null;   // 不透明网格
     this.meshT = null;  // 半透明网格（水/玻璃）
-    this.meshL = null;  // 高清树叶网格（全不透明剔面，仅外露冠面绘制）
+    this.meshL = null;  // 镂空高清树叶网格（Alpha Test，保留叶块间层叠面形成纵深）
     this.meshed = false;
   }
 
@@ -918,7 +918,7 @@ export class World {
   *buildMeshSteps(c, layersPerStep = 4) {
     const oPos = [], oUV = [], oCol = [], oSky = [], oBlk = [], oInd = [];
     const tPos = [], tUV = [], tCol = [], tSky = [], tBlk = [], tInd = [];
-    const lPos = [], lUV = [], lCol = [], lSkyBuf = [], lBlkBuf = [], lInd = [];
+    const lPos = [], lUV = [], lCol = [], lSkyBuf = [], lBlkBuf = [], lInd = [], lShell = [];
     const bx = c.cx * CHUNK, bz = c.cz * CHUNK;
     const data = c.data;
     const smooth = this.smoothLighting;
@@ -954,13 +954,18 @@ export class World {
     };
 
     const maxY = Math.min(HEIGHT - 1, c.maxY);
-    const nonTransparent = (id) => !BLOCKS[id].transparent;
+    // 只有实心不透明且非树叶的邻居才会完全挡住面：树叶带镂空，
+    // 因此树叶与树叶之间、实心方块贴邻树叶的面都要保留。
+    const cullsFace = (id) => {
+      const d = BLOCKS[id];
+      return !d.transparent && !d.foliage;
+    };
     const isInteriorBlock = (id, y, z, x) => {
       if (y <= 0 || y >= maxY || x <= 0 || x >= 15 || z <= 0 || z >= 15) return false;
       const idx = (y * CHUNK + z) * CHUNK + x;
-      return nonTransparent(data[idx - 1]) && nonTransparent(data[idx + 1])
-        && nonTransparent(data[idx - 16]) && nonTransparent(data[idx + 16])
-        && nonTransparent(data[idx - 256]) && nonTransparent(data[idx + 256]);
+      return cullsFace(data[idx - 1]) && cullsFace(data[idx + 1])
+        && cullsFace(data[idx - 16]) && cullsFace(data[idx + 16])
+        && cullsFace(data[idx - 256]) && cullsFace(data[idx + 256]);
     };
     const aoArr = [3, 3, 3, 3];
     const lSkyArr = [0.5, 0.5, 0.5, 0.5];
@@ -1023,7 +1028,7 @@ export class World {
                 if (onBoundary) {
                   const nb = meshBlock(wx + f.dir[0], y + f.dir[1], wz + f.dir[2]);
                   const nd = BLOCKS[nb];
-                  if (nb !== BLOCK.AIR && nd && !nd.transparent) continue;
+                  if (nb !== BLOCK.AIR && nd && !nd.transparent && !nd.foliage) continue;
                   // 相邻顶层雪之间剔除被更高/等高雪层完全遮住的水平侧面
                   if (def.shape === 'snowLayer' && f.dir[1] === 0 && nb === BLOCK.SNOW_LAYER) {
                     if ((this.getMeta(wx + f.dir[0], y, wz + f.dir[2]) & 7) >= (meta & 7)) continue;
@@ -1078,22 +1083,44 @@ export class World {
           const isLava = id === BLOCK.LAVA;
           const isFoliage = Boolean(def.foliage);
           const useTrans = def.transparent && !isLava;
-          const leafTile = isFoliage ? LEAF_TILE_UV[LEAF_TILE_INDEX[id] ?? 0] : null;
+          const leafSlot = isFoliage ? (LEAF_TILE_INDEX[id] ?? 0) : 0;
+          const leafTile = isFoliage ? LEAF_TILE_UV[leafSlot] : null;
           let leafTintR = 1, leafTintG = 1, leafTintB = 1;
+          let leafHash = 0;
+          let leafExposed = false;
+          let leafSolidBelow = false;
+          let leafMaxSky = 0;
+          let leafMaxBlk = 0;
           if (isFoliage) {
             // 仅保留柔和微弱的逐格叶色呼吸感，不旋转 UV 以确保相邻方块纹理平滑衔接
-            const leafHash = (((wx * 374761393) ^ (y * 668265263) ^ (wz * 2147483647)) >>> 0);
-            const shadeVar = 0.96 + ((leafHash & 255) / 255) * 0.08;
-            const warmVar = (((leafHash >> 8) & 255) / 255 - 0.5) * 0.035;
+            leafHash = (((wx * 374761393) ^ (y * 668265263) ^ (wz * 2147483647)) >>> 0);
+            const shadeVar = 0.95 + ((leafHash & 255) / 255) * 0.10;
+            const warmVar = (((leafHash >> 8) & 255) / 255 - 0.5) * 0.04;
             leafTintR = shadeVar * (1 + warmVar);
             leafTintG = shadeVar * (1 + warmVar * 0.35);
             leafTintB = shadeVar * (1 - warmVar * 0.7);
           }
           for (const f of FACES) {
             const nb = meshBlock(wx + f.dir[0], y + f.dir[1], wz + f.dir[2]);
+            // 树叶外壳标记：贴着另一块树叶的面不参与阴影外壳投影，避免叶洞被内层叠实
+            let leafShell = 1;
             if (nb !== BLOCK.AIR) {
               const nd = BLOCKS[nb];
-              if (!nd.transparent || nb === id) continue; // 被不透明邻居（含相邻树叶）挡住时直接剔除
+              // 被实心不透明方块挡住时剔除；树叶采用双面材质，相邻两块树叶之间只保留正向一面，
+              // 既避免双面 Z-fighting，又能透过镂空孔洞看到内部层叠枝叶。
+              if (!nd.transparent && !nd.foliage) {
+                if (isFoliage && f.dir[1] === -1) leafSolidBelow = true;
+                continue;
+              }
+              if (!isFoliage && nb === id) continue; // 同类透明方块（水/玻璃）内部面剔除
+              if (isFoliage && nd.foliage) {
+                if (f.dir[0] + f.dir[1] + f.dir[2] < 0) continue;
+                leafShell = 0;
+              } else if (isFoliage) {
+                leafExposed = true;
+              }
+            } else if (isFoliage) {
+              leafExposed = true;
             }
             const tile = isFoliage ? leafTile : TILE_UV[def.tiles[f.key]];
             const pos = isFoliage ? lPos : (useTrans ? tPos : oPos);
@@ -1106,6 +1133,10 @@ export class World {
             // 面外侧格子的光照（天空光 / 方块光）
             const front = meshLight(wx + f.dir[0], y + f.dir[1], wz + f.dir[2]);
             const frontSky = front >> 8, frontBlk = front & 255;
+            if (isFoliage && leafShell) {
+              if (frontSky > leafMaxSky) leafMaxSky = frontSky;
+              if (frontBlk > leafMaxBlk) leafMaxBlk = frontBlk;
+            }
 
             const ao = aoArr;
             const lSky = lSkyArr;
@@ -1171,6 +1202,7 @@ export class World {
               else col.push(v, v, v);
               lsArr.push(lSky[ci]);
               lbArr.push(isLava ? 1 : lBlk[ci]);
+              if (isFoliage) lShell.push(leafShell);
             }
             // AO 各向异性修正：必要时翻转四边形对角线
             if (ao[0] + ao[3] > ao[1] + ao[2]) {
@@ -1178,6 +1210,56 @@ export class World {
             } else {
               ind.push(n, n + 1, n + 2, n + 2, n + 1, n + 3);
             }
+          }
+
+          // Better Leaves 风格蓬松交叉叶簇：仅对暴露在外的树叶方块生成两张对角伸出叶片
+          if (isFoliage && leafExposed) {
+            const frondA = LEAF_FROND_A_UV[leafSlot];
+            const frondB = LEAF_FROND_B_UV[leafSlot];
+            const ci = (y * CHUNK + z) * CHUNK + x;
+            const fSky = Math.max(leafMaxSky, c.skyLight[ci]) / 15;
+            const fBlk = Math.max(leafMaxBlk, c.blockLight[ci]) / 15;
+            const yTop = y + 1.3125;
+            const yBot = leafSolidBelow ? y : (y - 0.1875);
+            const cx = x + 0.5;
+            const cz = z + 0.5;
+            // 逐格微调偏航角（±10°）与水平翻转，让整片树冠蓬松自然不重复
+            const yawJitter = (((leafHash >> 16) & 255) / 255 - 0.5) * 0.34;
+            const flipA = ((leafHash >> 24) & 1) !== 0;
+            const flipB = ((leafHash >> 25) & 1) !== 0;
+            const tiltSign = ((leafHash >> 26) & 1) ? 1 : -1;
+            const pushFrond = (angle, frondUV, flipU, tiltAmt, brightTop, brightBot) => {
+              const ca = Math.cos(angle);
+              const sa = Math.sin(angle);
+              const px = -sa * tiltAmt;
+              const pz = ca * tiltAmt;
+              // 宽 2.0 格（32px @ 16px/格），沿对角线伸出方块四周约 3.3 像素
+              const ax = cx - ca;
+              const az = cz - sa;
+              const bx2 = cx + ca;
+              const bz2 = cz + sa;
+              const uL = flipU ? frondUV.u1 : frondUV.u0;
+              const uR = flipU ? frondUV.u0 : frondUV.u1;
+              const vB = leafSolidBelow ? frondUV.vBotFloor : frondUV.vBotAir;
+              const vT = frondUV.vTop;
+              const n = lPos.length / 3;
+              lPos.push(
+                ax + px, yTop, az + pz,
+                ax - px, yBot, az - pz,
+                bx2 + px, yTop, bz2 + pz,
+                bx2 - px, yBot, bz2 - pz,
+              );
+              lUV.push(uL, vT, uL, vB, uR, vT, uR, vB);
+              const rt = brightTop * leafTintR, gt = brightTop * leafTintG, bt = brightTop * leafTintB;
+              const rb = brightBot * leafTintR, gb = brightBot * leafTintG, bb = brightBot * leafTintB;
+              lCol.push(rt, gt, bt, rb, gb, bb, rt, gt, bt, rb, gb, bb);
+              lSkyBuf.push(fSky, fSky, fSky, fSky);
+              lBlkBuf.push(fBlk, fBlk, fBlk, fBlk);
+              lShell.push(1, 1, 1, 1);
+              lInd.push(n, n + 1, n + 2, n + 2, n + 1, n + 3);
+            };
+            pushFrond(Math.PI * 0.25 + yawJitter, frondA, flipA, 0.08 * tiltSign, 0.98, 0.84);
+            pushFrond(Math.PI * 0.75 + yawJitter, frondB, flipB, -0.08 * tiltSign, 0.96, 0.82);
           }
         }
       }
@@ -1188,7 +1270,10 @@ export class World {
     this.removeChunkMeshes(c);
     if (oInd.length) c.mesh = this._makeMesh(oPos, oUV, oCol, oSky, oBlk, oInd, matChunkOpaque, bx, bz);
     if (tInd.length) c.meshT = this._makeMesh(tPos, tUV, tCol, tSky, tBlk, tInd, matChunkTrans, bx, bz);
-    if (lInd.length) c.meshL = this._makeMesh(lPos, lUV, lCol, lSkyBuf, lBlkBuf, lInd, matChunkLeaves, bx, bz);
+    if (lInd.length) {
+      c.meshL = this._makeMesh(lPos, lUV, lCol, lSkyBuf, lBlkBuf, lInd, matChunkLeaves, bx, bz);
+      c.meshL.geometry.setAttribute('aShell', new THREE.Float32BufferAttribute(lShell, 1));
+    }
     if (this.surfaceSize !== null) this.placeChunkMeshes(c);
     c.meshed = true;
   }
